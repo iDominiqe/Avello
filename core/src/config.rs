@@ -271,8 +271,8 @@ pub struct ThemeConfig {
     #[serde(default = "default_loading_style")]
     pub loading_style: String,
 
-    /// Enable zoom-in page entrance transition when web pages load
-    #[serde(default = "default_true")]
+    /// Enable smooth page entrance transition when web pages load
+    #[serde(default)]
     pub page_transition_zoom: bool,
 }
 
@@ -680,7 +680,7 @@ impl PerformanceMode {
                     String::new()
                 };
                 format!(
-                    "--enable-gpu-rasterization --enable-zero-copy --enable-oop-rasterization --enable-accelerated-2d-canvas --ignore-gpu-blocklist --enable-quic --num-raster-threads={threads} --disable-renderer-backgrounding --disable-background-timer-throttling --enable-features=FluentOverlayScrollbar,ParallelDownloading,BackForwardCache{smooth_flag}{js_mem}"
+                    "--enable-gpu-rasterization --enable-accelerated-2d-canvas --enable-quic --num-raster-threads={threads} --disable-renderer-backgrounding --disable-background-timer-throttling --enable-features=FluentOverlayScrollbar,ParallelDownloading,BackForwardCache{smooth_flag}{js_mem}"
                 )
             }
             PerformanceMode::Optimal => {
@@ -690,7 +690,7 @@ impl PerformanceMode {
                     String::new()
                 };
                 format!(
-                    "--enable-gpu-rasterization --enable-zero-copy --enable-accelerated-2d-canvas --num-raster-threads={threads} --enable-features=FluentOverlayScrollbar,ParallelDownloading,msAggressiveCacheTrimming{smooth_flag}{js_mem}"
+                    "--enable-gpu-rasterization --enable-accelerated-2d-canvas --num-raster-threads={threads} --enable-features=FluentOverlayScrollbar,ParallelDownloading,msAggressiveCacheTrimming{smooth_flag}{js_mem}"
                 )
             }
             PerformanceMode::Eco => {
@@ -845,7 +845,7 @@ impl Default for ThemeConfig {
             glow_enabled: true,
             glow_intensity: default_glow_intensity(),
             loading_style: default_loading_style(),
-            page_transition_zoom: true,
+            page_transition_zoom: false,
         }
     }
 }
@@ -964,7 +964,7 @@ impl Config {
             .set_default("theme.glow_enabled", true)?
             .set_default("theme.glow_intensity", default_glow_intensity())?
             .set_default("theme.loading_style", default_loading_style())?
-            .set_default("theme.page_transition_zoom", true)?
+            .set_default("theme.page_transition_zoom", false)?
             .set_default("profile.active_profile", "default")?
             .set_default("profile.isolated_storage", true)?
             .set_default("profile.profile_dir", "profiles")?

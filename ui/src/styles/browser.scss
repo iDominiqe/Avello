@@ -4043,17 +4043,17 @@ body {
 
 .page-load-rail {
   width: 100%;
-  height: 0;
+  height: 3px;
   flex-shrink: 0;
   position: relative;
   overflow: hidden;
   opacity: 0;
   background: transparent;
-  transition: height 160ms ease, opacity 180ms ease;
+  transition: opacity 180ms ease;
   z-index: 4;
+  pointer-events: none;
 
   &.is-active {
-    height: 3px;
     opacity: 1;
     background: rgba(var(--accent-rgb, 59, 130, 246), 0.16);
   }

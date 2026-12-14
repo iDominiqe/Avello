@@ -693,13 +693,11 @@ export const App: React.FC = () => {
 
     const handleDomResize = () => {
       syncViewport();
-      requestAnimationFrame(() => syncViewport());
-      setTimeout(() => syncViewport(), 80);
     };
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
         lastViewportSigRef.current = '';
-        handleDomResize();
+        syncViewport();
       }
     };
     window.addEventListener('resize', handleDomResize);
@@ -707,7 +705,6 @@ export const App: React.FC = () => {
 
     let unlistenWinResize: UnlistenFn | null = null;
     let unlistenMax: UnlistenFn | null = null;
-    let unlistenFocus: UnlistenFn | null = null;
 
     getCurrentWindow().isMaximized().then(setIsMaximized).catch(() => {});
     listen('window-resized', () => {
@@ -722,14 +719,6 @@ export const App: React.FC = () => {
     }).then(fn => {
       unlistenMax = fn;
     });
-    listen<boolean>('window-focus-changed', event => {
-      if (event.payload) {
-        lastViewportSigRef.current = '';
-        handleDomResize();
-      }
-    }).then(fn => {
-      unlistenFocus = fn;
-    });
 
     return () => {
       ro.disconnect();
@@ -737,7 +726,6 @@ export const App: React.FC = () => {
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       if (unlistenWinResize) unlistenWinResize();
       if (unlistenMax) unlistenMax();
-      if (unlistenFocus) unlistenFocus();
     };
   }, [syncViewport]);
 

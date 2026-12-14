@@ -430,8 +430,10 @@ pub async fn navigate_tab(
 
     if let Some(wv) = state.tab_webviews.get(&tab_id) {
         wv.navigate(parsed_url).map_err(|e| e.to_string())?;
-        let _ = wv.set_position(tauri::LogicalPosition::new(x, y));
-        let _ = wv.set_size(tauri::LogicalSize::new(safe_w, safe_h));
+        let _ = wv.set_bounds(tauri::Rect {
+            position: tauri::LogicalPosition::new(x, y).into(),
+            size: tauri::LogicalSize::new(safe_w, safe_h).into(),
+        });
         let _ = wv.set_zoom(zoom);
         if visible {
             let _ = wv.show();
@@ -467,8 +469,29 @@ pub async fn navigate_tab(
     let adblock_for_win = Arc::clone(&state.adblock);
     let app_for_win = state.app_handle.clone();
 
-    let (browser_args, adblock_enabled, page_zoom_enabled, whitelist) = {
+    let (browser_args, adblock_enabled, page_zoom_enabled, whitelist, bg_color) = {
         let cfg = state.config.read();
+        let (r, g, b) = match cfg.theme.mode {
+            crate::config::ThemeMode::Light => (255, 255, 255),
+            crate::config::ThemeMode::Amoled => (0, 0, 0),
+            crate::config::ThemeMode::Custom => {
+                if let Some(ref ct) = cfg.theme.custom_theme {
+                    let h = ct.bg_primary.trim_start_matches('#');
+                    if h.len() == 6 {
+                        (
+                            u8::from_str_radix(&h[0..2], 16).unwrap_or(9),
+                            u8::from_str_radix(&h[2..4], 16).unwrap_or(13),
+                            u8::from_str_radix(&h[4..6], 16).unwrap_or(22),
+                        )
+                    } else {
+                        (9, 13, 22)
+                    }
+                } else {
+                    (9, 13, 22)
+                }
+            }
+            _ => (17, 24, 39),
+        };
         (
             cfg.advanced.performance_mode.browser_args_tuned(
                 cfg.advanced.hardware_acceleration,
@@ -479,6 +502,7 @@ pub async fn navigate_tab(
             cfg.privacy.adblock_enabled && state.adblock.is_enabled(),
             cfg.theme.page_transition_zoom && cfg.theme.animations && !cfg.theme.reduced_motion,
             state.adblock.whitelist_list(),
+            tauri::window::Color(r, g, b, 255),
         )
     };
     let initially_muted = state
@@ -498,6 +522,7 @@ pub async fn navigate_tab(
         tauri::WebviewUrl::External(parsed_url),
     )
     .incognito(incognito.unwrap_or(false))
+    .background_color(bg_color)
     .additional_browser_args(&browser_args)
     .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
     .initialization_script_for_all_frames(&init_script)
@@ -607,16 +632,15 @@ pub async fn sync_active_tab_view(
         let prev = state.tab_view_cache.get(key).map(|c| *c.value());
 
         if is_active && can_show {
-            let need_pos = prev.map_or(true, |p| p.x != ix || p.y != iy);
-            let need_size = prev.map_or(true, |p| p.width != iw || p.height != ih);
+            let need_bounds = prev.map_or(true, |p| p.x != ix || p.y != iy || p.width != iw || p.height != ih);
             let need_zoom = prev.map_or(true, |p| p.zoom_milli != zoom_milli);
             let need_show = prev.map_or(true, |p| !p.visible);
 
-            if need_pos {
-                let _ = wv.set_position(tauri::LogicalPosition::new(x, y));
-            }
-            if need_size {
-                let _ = wv.set_size(tauri::LogicalSize::new(width, height));
+            if need_bounds {
+                let _ = wv.set_bounds(tauri::Rect {
+                    position: tauri::LogicalPosition::new(x, y).into(),
+                    size: tauri::LogicalSize::new(width, height).into(),
+                });
             }
             if need_zoom {
                 let _ = wv.set_zoom(zoom);
@@ -625,7 +649,7 @@ pub async fn sync_active_tab_view(
                 let _ = wv.show();
             }
 
-            if need_pos || need_size || need_zoom || need_show {
+            if need_bounds || need_zoom || need_show {
                 state.tab_view_cache.insert(
                     key.clone(),
                     crate::TabViewCache {
@@ -787,7 +811,7 @@ pub async fn get_engine_status(
     Ok(status)
 }
 
-/// Synchronize the host Win32 window background color with the active UI theme
+/// Synchronize the host Win32 window and child webviews background color with the active UI theme
 #[tauri::command]
 pub async fn set_window_bg_color(
     state: State<'_, AppState<tauri::Wry>>,
@@ -795,8 +819,15 @@ pub async fn set_window_bg_color(
     g: u8,
     b: u8,
 ) -> CommandResult<()> {
+    let color = Some(tauri::window::Color(r, g, b, 255));
     if let Some(main_window) = state.app_handle.get_window("main") {
-        let _ = main_window.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
+        let _ = main_window.set_background_color(color);
+    }
+    if let Some(ui_wv) = state.app_handle.get_webview("ui") {
+        let _ = ui_wv.set_background_color(color);
+    }
+    for entry in state.tab_webviews.iter() {
+        let _ = entry.value().set_background_color(color);
     }
     Ok(())
 }

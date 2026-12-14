@@ -767,26 +767,17 @@ impl AdBlocker {
       try {{
         const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         if (reduce) return;
-        const prevTransform = root.style.transform;
-        const prevOrigin = root.style.transformOrigin;
         const prevTransition = root.style.transition;
         const prevOpacity = root.style.opacity;
-        root.style.transformOrigin = '50% 24%';
-        root.style.transform = 'scale(0.992)';
-        root.style.opacity = '0.96';
-        root.style.transition = 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1), opacity 160ms ease-out';
+        root.style.opacity = '0.94';
+        root.style.transition = 'opacity 140ms ease-out';
         requestAnimationFrame(() => {{
-          requestAnimationFrame(() => {{
-            root.style.transform = 'scale(1)';
-            root.style.opacity = '1';
-          }});
+          root.style.opacity = '1';
         }});
         setTimeout(() => {{
-          root.style.transform = prevTransform;
-          root.style.transformOrigin = prevOrigin;
           root.style.transition = prevTransition;
           root.style.opacity = prevOpacity;
-        }}, 220);
+        }}, 170);
       }} catch (_) {{}}
     }};
     if (document.documentElement) {{

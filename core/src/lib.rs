@@ -18,6 +18,7 @@ pub mod privacy;
 pub mod profile;
 pub mod commands;
 pub mod sandbox;
+pub mod session;
 pub mod updater;
 
 /// Type alias for crate-level Result

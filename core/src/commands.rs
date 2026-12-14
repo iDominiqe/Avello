@@ -11,6 +11,9 @@ use crate::config::Config;
 use crate::engine::{BrowserEngine, NavigationRequest, WindowConfig, WindowBounds};
 use crate::privacy::{TelemetryGuard, ConsentStatus, AuditLog};
 use crate::profile::{ProfileManager, Profile, ProfileSettings, StorageQuota};
+use crate::session::{
+    clear_session_at, load_session_from, save_session_to, session_file_path, SessionData,
+};
 use crate::AppState;
 
 // Use std::result::Result for Tauri commands (anyhow::Result only takes one type parameter)
@@ -424,9 +427,16 @@ pub async fn navigate_tab(
     visible: bool,
     zoom: f64,
     incognito: Option<bool>,
+    keep_visible_tab_ids: Option<Vec<String>>,
 ) -> CommandResult<()> {
+    let keep_ids: std::collections::HashSet<&str> = keep_visible_tab_ids
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(String::as_str)
+        .collect();
     for entry in state.tab_webviews.iter() {
-        if entry.key() != &tab_id {
+        if entry.key() != &tab_id && !keep_ids.contains(entry.key().as_str()) {
             let _ = entry.value().hide();
             state
                 .tab_view_cache
@@ -633,6 +643,99 @@ pub async fn navigate_tab(
     Ok(())
 }
 
+/// Desired geometry and visibility for a single child tab webview.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct TabViewSpec {
+    /// Tab identifier matching a child webview key (`tab-{id}`).
+    pub tab_id: String,
+    /// Logical X offset inside the main window.
+    pub x: f64,
+    /// Logical Y offset inside the main window.
+    pub y: f64,
+    /// Logical viewport width.
+    pub width: f64,
+    /// Logical viewport height.
+    pub height: f64,
+    /// Whether this tab webview should be visible.
+    pub visible: bool,
+    /// Page zoom scale (e.g. `1.0`).
+    pub zoom: f64,
+}
+
+fn apply_tab_view_specs(state: &AppState<tauri::Wry>, specs: &[TabViewSpec]) {
+    let spec_map: std::collections::HashMap<&str, &TabViewSpec> = specs
+        .iter()
+        .map(|s| (s.tab_id.as_str(), s))
+        .collect();
+
+    for entry in state.tab_webviews.iter() {
+        let key = entry.key();
+        let wv = entry.value();
+        let prev = state.tab_view_cache.get(key).map(|c| *c.value());
+
+        if let Some(spec) = spec_map.get(key.as_str()) {
+            let can_show = spec.visible && spec.width >= 10.0 && spec.height >= 10.0;
+            let ix = spec.x.round() as i32;
+            let iy = spec.y.round() as i32;
+            let iw = spec.width.round() as i32;
+            let ih = spec.height.round() as i32;
+            let zoom_milli = (spec.zoom * 1000.0).round() as i32;
+
+            if can_show {
+                let need_bounds = prev
+                    .map_or(true, |p| p.x != ix || p.y != iy || p.width != iw || p.height != ih);
+                let need_zoom = prev.map_or(true, |p| p.zoom_milli != zoom_milli);
+                let need_show = prev.map_or(true, |p| !p.visible);
+
+                if need_bounds {
+                    let _ = wv.set_bounds(tauri::Rect {
+                        position: tauri::LogicalPosition::new(spec.x, spec.y).into(),
+                        size: tauri::LogicalSize::new(spec.width, spec.height).into(),
+                    });
+                }
+                if need_zoom {
+                    let _ = wv.set_zoom(spec.zoom);
+                }
+                if need_show {
+                    let _ = wv.show();
+                }
+
+                if need_bounds || need_zoom || need_show {
+                    state.tab_view_cache.insert(
+                        key.clone(),
+                        crate::TabViewCache {
+                            x: ix,
+                            y: iy,
+                            width: iw,
+                            height: ih,
+                            visible: true,
+                            zoom_milli,
+                        },
+                    );
+                }
+                continue;
+            }
+        }
+
+        let was_visible = prev.map_or(true, |p| p.visible);
+        if was_visible {
+            let _ = wv.hide();
+            state
+                .tab_view_cache
+                .entry(key.clone())
+                .and_modify(|c| c.visible = false)
+                .or_insert(crate::TabViewCache {
+                    x: prev.map_or(0, |p| p.x),
+                    y: prev.map_or(0, |p| p.y),
+                    width: prev.map_or(0, |p| p.width),
+                    height: prev.map_or(0, |p| p.height),
+                    visible: false,
+                    zoom_milli: prev.map_or(1000, |p| p.zoom_milli),
+                });
+        }
+    }
+}
+
 /// Synchronize active tab child webview visibility, bounds, and zoom (diffed to prevent flicker)
 #[tauri::command]
 pub async fn sync_active_tab_view(
@@ -645,70 +748,54 @@ pub async fn sync_active_tab_view(
     visible: bool,
     zoom: f64,
 ) -> CommandResult<()> {
-    let can_show = visible && width >= 10.0 && height >= 10.0;
-    let ix = x.round() as i32;
-    let iy = y.round() as i32;
-    let iw = width.round() as i32;
-    let ih = height.round() as i32;
-    let zoom_milli = (zoom * 1000.0).round() as i32;
-
-    for entry in state.tab_webviews.iter() {
-        let key = entry.key();
-        let wv = entry.value();
-        let is_active = active_tab_id.as_deref() == Some(key.as_str());
-        let prev = state.tab_view_cache.get(key).map(|c| *c.value());
-
-        if is_active && can_show {
-            let need_bounds = prev.map_or(true, |p| p.x != ix || p.y != iy || p.width != iw || p.height != ih);
-            let need_zoom = prev.map_or(true, |p| p.zoom_milli != zoom_milli);
-            let need_show = prev.map_or(true, |p| !p.visible);
-
-            if need_bounds {
-                let _ = wv.set_bounds(tauri::Rect {
-                    position: tauri::LogicalPosition::new(x, y).into(),
-                    size: tauri::LogicalSize::new(width, height).into(),
-                });
-            }
-            if need_zoom {
-                let _ = wv.set_zoom(zoom);
-            }
-            if need_show {
-                let _ = wv.show();
-            }
-
-            if need_bounds || need_zoom || need_show {
-                state.tab_view_cache.insert(
-                    key.clone(),
-                    crate::TabViewCache {
-                        x: ix,
-                        y: iy,
-                        width: iw,
-                        height: ih,
-                        visible: true,
-                        zoom_milli,
-                    },
-                );
-            }
-        } else {
-            let was_visible = prev.map_or(true, |p| p.visible);
-            if was_visible {
-                let _ = wv.hide();
-                state
-                    .tab_view_cache
-                    .entry(key.clone())
-                    .and_modify(|c| c.visible = false)
-                    .or_insert(crate::TabViewCache {
-                        x: ix,
-                        y: iy,
-                        width: iw,
-                        height: ih,
-                        visible: false,
-                        zoom_milli,
-                    });
-            }
-        }
-    }
+    let specs = active_tab_id
+        .map(|tab_id| {
+            vec![TabViewSpec {
+                tab_id,
+                x,
+                y,
+                width,
+                height,
+                visible,
+                zoom,
+            }]
+        })
+        .unwrap_or_default();
+    apply_tab_view_specs(&state, &specs);
     Ok(())
+}
+
+/// Synchronize one or more visible child tab webviews (supports Split View panes)
+#[tauri::command]
+pub async fn sync_tab_views(
+    state: State<'_, AppState<tauri::Wry>>,
+    panes: Vec<TabViewSpec>,
+) -> CommandResult<()> {
+    apply_tab_view_specs(&state, &panes);
+    Ok(())
+}
+
+/// Load persisted browser session (`session.json`) if available
+#[tauri::command]
+pub async fn load_session() -> CommandResult<Option<SessionData>> {
+    let path = session_file_path().map_err(|e| e.to_string())?;
+    Ok(load_session_from(&path).await)
+}
+
+/// Save open non-incognito tabs, workspaces, and split state atomically
+#[tauri::command]
+pub async fn save_session(session: SessionData) -> CommandResult<()> {
+    let path = session_file_path().map_err(|e| e.to_string())?;
+    save_session_to(&path, &session)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Delete persisted session file (`session.json`)
+#[tauri::command]
+pub async fn clear_session() -> CommandResult<()> {
+    let path = session_file_path().map_err(|e| e.to_string())?;
+    clear_session_at(&path).await.map_err(|e| e.to_string())
 }
 
 /// Close and remove a tab's native child webview
@@ -883,6 +970,10 @@ pub fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
             reload,
             navigate_tab,
             sync_active_tab_view,
+            sync_tab_views,
+            load_session,
+            save_session,
+            clear_session,
             close_tab_webview,
             tab_go_back,
             tab_go_forward,

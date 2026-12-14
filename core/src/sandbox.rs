@@ -428,17 +428,17 @@ mod tests {
         let executor = SandboxExecutor::new(config);
 
         let result = executor.execute(ExecutionRequest {
-            command: "echo".to_string(),
-            args: vec!["hello".to_string()],
+            command: "git".to_string(),
+            args: vec!["--version".to_string()],
             working_dir: None,
             env: HashMap::new(),
             input: None,
             timeout_secs: Some(5),
         }).await;
 
-        assert!(result.is_ok());
+        assert!(result.is_ok(), "expected allowed git command to succeed: {:?}", result);
         let result = result.unwrap();
-        assert_eq!(result.stdout.trim(), "hello");
+        assert!(result.stdout.to_lowercase().contains("git version"));
         assert_eq!(result.exit_code, Some(0));
     }
 

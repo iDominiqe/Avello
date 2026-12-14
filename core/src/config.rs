@@ -629,6 +629,10 @@ pub struct AdvancedConfig {
     /// Enable Chromium hardware smooth scrolling
     #[serde(default = "default_true")]
     pub smooth_scrolling: bool,
+
+    /// Automatically check GitHub Releases for Avello updates
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
 }
 
 /// Performance profile mode
@@ -915,6 +919,7 @@ impl Default for AdvancedConfig {
             memory_limit_mb: default_memory_limit_mb(),
             raster_threads: default_raster_threads(),
             smooth_scrolling: true,
+            auto_update: true,
         }
     }
 }
@@ -1000,7 +1005,8 @@ impl Config {
             .set_default("advanced.max_active_webviews", 8)?
             .set_default("advanced.memory_limit_mb", 4096)?
             .set_default("advanced.raster_threads", 4)?
-            .set_default("advanced.smooth_scrolling", true)?;
+            .set_default("advanced.smooth_scrolling", true)?
+            .set_default("advanced.auto_update", true)?;
 
         // Load from file if exists
         if config_path.exists() {
@@ -1138,6 +1144,7 @@ impl Config {
             "advanced.memory_limit_mb" => serde_json::to_value(self.advanced.memory_limit_mb)?,
             "advanced.raster_threads" => serde_json::to_value(self.advanced.raster_threads)?,
             "advanced.smooth_scrolling" => serde_json::to_value(self.advanced.smooth_scrolling)?,
+            "advanced.auto_update" => serde_json::to_value(self.advanced.auto_update)?,
             _ => return Err(anyhow::anyhow!("Unknown config key: {}", key)),
         };
         Ok(value)
@@ -1202,6 +1209,7 @@ impl Config {
             "advanced.memory_limit_mb" => self.advanced.memory_limit_mb = serde_json::from_value(value)?,
             "advanced.raster_threads" => self.advanced.raster_threads = serde_json::from_value(value)?,
             "advanced.smooth_scrolling" => self.advanced.smooth_scrolling = serde_json::from_value(value)?,
+            "advanced.auto_update" => self.advanced.auto_update = serde_json::from_value(value)?,
             _ => return Err(anyhow::anyhow!("Unknown config key: {}", key)),
         }
         Ok(())

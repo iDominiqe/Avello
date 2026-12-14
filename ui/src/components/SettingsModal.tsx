@@ -5,6 +5,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import {
   X,
   SlidersHorizontal,
@@ -287,7 +288,170 @@ const GeneralSettings: React.FC<{ config: Config; updateConfig: (key: string, va
           </label>
         </div>
       </div>
+
+      <GitHubUpdatesCard config={config} updateConfig={updateConfig} />
     </div>
+  );
+};
+
+interface UpdateCheckResult {
+  update_available: boolean;
+  current_version: string;
+  latest_version: string;
+  release_url: string;
+  notes: string;
+  pub_date: string;
+  asset_name?: string | null;
+  asset_url?: string | null;
+  asset_size: number;
+  message: string;
+}
+
+interface UpdateProgressPayload {
+  status: string;
+  percent: number;
+  downloaded_bytes: number;
+  total_bytes: number;
+  message: string;
+}
+
+const GitHubUpdatesCard: React.FC<{
+  config: Config;
+  updateConfig: (key: string, value: any) => void;
+}> = ({ config, updateConfig }) => {
+  const [checking, setChecking] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [result, setResult] = useState<UpdateCheckResult | null>(null);
+  const [progress, setProgress] = useState<UpdateProgressPayload | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    invoke<{ last_result?: UpdateCheckResult | null }>('get_update_status')
+      .then(st => {
+        if (st?.last_result) setResult(st.last_result);
+      })
+      .catch(() => {});
+
+    let unlistenProg: UnlistenFn | null = null;
+    listen<UpdateProgressPayload>('update-progress', ev => {
+      if (ev.payload) {
+        setProgress(ev.payload);
+        if (ev.payload.status === 'error') {
+          setInstalling(false);
+        }
+      }
+    }).then(fn => {
+      unlistenProg = fn;
+    });
+
+    return () => {
+      if (unlistenProg) unlistenProg();
+    };
+  }, []);
+
+  const handleCheck = async () => {
+    setChecking(true);
+    setErrorMsg(null);
+    try {
+      const res = await invoke<UpdateCheckResult>('check_updates');
+      setResult(res);
+    } catch (e: any) {
+      setErrorMsg(String(e || 'Ошибка проверки обновлений'));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const handleInstall = async () => {
+    setInstalling(true);
+    setErrorMsg(null);
+    try {
+      await invoke<string>('download_and_install_update');
+    } catch (e: any) {
+      setErrorMsg(String(e || 'Не удалось установить обновление'));
+      setInstalling(false);
+    }
+  };
+
+  return (
+    <>
+      <h3 className="settings-section-title" style={{ marginTop: 20 }}>
+        Обновления (GitHub Releases)
+      </h3>
+      <p className="settings-section-description">
+        Автоматическая проверка и установка новых версий Avello из репозитория iDominiqe/Avello
+      </p>
+
+      <div className="settings-group">
+        <div className="settings-row">
+          <div className="settings-row-label">
+            <span className="settings-row-title">Автообновление через GitHub</span>
+            <span className="settings-row-description">
+              Автоматически проверять новые релизы при запуске и каждые 6 часов
+            </span>
+          </div>
+          <label className="switch">
+            <input
+              type="checkbox"
+              className="switch-input"
+              checked={config.advanced.auto_update ?? true}
+              onChange={e => updateConfig('advanced.auto_update', e.target.checked)}
+            />
+            <span className="switch-slider" />
+          </label>
+        </div>
+
+        <div className="update-card">
+          <div className="update-card-header">
+            <div className="update-card-meta">
+              <span className="update-version-pill">
+                <i className="fa-brands fa-github" aria-hidden="true" /> Avello v{result?.current_version || '0.1.0'}
+              </span>
+              <span className="update-repo-label">iDominiqe/Avello</span>
+            </div>
+            <div className="update-card-actions">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleCheck}
+                disabled={checking || installing}
+              >
+                <i className={clsx('fa-solid fa-rotate', checking && 'fa-spin')} aria-hidden="true" />{' '}
+                {checking ? 'Проверка...' : 'Проверить'}
+              </button>
+              {result?.update_available && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={handleInstall}
+                  disabled={installing || !result.asset_url}
+                >
+                  <i className="fa-solid fa-cloud-arrow-down" aria-hidden="true" />{' '}
+                  {installing ? 'Загрузка...' : `Обновить до v${result.latest_version}`}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {result?.message && <p className="update-status-text">{result.message}</p>}
+          {result?.update_available && result.notes && (
+            <pre className="update-notes-box">{result.notes.slice(0, 500)}</pre>
+          )}
+          {progress && (progress.status === 'downloading' || progress.status === 'installing' || progress.status === 'restart_required') && (
+            <div className="update-progress-wrap">
+              <div className="update-progress-meta">
+                <span>{progress.message}</span>
+                <span>{progress.percent}%</span>
+              </div>
+              <div className="update-progress-track">
+                <div className="update-progress-fill" style={{ width: `${progress.percent}%` }} />
+              </div>
+            </div>
+          )}
+          {errorMsg && <p className="update-error-text">{errorMsg}</p>}
+        </div>
+      </div>
+    </>
   );
 };
 

@@ -186,6 +186,7 @@ interface AdvancedConfig {
   memory_limit_mb?: number;
   raster_threads?: number;
   smooth_scrolling?: boolean;
+  auto_update?: boolean;
 }
 
 interface ProxyConfig {
@@ -565,6 +566,45 @@ export const App: React.FC = () => {
     enabled: true,
     blocked_count: 0,
   });
+  const [availableUpdate, setAvailableUpdate] = useState<{
+    latest_version: string;
+    message: string;
+    asset_url?: string | null;
+  } | null>(null);
+  const [updatePercent, setUpdatePercent] = useState<number | null>(null);
+
+  useEffect(() => {
+    let unlistenAvail: UnlistenFn | null = null;
+    let unlistenProg: UnlistenFn | null = null;
+
+    listen<{ update_available: boolean; latest_version: string; message: string; asset_url?: string | null }>(
+      'update-available',
+      ev => {
+        if (ev.payload?.update_available) {
+          setAvailableUpdate(ev.payload);
+        }
+      }
+    ).then(fn => {
+      unlistenAvail = fn;
+    });
+
+    listen<{ status: string; percent: number }>('update-progress', ev => {
+      if (ev.payload) {
+        if (ev.payload.status === 'downloading' || ev.payload.status === 'installing') {
+          setUpdatePercent(ev.payload.percent);
+        } else if (ev.payload.status === 'error') {
+          setUpdatePercent(null);
+        }
+      }
+    }).then(fn => {
+      unlistenProg = fn;
+    });
+
+    return () => {
+      if (unlistenAvail) unlistenAvail();
+      if (unlistenProg) unlistenProg();
+    };
+  }, []);
 
   useEffect(() => {
     invoke<{ enabled: boolean; blocked_count: number }>('get_adblock_stats')
@@ -1209,34 +1249,66 @@ export const App: React.FC = () => {
   // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = async (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 't') {
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+
+      if (mod && key === 't') {
         e.preventDefault();
         handleNewTab();
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === 'w') {
+      } else if (mod && key === 'w') {
         e.preventDefault();
         if (activeTabId) handleTabClose(activeTabId, { stopPropagation: () => {} } as any);
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === 'l') {
+      } else if (mod && key === 'l') {
         e.preventDefault();
         (document.querySelector('.address-bar-input') as HTMLElement | null)?.focus();
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === 'n') {
+      } else if (mod && (key === 'n')) {
         e.preventDefault();
         handleIncognito();
-      }
-      if (e.key === 'F11') {
+      } else if ((mod && key === 'r') || e.key === 'F5') {
+        e.preventDefault();
+        handleReload();
+      } else if (e.altKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleGoBack();
+      } else if (e.altKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleGoForward();
+      } else if (mod && e.key === 'Tab') {
+        e.preventDefault();
+        if (tabs.length > 1 && activeTabId) {
+          const curIdx = tabs.findIndex(t => t.id === activeTabId);
+          const nextIdx = e.shiftKey
+            ? (curIdx - 1 + tabs.length) % tabs.length
+            : (curIdx + 1) % tabs.length;
+          handleTabClick(tabs[nextIdx].id);
+        }
+      } else if (mod && e.key >= '1' && e.key <= '9') {
+        e.preventDefault();
+        const num = parseInt(e.key, 10);
+        const target = num === 9 ? tabs[tabs.length - 1] : tabs[num - 1];
+        if (target) handleTabClick(target.id);
+      } else if (mod && (e.key === '=' || e.key === '+')) {
+        e.preventDefault();
+        setZoom(z => Math.min(2.5, Math.round((z + 0.1) * 10) / 10));
+      } else if (mod && e.key === '-') {
+        e.preventDefault();
+        setZoom(z => Math.max(0.5, Math.round((z - 0.1) * 10) / 10));
+      } else if (mod && e.key === '0') {
+        e.preventDefault();
+        setZoom(1);
+      } else if (mod && key === 'm') {
+        e.preventDefault();
+        if (activeTabId) handleTabMute(activeTabId, { stopPropagation: () => {} } as any);
+      } else if (e.key === 'F11') {
         e.preventDefault();
         const win = getCurrentWindow();
         const fs = await win.isFullscreen();
         await win.setFullscreen(!fs);
         setZenMode(!fs);
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === 'b') {
+      } else if (mod && key === 'b') {
         e.preventDefault();
         setShowBookmarksBar(prev => !prev);
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === 'h') {
+      } else if (mod && key === 'h') {
         e.preventDefault();
         openSidebarPanel('history');
       }
@@ -1244,7 +1316,19 @@ export const App: React.FC = () => {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleNewTab, handleTabClose, activeTabId, handleIncognito, openSidebarPanel]);
+  }, [
+    handleNewTab,
+    handleTabClose,
+    handleReload,
+    handleGoBack,
+    handleGoForward,
+    handleTabClick,
+    handleTabMute,
+    activeTabId,
+    tabs,
+    handleIncognito,
+    openSidebarPanel,
+  ]);
 
   if (configLoading) {
     return (
@@ -1333,6 +1417,22 @@ export const App: React.FC = () => {
               <AvelloLogo size={22} />
               <span>Avello</span>
             </div>
+
+            {availableUpdate && (
+              <button
+                type="button"
+                className="vision-update-pill"
+                onClick={() => openSettingsSection('general')}
+                title={availableUpdate.message}
+              >
+                <i className="fa-solid fa-cloud-arrow-down" aria-hidden="true" />
+                <span>
+                  {updatePercent !== null
+                    ? `${updatePercent}%`
+                    : `v${availableUpdate.latest_version}`}
+                </span>
+              </button>
+            )}
 
             <div className="vision-nav-pill">
               <button

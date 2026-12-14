@@ -63,6 +63,8 @@ pub struct AppState<R: Runtime> {
     pub profiles: Arc<ProfileManager>,
     /// Built-in AdBlocker engine
     pub adblock: Arc<adblock::AdBlocker>,
+    /// GitHub Releases auto-updater
+    pub updater: Arc<updater::UpdateManager<R>>,
     /// Native child webviews keyed by tab ID
     pub tab_webviews: Arc<dashmap::DashMap<String, tauri::Webview<R>>>,
     /// Last applied child webview geometry keyed by tab ID
@@ -83,6 +85,7 @@ impl<R: Runtime> Clone for AppState<R> {
             telemetry: Arc::clone(&self.telemetry),
             profiles: Arc::clone(&self.profiles),
             adblock: Arc::clone(&self.adblock),
+            updater: Arc::clone(&self.updater),
             tab_webviews: Arc::clone(&self.tab_webviews),
             tab_view_cache: Arc::clone(&self.tab_view_cache),
             muted_tabs: Arc::clone(&self.muted_tabs),
@@ -105,6 +108,10 @@ impl<R: Runtime> AppState<R> {
             config.privacy.adblock_enabled,
             &config.privacy.adblock_whitelist,
         ));
+        let updater = Arc::new(updater::UpdateManager::new(
+            app_handle.clone(),
+            updater::GITHUB_REPO,
+        )?);
 
         engine_status.performance_mode = config.advanced.performance_mode;
         engine_status.browser_args = config
@@ -139,6 +146,7 @@ impl<R: Runtime> AppState<R> {
             telemetry,
             profiles,
             adblock,
+            updater,
             tab_webviews: Arc::new(dashmap::DashMap::new()),
             tab_view_cache: Arc::new(dashmap::DashMap::new()),
             muted_tabs: Arc::new(dashmap::DashMap::new()),
@@ -353,6 +361,9 @@ async fn start_background_tasks<R: Runtime>(state: AppState<R>) {
             }));
         }
     });
+
+    // Start automatic GitHub Releases update checker
+    Arc::clone(&state.updater).start_auto_check(Arc::clone(&state.config));
 
     let state_clone = state.clone();
     tokio::spawn(async move {

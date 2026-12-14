@@ -15,7 +15,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -25,14 +25,23 @@
     ],
     "resources": [],
     "externalBin": [],
-    "copyright": "Copyright © 2024 Browser Team",
-    "category": "Network",
-    "shortDescription": "Next-generation privacy-first web browser",
-    "longDescription": "A modern, ultra-responsive desktop web browser built with Rust and React featuring deep UI customization and zero-telemetry by default.",
+    "copyright": "Copyright © 2026 Avello",
+    "category": "Utility",
+    "shortDescription": "Avello — fast VisionOS-inspired privacy-first browser",
+    "longDescription": "Avello is a fast, modern, privacy-first desktop web browser built with Rust, Tauri 2, and WebView2 featuring VisionOS glassmorphism, deep customization, built-in ad/tracker blocking, and automatic GitHub updates.",
     "windows": {
       "webviewInstallMode": {
         "type": "embedBootstrapper",
-        "silent": true
+        "silent": false
+      },
+      "nsis": {
+        "displayLanguageSelector": false,
+        "languages": ["Russian", "English"],
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "icons/installer-header.bmp",
+        "sidebarImage": "icons/installer-sidebar.bmp",
+        "installerHooks": "installer/hooks.nsh"
       }
     }
   },
@@ -46,7 +55,7 @@
     "updater": {
       "active": false,
       "endpoints": [
-        "https://updates.browser.dev/{{target}}/{{current_version}}"
+        "https://github.com/iDominiqe/Avello/releases/latest/download/latest.json"
       ],
       "dialog": true,
       "pubkey": ""

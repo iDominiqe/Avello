@@ -3,7 +3,7 @@ resolver = "2"
 members = ["core", "ui/src-tauri"]
 
 [workspace.dependencies]
-tauri = { version = "2.0", features = ["tracing", "unstable"] }
+tauri = { version = "2.0", features = ["tracing", "unstable", "devtools"] }
 tauri-plugin-shell = { version = "2.0" }
 tauri-plugin-fs = { version = "2.0" }
 tauri-plugin-dialog = { version = "2.0" }

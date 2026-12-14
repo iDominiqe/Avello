@@ -359,16 +359,41 @@ pub async fn get_telemetry_stats(
     }))
 }
 
-/// System commands
+/// Check GitHub Releases (`iDominiqe/Avello`) for a newer Avello version
 #[tauri::command]
 pub async fn check_updates(
     state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<crate::updater::UpdateCheckResult> {
+    state
+        .updater
+        .check_updates()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Download the latest Avello installer from GitHub Releases and launch it
+#[tauri::command]
+pub async fn download_and_install_update(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<String> {
+    let path = state
+        .updater
+        .download_and_install()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
+/// Return current auto-updater status and last cached check result
+#[tauri::command]
+pub async fn get_update_status(
+    state: State<'_, AppState<tauri::Wry>>,
 ) -> CommandResult<serde_json::Value> {
-    // Placeholder for update checking
     Ok(serde_json::json!({
-        "update_available": false,
+        "status": state.updater.status(),
+        "last_result": state.updater.last_result(),
         "current_version": env!("CARGO_PKG_VERSION"),
-        "latest_version": env!("CARGO_PKG_VERSION"),
+        "repo": crate::updater::GITHUB_REPO,
     }))
 }
 
@@ -877,6 +902,8 @@ pub fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
             export_audit_log,
             get_telemetry_stats,
             check_updates,
+            download_and_install_update,
+            get_update_status,
             get_system_info,
         ])
 }

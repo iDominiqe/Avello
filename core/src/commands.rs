@@ -1,0 +1,851 @@
+//! Tauri IPC Commands
+//!
+//! Exposes browser core functionality to the frontend via Tauri's invoke system.
+
+use std::sync::Arc;
+
+use tauri::{Emitter, Manager, State};
+use tracing::{debug, info};
+
+use crate::config::Config;
+use crate::engine::{BrowserEngine, NavigationRequest, WindowConfig, WindowBounds};
+use crate::privacy::{TelemetryGuard, ConsentStatus, AuditLog};
+use crate::profile::{ProfileManager, Profile, ProfileSettings, StorageQuota};
+use crate::AppState;
+
+// Use std::result::Result for Tauri commands (anyhow::Result only takes one type parameter)
+type CommandResult<T> = std::result::Result<T, String>;
+
+/// Configuration commands
+#[tauri::command]
+pub async fn get_config(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<Config> {
+    Ok(state.config.read().clone())
+}
+
+#[tauri::command]
+pub async fn update_config(
+    state: State<'_, AppState<tauri::Wry>>,
+    key: String,
+    value: serde_json::Value,
+) -> CommandResult<()> {
+    let config = {
+        let mut cfg = state.config.write();
+        cfg.set(&key, value).map_err(|e| e.to_string())?;
+        cfg.clone()
+    };
+    config.save().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reset_config(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<()> {
+    let config = {
+        let mut cfg = state.config.write();
+        cfg.reset().map_err(|e| e.to_string())?;
+        cfg.clone()
+    };
+    config.save().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn export_config(
+    state: State<'_, AppState<tauri::Wry>>,
+    format: String, // "json" or "toml"
+) -> CommandResult<String> {
+    let config = state.config.read();
+    match format.as_str() {
+        "json" => config.export_json().map_err(|e| e.to_string()),
+        "toml" => config.export_toml().map_err(|e| e.to_string()),
+        _ => Err(format!("Invalid format: {}", format)),
+    }
+}
+
+#[tauri::command]
+pub async fn import_config(
+    state: State<'_, AppState<tauri::Wry>>,
+    data: String,
+    format: String,
+) -> CommandResult<()> {
+    let config = {
+        let mut cfg = state.config.write();
+        match format.as_str() {
+            "json" => cfg.import_json(&data).map_err(|e| e.to_string())?,
+            "toml" => cfg.import_toml(&data).map_err(|e| e.to_string())?,
+            _ => return Err(format!("Invalid format: {}", format)),
+        }
+        cfg.clone()
+    };
+    config.save().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_css_variables(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<String> {
+    Ok(state.config.read().css_variables())
+}
+
+/// Window/tab management commands
+#[tauri::command]
+pub async fn create_window(
+    state: State<'_, AppState<tauri::Wry>>,
+    url: String,
+    incognito: bool,
+    profile_id: Option<String>,
+) -> CommandResult<String> {
+    let profile_id = profile_id.unwrap_or_else(|| state.config.read().profile.active_profile.clone());
+    let profile = state.profiles.get_profile(&profile_id).map_err(|e| e.to_string())?;
+
+    let window_id = uuid::Uuid::new_v4().to_string();
+    let config = WindowConfig {
+        id: window_id.clone(),
+        profile_id,
+        url,
+        title: "New Tab".to_string(),
+        bounds: None,
+        incognito,
+        user_agent: None,
+        attributes: serde_json::json!({}),
+    };
+
+    let _window = state.engine.create_window(&state.app_handle, config, &profile).await.map_err(|e| e.to_string())?;
+    Ok(window_id)
+}
+
+#[tauri::command]
+pub async fn close_window(
+    state: State<'_, AppState<tauri::Wry>>,
+    window_id: String,
+) -> CommandResult<()> {
+    if let Some(window) = state.engine.get_window(&window_id) {
+        window.close().await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_windows(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<Vec<serde_json::Value>> {
+    let windows = state.engine.windows();
+    let mut result = Vec::new();
+    for window in windows {
+        result.push(serde_json::json!({
+            "id": window.id(),
+            "profile_id": window.profile_id(),
+            "url": window.url(),
+            "title": window.title(),
+            "bounds": window.bounds(),
+            "incognito": window.is_incognito(),
+            "loading": window.is_loading(),
+        }));
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn navigate(
+    state: State<'_, AppState<tauri::Wry>>,
+    window_id: String,
+    url: String,
+) -> CommandResult<()> {
+    let request = NavigationRequest {
+        url,
+        method: "GET".to_string(),
+        headers: vec![],
+        body: None,
+        referrer: None,
+        user_initiated: true,
+        target_id: Some(window_id.clone()),
+    };
+    state.engine.navigate(&window_id, request).await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn go_back(
+    state: State<'_, AppState<tauri::Wry>>,
+    window_id: String,
+) -> CommandResult<()> {
+    if let Some(window) = state.engine.get_window(&window_id) {
+        window.go_back().await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn go_forward(
+    state: State<'_, AppState<tauri::Wry>>,
+    window_id: String,
+) -> CommandResult<()> {
+    if let Some(window) = state.engine.get_window(&window_id) {
+        window.go_forward().await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reload(
+    state: State<'_, AppState<tauri::Wry>>,
+    window_id: String,
+) -> CommandResult<()> {
+    if let Some(window) = state.engine.get_window(&window_id) {
+        window.reload().await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Profile commands
+#[tauri::command]
+pub async fn list_profiles(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<Vec<Profile>> {
+    Ok(state.profiles.list_profiles().into_iter().map(|p| (*p).clone()).collect())
+}
+
+#[tauri::command]
+pub async fn create_profile(
+    state: State<'_, AppState<tauri::Wry>>,
+    name: String,
+) -> CommandResult<Profile> {
+    let profile = state.profiles.create_profile(&name).await.map_err(|e| e.to_string())?;
+    Ok((*profile).clone())
+}
+
+#[tauri::command]
+pub async fn delete_profile(
+    state: State<'_, AppState<tauri::Wry>>,
+    id: String,
+) -> CommandResult<()> {
+    state.profiles.delete_profile(&id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn set_active_profile(
+    state: State<'_, AppState<tauri::Wry>>,
+    id: String,
+) -> CommandResult<()> {
+    state.profiles.set_active(&id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_profile_settings(
+    state: State<'_, AppState<tauri::Wry>>,
+    profile_id: String,
+) -> CommandResult<ProfileSettings> {
+    let profile = state.profiles.get_profile(&profile_id).map_err(|e| e.to_string())?;
+    Ok(profile.settings.clone())
+}
+
+#[tauri::command]
+pub async fn update_profile_settings(
+    state: State<'_, AppState<tauri::Wry>>,
+    profile_id: String,
+    settings: ProfileSettings,
+) -> CommandResult<()> {
+    let mut profile = (*state.profiles.get_profile(&profile_id).map_err(|e| e.to_string())?).clone();
+    profile.settings = settings;
+    state.profiles.save_profile(&profile).await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_storage_quota(
+    state: State<'_, AppState<tauri::Wry>>,
+    profile_id: String,
+) -> CommandResult<StorageQuota> {
+    state.profiles.storage_quota(&profile_id).await.map_err(|e| e.to_string())
+}
+
+/// Privacy/Telemetry commands
+#[tauri::command]
+pub async fn get_consent_status(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<ConsentStatus> {
+    Ok(state.telemetry.consent_status())
+}
+
+#[tauri::command]
+pub async fn enable_telemetry(
+    state: State<'_, AppState<tauri::Wry>>,
+    consent: bool,
+) -> CommandResult<bool> {
+    Ok(state.telemetry.enable_telemetry(consent))
+}
+
+#[tauri::command]
+pub async fn disable_telemetry(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<()> {
+    state.telemetry.disable_telemetry();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn enable_crash_reports(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<bool> {
+    state.telemetry.enable_crash_reports().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn disable_crash_reports(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<()> {
+    state.telemetry.disable_crash_reports();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_inspector_logs(
+    state: State<'_, AppState<tauri::Wry>>,
+    filter_status: Option<String>,
+    filter_purpose: Option<String>,
+    limit: Option<usize>,
+) -> CommandResult<Vec<crate::privacy::InspectorEntry>> {
+    let inspector = state.telemetry.inspector();
+    let mut entries = if let Some(status) = filter_status {
+        match status.as_str() {
+            "blocked" => inspector.entries_by_status(crate::privacy::InspectorStatus::Blocked),
+            "allowed" => inspector.entries_by_status(crate::privacy::InspectorStatus::Allowed),
+            _ => inspector.entries(),
+        }
+    } else {
+        inspector.entries()
+    };
+
+    if let Some(purpose) = filter_purpose {
+        if let Ok(purpose_enum) = serde_json::from_str::<crate::privacy::InspectorPurpose>(&format!("\"{}\"", purpose)) {
+            entries = entries.into_iter().filter(|e| e.purpose == purpose_enum).collect();
+        }
+    }
+
+    if let Some(limit) = limit {
+        entries.truncate(limit);
+    }
+
+    Ok(entries)
+}
+
+#[tauri::command]
+pub async fn clear_inspector_logs(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<()> {
+    state.telemetry.inspector().clear();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn export_audit_log(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<AuditLog> {
+    Ok(state.telemetry.export_audit_log())
+}
+
+#[tauri::command]
+pub async fn get_telemetry_stats(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<serde_json::Value> {
+    Ok(serde_json::json!({
+        "blocked": state.telemetry.blocked_count(),
+        "allowed": state.telemetry.allowed_count(),
+        "total": state.telemetry.blocked_count() + state.telemetry.allowed_count(),
+    }))
+}
+
+/// System commands
+#[tauri::command]
+pub async fn check_updates(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<serde_json::Value> {
+    // Placeholder for update checking
+    Ok(serde_json::json!({
+        "update_available": false,
+        "current_version": env!("CARGO_PKG_VERSION"),
+        "latest_version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+#[tauri::command]
+pub async fn get_system_info(
+    _state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<serde_json::Value> {
+    Ok(serde_json::json!({
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "version": env!("CARGO_PKG_VERSION"),
+        "engine": "wry",
+    }))
+}
+
+/// Navigate a tab's native child webview (creating it if needed)
+#[tauri::command]
+pub async fn navigate_tab(
+    state: State<'_, AppState<tauri::Wry>>,
+    tab_id: String,
+    url: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    visible: bool,
+    zoom: f64,
+    incognito: Option<bool>,
+) -> CommandResult<()> {
+    for entry in state.tab_webviews.iter() {
+        if entry.key() != &tab_id {
+            let _ = entry.value().hide();
+            state
+                .tab_view_cache
+                .entry(entry.key().clone())
+                .and_modify(|c| c.visible = false);
+        }
+    }
+
+    if url.starts_with("about:") || url.starts_with("browser:") {
+        if let Some(wv) = state.tab_webviews.get(&tab_id) {
+            let _ = wv.hide();
+        }
+        state
+            .tab_view_cache
+            .entry(tab_id)
+            .and_modify(|c| c.visible = false);
+        return Ok(());
+    }
+
+    let parsed_url: url::Url = url.parse().map_err(|e: url::ParseError| e.to_string())?;
+    let safe_w = width.max(10.0);
+    let safe_h = height.max(10.0);
+    let ix = x.round() as i32;
+    let iy = y.round() as i32;
+    let iw = safe_w.round() as i32;
+    let ih = safe_h.round() as i32;
+    let zoom_milli = (zoom * 1000.0).round() as i32;
+
+    if let Some(wv) = state.tab_webviews.get(&tab_id) {
+        wv.navigate(parsed_url).map_err(|e| e.to_string())?;
+        let _ = wv.set_position(tauri::LogicalPosition::new(x, y));
+        let _ = wv.set_size(tauri::LogicalSize::new(safe_w, safe_h));
+        let _ = wv.set_zoom(zoom);
+        if visible {
+            let _ = wv.show();
+        } else {
+            let _ = wv.hide();
+        }
+        state.tab_view_cache.insert(
+            tab_id,
+            crate::TabViewCache {
+                x: ix,
+                y: iy,
+                width: iw,
+                height: ih,
+                visible,
+                zoom_milli,
+            },
+        );
+        return Ok(());
+    }
+
+    let main_window = state
+        .app_handle
+        .get_window("main")
+        .ok_or_else(|| "Main window not found".to_string())?;
+
+    let app_for_load = state.app_handle.clone();
+    let tab_id_load = tab_id.clone();
+    let muted_for_load = Arc::clone(&state.muted_tabs);
+    let app_for_title = state.app_handle.clone();
+    let tab_id_title = tab_id.clone();
+    let adblock_for_nav = Arc::clone(&state.adblock);
+    let app_for_adblock = state.app_handle.clone();
+    let adblock_for_win = Arc::clone(&state.adblock);
+    let app_for_win = state.app_handle.clone();
+
+    let (browser_args, adblock_enabled, page_zoom_enabled, whitelist) = {
+        let cfg = state.config.read();
+        (
+            cfg.advanced.performance_mode.browser_args_tuned(
+                cfg.advanced.hardware_acceleration,
+                cfg.advanced.memory_limit_mb,
+                cfg.advanced.raster_threads,
+                cfg.advanced.smooth_scrolling,
+            ),
+            cfg.privacy.adblock_enabled && state.adblock.is_enabled(),
+            cfg.theme.page_transition_zoom && cfg.theme.animations && !cfg.theme.reduced_motion,
+            state.adblock.whitelist_list(),
+        )
+    };
+    let initially_muted = state
+        .muted_tabs
+        .get(&tab_id)
+        .map(|entry| *entry.value())
+        .unwrap_or(false);
+    let init_script = crate::adblock::AdBlocker::tab_init_script(
+        adblock_enabled,
+        page_zoom_enabled,
+        initially_muted,
+        &whitelist,
+    );
+
+    let builder = tauri::webview::WebviewBuilder::new(
+        format!("tab-{}", tab_id),
+        tauri::WebviewUrl::External(parsed_url),
+    )
+    .incognito(incognito.unwrap_or(false))
+    .additional_browser_args(&browser_args)
+    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+    .initialization_script_for_all_frames(&init_script)
+    .on_navigation(move |nav_url| {
+        let url_str = nav_url.as_str();
+        if adblock_for_nav.is_ad_navigation(url_str) {
+            adblock_for_nav.increment_blocked(1);
+            let _ = app_for_adblock.emit("adblock-stats", adblock_for_nav.stats());
+            debug!("AdBlocker blocked navigation: {}", url_str);
+            return false;
+        }
+        true
+    })
+    .on_new_window(move |popup_url, _features| {
+        let url_str = popup_url.as_str().to_string();
+        if adblock_for_win.is_ad_navigation(&url_str) {
+            adblock_for_win.increment_blocked(1);
+            let _ = app_for_win.emit("adblock-stats", adblock_for_win.stats());
+            debug!("AdBlocker blocked popup window: {}", url_str);
+        } else if url_str.starts_with("http://") || url_str.starts_with("https://") {
+            let _ = app_for_win.emit(
+                "tab-open-url",
+                serde_json::json!({ "url": url_str }),
+            );
+        }
+        tauri::webview::NewWindowResponse::Deny
+    })
+    .on_page_load(move |wv, payload| {
+        let loading = matches!(payload.event(), tauri::webview::PageLoadEvent::Started);
+        if !loading {
+            if let Some(m) = muted_for_load.get(&tab_id_load) {
+                if *m.value() {
+                    let _ = wv.eval("if (window.__BROWSER_SET_MUTED__) window.__BROWSER_SET_MUTED__(true);");
+                }
+            }
+        }
+        let _ = app_for_load.emit(
+            "tab-page-load",
+            serde_json::json!({
+                "tab_id": tab_id_load,
+                "url": payload.url().to_string(),
+                "loading": loading,
+            }),
+        );
+    })
+    .on_document_title_changed(move |_wv, title| {
+        let _ = app_for_title.emit(
+            "tab-title-changed",
+            serde_json::json!({
+                "tab_id": tab_id_title,
+                "title": title,
+            }),
+        );
+    });
+
+    let wv = main_window
+        .add_child(
+            builder,
+            tauri::LogicalPosition::new(x, y),
+            tauri::LogicalSize::new(safe_w, safe_h),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let _ = wv.set_zoom(zoom);
+    if !visible {
+        let _ = wv.hide();
+    }
+
+    state.tab_view_cache.insert(
+        tab_id.clone(),
+        crate::TabViewCache {
+            x: ix,
+            y: iy,
+            width: iw,
+            height: ih,
+            visible,
+            zoom_milli,
+        },
+    );
+    state.tab_webviews.insert(tab_id, wv);
+    Ok(())
+}
+
+/// Synchronize active tab child webview visibility, bounds, and zoom (diffed to prevent flicker)
+#[tauri::command]
+pub async fn sync_active_tab_view(
+    state: State<'_, AppState<tauri::Wry>>,
+    active_tab_id: Option<String>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    visible: bool,
+    zoom: f64,
+) -> CommandResult<()> {
+    let can_show = visible && width >= 10.0 && height >= 10.0;
+    let ix = x.round() as i32;
+    let iy = y.round() as i32;
+    let iw = width.round() as i32;
+    let ih = height.round() as i32;
+    let zoom_milli = (zoom * 1000.0).round() as i32;
+
+    for entry in state.tab_webviews.iter() {
+        let key = entry.key();
+        let wv = entry.value();
+        let is_active = active_tab_id.as_deref() == Some(key.as_str());
+        let prev = state.tab_view_cache.get(key).map(|c| *c.value());
+
+        if is_active && can_show {
+            let need_pos = prev.map_or(true, |p| p.x != ix || p.y != iy);
+            let need_size = prev.map_or(true, |p| p.width != iw || p.height != ih);
+            let need_zoom = prev.map_or(true, |p| p.zoom_milli != zoom_milli);
+            let need_show = prev.map_or(true, |p| !p.visible);
+
+            if need_pos {
+                let _ = wv.set_position(tauri::LogicalPosition::new(x, y));
+            }
+            if need_size {
+                let _ = wv.set_size(tauri::LogicalSize::new(width, height));
+            }
+            if need_zoom {
+                let _ = wv.set_zoom(zoom);
+            }
+            if need_show {
+                let _ = wv.show();
+            }
+
+            if need_pos || need_size || need_zoom || need_show {
+                state.tab_view_cache.insert(
+                    key.clone(),
+                    crate::TabViewCache {
+                        x: ix,
+                        y: iy,
+                        width: iw,
+                        height: ih,
+                        visible: true,
+                        zoom_milli,
+                    },
+                );
+            }
+        } else {
+            let was_visible = prev.map_or(true, |p| p.visible);
+            if was_visible {
+                let _ = wv.hide();
+                state
+                    .tab_view_cache
+                    .entry(key.clone())
+                    .and_modify(|c| c.visible = false)
+                    .or_insert(crate::TabViewCache {
+                        x: ix,
+                        y: iy,
+                        width: iw,
+                        height: ih,
+                        visible: false,
+                        zoom_milli,
+                    });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Close and remove a tab's native child webview
+#[tauri::command]
+pub async fn close_tab_webview(
+    state: State<'_, AppState<tauri::Wry>>,
+    tab_id: String,
+) -> CommandResult<()> {
+    state.muted_tabs.remove(&tab_id);
+    state.tab_view_cache.remove(&tab_id);
+    if let Some((_, wv)) = state.tab_webviews.remove(&tab_id) {
+        let _ = wv.close();
+    }
+    Ok(())
+}
+
+/// Mute or unmute audio playback inside a tab's native child webview
+#[tauri::command]
+pub async fn set_tab_muted(
+    state: State<'_, AppState<tauri::Wry>>,
+    tab_id: String,
+    muted: bool,
+) -> CommandResult<()> {
+    state.muted_tabs.insert(tab_id.clone(), muted);
+    if let Some(wv) = state.tab_webviews.get(&tab_id) {
+        let flag = if muted { "true" } else { "false" };
+        let _ = wv.eval(&format!(
+            "if (window.__BROWSER_SET_MUTED__) {{ window.__BROWSER_SET_MUTED__({flag}); }} else {{ document.querySelectorAll('audio,video').forEach(el => el.muted = {flag}); }}"
+        ));
+    }
+    Ok(())
+}
+
+/// Return built-in AdBlocker stats and whitelist
+#[tauri::command]
+pub async fn get_adblock_stats(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<crate::adblock::AdBlockStats> {
+    Ok(state.adblock.stats())
+}
+
+/// Enable or disable the built-in AdBlocker and persist to config
+#[tauri::command]
+pub async fn set_adblock_enabled(
+    state: State<'_, AppState<tauri::Wry>>,
+    enabled: bool,
+) -> CommandResult<crate::adblock::AdBlockStats> {
+    state.adblock.set_enabled(enabled);
+    {
+        let mut cfg = state.config.write();
+        cfg.privacy.adblock_enabled = enabled;
+        let _ = cfg.set("privacy.adblock_enabled", serde_json::json!(enabled));
+    }
+    let stats = state.adblock.stats();
+    let _ = state.app_handle.emit("adblock-stats", &stats);
+    Ok(stats)
+}
+
+/// Toggle a hostname in the AdBlocker whitelist and persist to config
+#[tauri::command]
+pub async fn toggle_adblock_whitelist(
+    state: State<'_, AppState<tauri::Wry>>,
+    host: String,
+) -> CommandResult<crate::adblock::AdBlockStats> {
+    state.adblock.toggle_whitelist(&host);
+    let list = state.adblock.whitelist_list();
+    {
+        let mut cfg = state.config.write();
+        cfg.privacy.adblock_whitelist = list.clone();
+        let _ = cfg.set("privacy.adblock_whitelist", serde_json::json!(list));
+    }
+    let stats = state.adblock.stats();
+    let _ = state.app_handle.emit("adblock-stats", &stats);
+    Ok(stats)
+}
+
+/// Navigate back in a tab's native child webview
+#[tauri::command]
+pub async fn tab_go_back(
+    state: State<'_, AppState<tauri::Wry>>,
+    tab_id: String,
+) -> CommandResult<()> {
+    if let Some(wv) = state.tab_webviews.get(&tab_id) {
+        wv.eval("window.history.back()").map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Navigate forward in a tab's native child webview
+#[tauri::command]
+pub async fn tab_go_forward(
+    state: State<'_, AppState<tauri::Wry>>,
+    tab_id: String,
+) -> CommandResult<()> {
+    if let Some(wv) = state.tab_webviews.get(&tab_id) {
+        wv.eval("window.history.forward()").map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Reload a tab's native child webview
+#[tauri::command]
+pub async fn tab_reload(
+    state: State<'_, AppState<tauri::Wry>>,
+    tab_id: String,
+) -> CommandResult<()> {
+    if let Some(wv) = state.tab_webviews.get(&tab_id) {
+        wv.eval("window.location.reload()").map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Return active Chromium / WebView2 runtime status and performance profile
+#[tauri::command]
+pub async fn get_engine_status(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<crate::chromium_fallback::EngineRuntimeStatus> {
+    let mut status = state.engine_status.clone();
+    let cfg = state.config.read();
+    status.performance_mode = cfg.advanced.performance_mode;
+    status.browser_args = cfg.advanced.performance_mode.browser_args_tuned(
+        cfg.advanced.hardware_acceleration,
+        cfg.advanced.memory_limit_mb,
+        cfg.advanced.raster_threads,
+        cfg.advanced.smooth_scrolling,
+    );
+    Ok(status)
+}
+
+/// Synchronize the host Win32 window background color with the active UI theme
+#[tauri::command]
+pub async fn set_window_bg_color(
+    state: State<'_, AppState<tauri::Wry>>,
+    r: u8,
+    g: u8,
+    b: u8,
+) -> CommandResult<()> {
+    if let Some(main_window) = state.app_handle.get_window("main") {
+        let _ = main_window.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
+    }
+    Ok(())
+}
+
+/// Register all commands with Tauri
+pub fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder.invoke_handler(tauri::generate_handler![
+            get_config,
+            update_config,
+            reset_config,
+            export_config,
+            import_config,
+            get_css_variables,
+            get_engine_status,
+            set_window_bg_color,
+            create_window,
+            close_window,
+            list_windows,
+            navigate,
+            go_back,
+            go_forward,
+            reload,
+            navigate_tab,
+            sync_active_tab_view,
+            close_tab_webview,
+            tab_go_back,
+            tab_go_forward,
+            tab_reload,
+            set_tab_muted,
+            get_adblock_stats,
+            set_adblock_enabled,
+            toggle_adblock_whitelist,
+            list_profiles,
+            create_profile,
+            delete_profile,
+            set_active_profile,
+            get_profile_settings,
+            update_profile_settings,
+            get_storage_quota,
+            get_consent_status,
+            enable_telemetry,
+            disable_telemetry,
+            enable_crash_reports,
+            disable_crash_reports,
+            get_inspector_logs,
+            clear_inspector_logs,
+            export_audit_log,
+            get_telemetry_stats,
+            check_updates,
+            get_system_info,
+        ])
+}

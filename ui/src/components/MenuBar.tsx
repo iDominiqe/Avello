@@ -1,0 +1,220 @@
+// ============================================================================
+// Menu Bar Component
+// Beautiful toolbar with navigation, address bar, and action buttons
+// ============================================================================
+
+import React from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  RotateCcw,
+  Home,
+  Menu,
+  Shield,
+  ShieldCheck,
+  ShieldOff,
+  History,
+  Bookmark,
+  Palette,
+} from 'lucide-react';
+import clsx from 'clsx';
+import { AddressBar } from './AddressBar';
+
+interface Tab {
+  id: string;
+  url: string;
+  title: string;
+  loading: boolean;
+}
+
+interface BookmarkItem {
+  id: string;
+  title: string;
+  url: string;
+}
+
+interface HistoryEntry {
+  id: string;
+  url: string;
+  title: string;
+}
+
+interface MenuBarProps {
+  activeTab: Tab | null;
+  onNavigate: (url: string) => void;
+  onGoBack: () => void;
+  onGoForward: () => void;
+  onReload: () => void;
+  onHome: () => void;
+  onSettings: (section?: string) => void;
+  onIncognito: () => void;
+  incognito: boolean;
+  onOpenSidebarPanel: (panel: string) => void;
+  sidebarOpen: boolean;
+  sidebarPanel: string;
+  isBookmarked: boolean;
+  onToggleBookmark: () => void;
+  bookmarks: BookmarkItem[];
+  history: HistoryEntry[];
+  onDropdownOpenChange?: (open: boolean) => void;
+  adblockEnabled?: boolean;
+  adblockCount?: number;
+  onToggleAdblock?: () => void;
+  visionMode?: boolean;
+  onToggleVisionMode?: () => void;
+}
+
+export const MenuBar: React.FC<MenuBarProps> = ({
+  activeTab,
+  onNavigate,
+  onGoBack,
+  onGoForward,
+  onReload,
+  onHome,
+  onSettings,
+  onIncognito,
+  incognito,
+  onOpenSidebarPanel,
+  sidebarOpen,
+  sidebarPanel,
+  isBookmarked,
+  onToggleBookmark,
+  bookmarks,
+  history,
+  onDropdownOpenChange,
+  adblockEnabled = true,
+  adblockCount = 0,
+  onToggleAdblock,
+  visionMode = false,
+  onToggleVisionMode,
+}) => {
+  return (
+    <div className="menu-bar">
+      <div className="menu-bar-left">
+        <button
+          className="toolbar-btn"
+          onClick={onGoBack}
+          disabled={!activeTab || activeTab.url.startsWith('about:')}
+          title="Назад (Alt+Left)"
+          aria-label="Go back"
+        >
+          <ChevronLeft className="w-5 h-5" />
+        </button>
+        <button
+          className="toolbar-btn"
+          onClick={onGoForward}
+          disabled={!activeTab || activeTab.url.startsWith('about:')}
+          title="Вперёд (Alt+Right)"
+          aria-label="Go forward"
+        >
+          <ChevronRight className="w-5 h-5" />
+        </button>
+        <button
+          className="toolbar-btn"
+          onClick={onReload}
+          disabled={!activeTab || activeTab.url.startsWith('about:')}
+          title="Обновить (Ctrl+R)"
+          aria-label="Reload page"
+        >
+          <RotateCcw className={clsx('w-5 h-5', activeTab?.loading && 'animate-spin')} />
+        </button>
+        <button
+          className="toolbar-btn"
+          onClick={onHome}
+          title="Домашняя страница"
+          aria-label="Go to home"
+        >
+          <Home className="w-5 h-5" />
+        </button>
+      </div>
+
+      <div className="menu-bar-center">
+        <div className="toolbar-url-wrapper">
+          <AddressBar
+            tab={activeTab}
+            onNavigate={onNavigate}
+            onAddBookmark={onToggleBookmark}
+            isBookmarked={isBookmarked}
+            bookmarks={bookmarks}
+            history={history}
+            onDropdownOpenChange={onDropdownOpenChange}
+          />
+        </div>
+      </div>
+
+      <div className="menu-bar-right">
+        <button
+          className={clsx('toolbar-btn toolbar-btn-adblock', adblockEnabled && 'is-enabled')}
+          onClick={onToggleAdblock}
+          title={
+            adblockEnabled
+              ? `Блокировка рекламы включена (заблокировано: ${adblockCount})`
+              : 'Блокировка рекламы отключена — нажмите чтобы включить'
+          }
+          aria-label="Toggle ad blocker"
+        >
+          {adblockEnabled ? (
+            <ShieldCheck className="w-5 h-5" />
+          ) : (
+            <Shield className="w-5 h-5" />
+          )}
+          {adblockEnabled && adblockCount > 0 && (
+            <span className="adblock-badge">
+              {adblockCount > 99 ? '99+' : adblockCount}
+            </span>
+          )}
+        </button>
+        <button
+          className={clsx('toolbar-btn toolbar-btn-vision', visionMode && 'active')}
+          onClick={onToggleVisionMode}
+          title="Режим Vision Pro (Spatial Glass)"
+          aria-label="Toggle Vision Pro theme"
+        >
+          <i className="fa-solid fa-glasses" aria-hidden="true" />
+        </button>
+        <button
+          className="toolbar-btn toolbar-btn-theme"
+          onClick={() => onSettings('appearance')}
+          title="Темы, цвета и обои"
+          aria-label="Customize theme"
+        >
+          <Palette className="w-5 h-5" />
+        </button>
+        <button
+          className={clsx('toolbar-btn', sidebarOpen && sidebarPanel === 'bookmarks' && 'active')}
+          onClick={() => onOpenSidebarPanel('bookmarks')}
+          title="Закладки (Ctrl+Shift+B)"
+          aria-label="Bookmarks"
+        >
+          <Bookmark className="w-5 h-5" />
+        </button>
+        <button
+          className={clsx('toolbar-btn', sidebarOpen && sidebarPanel === 'history' && 'active')}
+          onClick={() => onOpenSidebarPanel('history')}
+          title="История (Ctrl+H)"
+          aria-label="History"
+        >
+          <History className="w-5 h-5" />
+        </button>
+        <button
+          className={clsx('toolbar-btn', incognito && 'active')}
+          onClick={onIncognito}
+          title="Окно инкогнито (Ctrl+Shift+N)"
+          aria-label="New incognito window"
+        >
+          <ShieldOff className="w-5 h-5" />
+        </button>
+        <button
+          className="toolbar-btn"
+          onClick={() => onSettings('general')}
+          title="Настройки"
+          aria-label="Open settings"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+export default MenuBar;

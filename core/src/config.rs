@@ -20,6 +20,40 @@ use tracing::{debug, error, info, warn};
 
 use crate::Result as CrateResult;
 
+/// Canonical `ProjectDirs` for Avello Browser (`config`, `data`, `cache`).
+pub fn avello_project_dirs() -> CrateResult<ProjectDirs> {
+    ProjectDirs::from("dev", "avello", "Avello")
+        .context("Failed to resolve Avello project directories")
+}
+
+/// Resolve the canonical Avello configuration directory (migrating legacy config if present).
+pub fn resolve_config_dir_sync() -> CrateResult<PathBuf> {
+    let dirs = avello_project_dirs()?;
+    let config_dir = dirs.config_dir().to_path_buf();
+    std::fs::create_dir_all(&config_dir)?;
+
+    let target_file = config_dir.join("config.toml");
+    if !target_file.exists() {
+        // Migrate from legacy `dev.browser.browser` directories if they exist.
+        if let Some(legacy_dirs) = ProjectDirs::from("dev", "browser", "browser") {
+            let legacy_file = legacy_dirs.config_dir().join("config.toml");
+            if legacy_file.is_file() {
+                let _ = std::fs::copy(&legacy_file, &target_file);
+            }
+        }
+        if !target_file.exists() {
+            if let Some(base_dirs) = directories::BaseDirs::new() {
+                let tauri_legacy = base_dirs.config_dir().join("dev.browser.browser").join("config.toml");
+                if tauri_legacy.is_file() {
+                    let _ = std::fs::copy(&tauri_legacy, &target_file);
+                }
+            }
+        }
+    }
+
+    Ok(config_dir)
+}
+
 /// Main configuration structure
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -953,7 +987,7 @@ impl Config {
             .set_default("layout.window_controls", "right")?
             .set_default("theme.mode", "custom")?
             .set_default("theme.accent_hex", "#a855f7")?
-            .set_default("theme.border_radius_px", 10)?
+            .set_default("theme.border_radius_px", 8)?
             .set_default("theme.ui_scale", 1.0)?
             .set_default("theme.font_family", "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif")?
             .set_default("theme.font_size_base", 14)?
@@ -1039,18 +1073,18 @@ impl Config {
 
     /// Get config directory
     fn config_dir<R: Runtime>(app_handle: &AppHandle<R>) -> CrateResult<PathBuf> {
-        let dirs = ProjectDirs::from("dev", "browser", "browser")
-            .context("Failed to get project directories")?;
-        let config_dir = dirs.config_dir().to_path_buf();
+        let config_dir = resolve_config_dir_sync()?;
+        let target_file = config_dir.join("config.toml");
 
-        // Also check Tauri's app config dir
-        if let Some(tauri_dir) = app_handle.path().app_config_dir().ok() {
-            if tauri_dir.exists() {
-                return Ok(tauri_dir);
+        if !target_file.exists() {
+            if let Ok(tauri_dir) = app_handle.path().app_config_dir() {
+                let legacy = tauri_dir.join("config.toml");
+                if legacy.is_file() {
+                    let _ = std::fs::copy(&legacy, &target_file);
+                }
             }
         }
 
-        std::fs::create_dir_all(&config_dir)?;
         Ok(config_dir)
     }
 

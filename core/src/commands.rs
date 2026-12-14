@@ -249,9 +249,11 @@ pub async fn update_profile_settings(
     profile_id: String,
     settings: ProfileSettings,
 ) -> CommandResult<()> {
-    let mut profile = (*state.profiles.get_profile(&profile_id).map_err(|e| e.to_string())?).clone();
-    profile.settings = settings;
-    state.profiles.save_profile(&profile).await.map_err(|e| e.to_string())?;
+    state
+        .profiles
+        .update_profile_settings(&profile_id, settings)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -755,11 +757,13 @@ pub async fn set_adblock_enabled(
     enabled: bool,
 ) -> CommandResult<crate::adblock::AdBlockStats> {
     state.adblock.set_enabled(enabled);
-    {
+    let cfg_clone = {
         let mut cfg = state.config.write();
         cfg.privacy.adblock_enabled = enabled;
         let _ = cfg.set("privacy.adblock_enabled", serde_json::json!(enabled));
-    }
+        cfg.clone()
+    };
+    cfg_clone.save().await.map_err(|e| e.to_string())?;
     let stats = state.adblock.stats();
     let _ = state.app_handle.emit("adblock-stats", &stats);
     Ok(stats)
@@ -773,11 +777,13 @@ pub async fn toggle_adblock_whitelist(
 ) -> CommandResult<crate::adblock::AdBlockStats> {
     state.adblock.toggle_whitelist(&host);
     let list = state.adblock.whitelist_list();
-    {
+    let cfg_clone = {
         let mut cfg = state.config.write();
         cfg.privacy.adblock_whitelist = list.clone();
         let _ = cfg.set("privacy.adblock_whitelist", serde_json::json!(list));
-    }
+        cfg.clone()
+    };
+    cfg_clone.save().await.map_err(|e| e.to_string())?;
     let stats = state.adblock.stats();
     let _ = state.app_handle.emit("adblock-stats", &stats);
     Ok(stats)

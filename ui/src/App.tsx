@@ -645,11 +645,13 @@ export const App: React.FC = () => {
   }, [history]);
 
   // Sync initial fullscreen state only (never clobber user's open tabs)
+  const initialWindowId = windowState?.id;
+  const initialWindowFullscreen = windowState?.fullscreen;
   useEffect(() => {
-    if (windowState) {
-      setZenMode(windowState.fullscreen);
+    if (initialWindowId !== undefined && initialWindowFullscreen !== undefined) {
+      setZenMode(initialWindowFullscreen);
     }
-  }, [windowState?.id]);
+  }, [initialWindowId, initialWindowFullscreen]);
 
   // Apply config changes
   useEffect(() => {
@@ -857,12 +859,19 @@ export const App: React.FC = () => {
     listen<{ tab_id: string; title: string }>('tab-title-changed', event => {
       const { tab_id, title } = event.payload;
       if (!title) return;
-      setTabs(prev =>
-        prev.map(t => (t.id === tab_id ? { ...t, title } : t))
-      );
-      setHistory(prev =>
-        prev.map((h, i) => (i === 0 ? { ...h, title } : h))
-      );
+      setTabs(prev => {
+        const target = prev.find(t => t.id === tab_id);
+        if (target && !target.incognito && target.url.startsWith('http')) {
+          setHistory(hist => {
+            const idx = hist.findIndex(h => h.url === target.url);
+            if (idx === -1) return hist;
+            const copy = [...hist];
+            copy[idx] = { ...copy[idx], title };
+            return copy;
+          });
+        }
+        return prev.map(t => (t.id === tab_id ? { ...t, title } : t));
+      });
     }).then(fn => {
       unlistenTitle = fn;
     });
@@ -1261,9 +1270,13 @@ export const App: React.FC = () => {
       } else if (mod && key === 'l') {
         e.preventDefault();
         (document.querySelector('.address-bar-input') as HTMLElement | null)?.focus();
-      } else if (mod && (key === 'n')) {
+      } else if (mod && key === 'n') {
         e.preventDefault();
-        handleIncognito();
+        if (e.shiftKey) {
+          handleIncognito();
+        } else {
+          handleNewTab();
+        }
       } else if ((mod && key === 'r') || e.key === 'F5') {
         e.preventDefault();
         handleReload();

@@ -48,8 +48,8 @@
   --color-info-bg: rgba(59, 130, 246, 0.15);
 
   // Accent Variations
-  --accent-hover: color.adjust(--accent, $lightness: 10%);
-  --accent-active: color.adjust(--accent, $lightness: -10%);
+  --accent-hover: color-mix(in srgb, var(--accent) 84%, #ffffff);
+  --accent-active: color-mix(in srgb, var(--accent) 84%, #000000);
   --accent-bg: rgba(var(--accent-rgb), 0.15);
   --accent-border: rgba(var(--accent-rgb), 0.3);
   --accent-text: var(--accent);

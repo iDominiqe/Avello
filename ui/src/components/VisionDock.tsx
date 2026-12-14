@@ -4,7 +4,7 @@
 // glowing '+' orb quick menu, and WebView2-safe expand/collapse toggle.
 // ============================================================================
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 
 interface Tab {
@@ -73,10 +73,10 @@ export const VisionDock: React.FC<VisionDockProps> = ({
   const leaveTimerRef = useRef<number | null>(null);
   const dockRef = useRef<HTMLDivElement>(null);
 
-  const setHoverExpanded = (next: boolean) => {
+  const setHoverExpanded = useCallback((next: boolean) => {
     setHovered(next);
     onHoverExpandChange?.(next);
-  };
+  }, [onHoverExpandChange]);
 
   const handleMouseEnter = () => {
     if (leaveTimerRef.current !== null) {
@@ -105,13 +105,13 @@ export const VisionDock: React.FC<VisionDockProps> = ({
     };
   }, []);
 
-  const setMenuOpen = (next: boolean) => {
+  const setMenuOpen = useCallback((next: boolean) => {
     setQuickMenuOpen(next);
     onQuickMenuOpenChange?.(next);
     if (!next) {
       setHoverExpanded(false);
     }
-  };
+  }, [onQuickMenuOpenChange, setHoverExpanded]);
 
   useEffect(() => {
     if (!quickMenuOpen) return;
@@ -129,7 +129,7 @@ export const VisionDock: React.FC<VisionDockProps> = ({
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleKey);
     };
-  }, [quickMenuOpen]);
+  }, [quickMenuOpen, setMenuOpen]);
 
   return (
     <aside

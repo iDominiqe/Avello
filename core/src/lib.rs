@@ -194,8 +194,8 @@ pub fn init_tracing() {
 
 /// Read saved performance tuning flags before Tauri boots WebView2
 fn read_preboot_perf_flags() -> (PerformanceMode, bool, u32, u32, bool) {
-    if let Some(dirs) = directories::ProjectDirs::from("dev", "browser", "browser") {
-        let config_path = dirs.config_dir().join("config.toml");
+    if let Ok(config_dir) = config::resolve_config_dir_sync() {
+        let config_path = config_dir.join("config.toml");
         if let Ok(raw) = std::fs::read_to_string(config_path) {
             if let Ok(val) = toml::from_str::<toml::Value>(&raw) {
                 let adv = val.get("advanced");

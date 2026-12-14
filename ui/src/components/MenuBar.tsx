@@ -146,6 +146,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             bookmarks={bookmarks}
             history={history}
             onDropdownOpenChange={onDropdownOpenChange}
+            onReloadTab={onReload}
           />
         </div>
       </div>

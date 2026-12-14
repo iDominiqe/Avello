@@ -241,7 +241,23 @@ pub async fn set_active_profile(
     state: State<'_, AppState<tauri::Wry>>,
     id: String,
 ) -> CommandResult<()> {
-    state.profiles.set_active(&id).await.map_err(|e| e.to_string())
+    state.profiles.set_active(&id).await.map_err(|e| e.to_string())?;
+    let _ = state.profiles.touch_profile(&id).await;
+    let cfg_clone = {
+        let mut cfg = state.config.write();
+        cfg.profile.active_profile = id.clone();
+        cfg.clone()
+    };
+    let _ = cfg_clone.save().await;
+
+    // Close existing child tab webviews so next activation mounts under the selected profile's storage directory.
+    for entry in state.tab_webviews.iter() {
+        let _ = entry.value().close();
+    }
+    state.tab_webviews.clear();
+    state.tab_view_cache.clear();
+    let _ = state.app_handle.emit("active-profile-changed", id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -589,20 +605,67 @@ pub async fn navigate_tab(
     } else {
         custom_ua
     };
+    let is_incognito = incognito.unwrap_or(false);
+    let profile_data_dir = if !is_incognito && state.config.read().profile.isolated_storage {
+        state
+            .profiles
+            .get_active()
+            .ok()
+            .filter(|p| !p.is_default && !p.incognito)
+            .and_then(|p| state.profiles.profile_data_dir(&p.id).ok())
+    } else {
+        None
+    };
+
+    let downloads_mgr = Arc::clone(&state.downloads);
+    let app_for_dl = state.app_handle.clone();
+    let userscripts_for_load = Arc::clone(&state.userscripts);
 
     let mut builder = tauri::webview::WebviewBuilder::new(
         format!("tab-{}", tab_id),
         tauri::WebviewUrl::External(parsed_url),
     )
-    .incognito(incognito.unwrap_or(false))
+    .incognito(is_incognito)
     .background_color(bg_color)
     .additional_browser_args(&browser_args)
     .user_agent(&ua_string);
+    if let Some(ref data_dir) = profile_data_dir {
+        let _ = std::fs::create_dir_all(data_dir);
+        builder = builder.data_directory(data_dir.clone());
+    }
     if let Some(p_url) = proxy_url {
         builder = builder.proxy_url(p_url);
     }
     let builder = builder
         .initialization_script_for_all_frames(&init_script)
+    .on_download(move |_wv, event| match event {
+        tauri::webview::DownloadEvent::Requested { url, destination } => {
+            let file_name = destination
+                .file_name()
+                .map(|s| s.to_os_string())
+                .unwrap_or_else(|| std::ffi::OsString::from("download"));
+            let dest_path = crate::downloads::default_download_dir().join(file_name);
+            *destination = dest_path.clone();
+            let entry = downloads_mgr.record_started(url.as_str(), &dest_path);
+            let _ = app_for_dl.emit("download-updated", &entry);
+            let dl_save = Arc::clone(&downloads_mgr);
+            tauri::async_runtime::spawn(async move {
+                let _ = dl_save.save().await;
+            });
+            true
+        }
+        tauri::webview::DownloadEvent::Finished { url, path, success } => {
+            if let Some(entry) = downloads_mgr.record_finished(url.as_str(), path.as_deref(), success) {
+                let _ = app_for_dl.emit("download-updated", &entry);
+                let dl_save = Arc::clone(&downloads_mgr);
+                tauri::async_runtime::spawn(async move {
+                    let _ = dl_save.save().await;
+                });
+            }
+            true
+        }
+        _ => true,
+    })
     .on_navigation(move |nav_url| {
         let url_str = nav_url.as_str();
         if adblock_for_nav.is_ad_navigation(url_str) {
@@ -629,6 +692,11 @@ pub async fn navigate_tab(
     })
     .on_page_load(move |wv, payload| {
         let loading = matches!(payload.event(), tauri::webview::PageLoadEvent::Started);
+        let page_url = payload.url().to_string();
+        let phase = if loading { "document-start" } else { "document-end" };
+        if let Some(js) = userscripts_for_load.matching_js_for_url(&page_url, phase) {
+            let _ = wv.eval(&js);
+        }
         if !loading {
             if let Some(m) = muted_for_load.get(&tab_id_load) {
                 if *m.value() {
@@ -640,7 +708,7 @@ pub async fn navigate_tab(
             "tab-page-load",
             serde_json::json!({
                 "tab_id": tab_id_load,
-                "url": payload.url().to_string(),
+                "url": page_url,
                 "loading": loading,
             }),
         );
@@ -1277,6 +1345,87 @@ pub async fn tab_open_devtools(
     Ok(())
 }
 
+/// List all tracked downloads (newest first)
+#[tauri::command]
+pub async fn list_downloads(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<Vec<crate::downloads::DownloadEntry>> {
+    Ok(state.downloads.list())
+}
+
+/// Remove completed/interrupted downloads from history
+#[tauri::command]
+pub async fn clear_completed_downloads(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<()> {
+    state.downloads.clear_completed();
+    state.downloads.save().await.map_err(|e| e.to_string())
+}
+
+/// Remove a single download entry by ID
+#[tauri::command]
+pub async fn remove_download(
+    state: State<'_, AppState<tauri::Wry>>,
+    id: String,
+) -> CommandResult<()> {
+    state.downloads.remove(&id);
+    state.downloads.save().await.map_err(|e| e.to_string())
+}
+
+/// Reveal downloaded file in OS file explorer
+#[tauri::command]
+pub async fn reveal_download(path: String) -> CommandResult<()> {
+    crate::downloads::open_in_folder(&path).map_err(|e| e.to_string())
+}
+
+/// List all local JavaScript userscripts
+#[tauri::command]
+pub async fn list_userscripts(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<Vec<crate::userscripts::Userscript>> {
+    Ok(state.userscripts.list())
+}
+
+/// Create or update a local JavaScript userscript
+#[tauri::command]
+pub async fn save_userscript(
+    state: State<'_, AppState<tauri::Wry>>,
+    script: crate::userscripts::Userscript,
+) -> CommandResult<crate::userscripts::Userscript> {
+    state
+        .userscripts
+        .upsert(script)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Enable or disable a userscript by ID
+#[tauri::command]
+pub async fn toggle_userscript(
+    state: State<'_, AppState<tauri::Wry>>,
+    id: String,
+    enabled: bool,
+) -> CommandResult<Option<crate::userscripts::Userscript>> {
+    state
+        .userscripts
+        .toggle(&id, enabled)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Delete a userscript by ID
+#[tauri::command]
+pub async fn delete_userscript(
+    state: State<'_, AppState<tauri::Wry>>,
+    id: String,
+) -> CommandResult<()> {
+    state
+        .userscripts
+        .remove(&id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Register all commands with Tauri
 pub fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder.invoke_handler(tauri::generate_handler![
@@ -1318,6 +1467,14 @@ pub fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
             set_adblock_rules,
             clear_all_browsing_data,
             export_privacy_bundle,
+            list_downloads,
+            clear_completed_downloads,
+            remove_download,
+            reveal_download,
+            list_userscripts,
+            save_userscript,
+            toggle_userscript,
+            delete_userscript,
             list_profiles,
             create_profile,
             delete_profile,

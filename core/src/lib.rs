@@ -13,6 +13,7 @@
 pub mod adblock;
 pub mod chromium_fallback;
 pub mod config;
+pub mod downloads;
 pub mod engine;
 pub mod favicons;
 pub mod privacy;
@@ -21,6 +22,7 @@ pub mod commands;
 pub mod sandbox;
 pub mod session;
 pub mod updater;
+pub mod userscripts;
 pub mod webview2_native;
 
 /// Type alias for crate-level Result
@@ -68,6 +70,10 @@ pub struct AppState<R: Runtime> {
     pub adblock: Arc<adblock::AdBlocker>,
     /// Privacy-first direct-origin favicon cache
     pub favicons: Arc<favicons::FaviconCache>,
+    /// Persistent download tracker
+    pub downloads: Arc<downloads::DownloadManager>,
+    /// Local JS userscripts store
+    pub userscripts: Arc<userscripts::UserscriptManager>,
     /// GitHub Releases auto-updater
     pub updater: Arc<updater::UpdateManager<R>>,
     /// Native child webviews keyed by tab ID
@@ -91,6 +97,8 @@ impl<R: Runtime> Clone for AppState<R> {
             profiles: Arc::clone(&self.profiles),
             adblock: Arc::clone(&self.adblock),
             favicons: Arc::clone(&self.favicons),
+            downloads: Arc::clone(&self.downloads),
+            userscripts: Arc::clone(&self.userscripts),
             updater: Arc::clone(&self.updater),
             tab_webviews: Arc::clone(&self.tab_webviews),
             tab_view_cache: Arc::clone(&self.tab_view_cache),
@@ -121,6 +129,8 @@ impl<R: Runtime> AppState<R> {
         adblock.set_trackers_enabled(config.privacy.block_trackers);
         adblock.set_custom_rules(&config.privacy.adblock_custom_rules);
         let favicons = Arc::new(favicons::FaviconCache::new(Arc::clone(&telemetry)));
+        let downloads = Arc::new(downloads::DownloadManager::new().await);
+        let userscripts = Arc::new(userscripts::UserscriptManager::new().await);
         let updater = Arc::new(
             updater::UpdateManager::new(app_handle.clone(), updater::GITHUB_REPO)?
                 .with_telemetry(Arc::clone(&telemetry)),
@@ -152,6 +162,8 @@ impl<R: Runtime> AppState<R> {
             profiles,
             adblock,
             favicons,
+            downloads,
+            userscripts,
             updater,
             tab_webviews: Arc::new(dashmap::DashMap::new()),
             tab_view_cache: Arc::new(dashmap::DashMap::new()),

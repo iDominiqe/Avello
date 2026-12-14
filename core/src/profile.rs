@@ -342,15 +342,24 @@ impl ProfileManager {
         Ok(())
     }
 
-    /// Get storage quota for profile
+    /// Get storage quota for profile (recursive across WebView2 data directories)
     pub async fn storage_quota(&self, profile_id: &str) -> CrateResult<StorageQuota> {
         let profile = self.get_profile(profile_id)?;
         let mut total_size = 0u64;
+        let mut dirs = vec![profile.path.clone()];
 
-        let mut entries = fs::read_dir(&profile.path).await?;
-        while let Some(entry) = entries.next_entry().await? {
-            if let Ok(metadata) = entry.metadata().await {
-                total_size += metadata.len();
+        while let Some(dir) = dirs.pop() {
+            let Ok(mut entries) = fs::read_dir(&dir).await else {
+                continue;
+            };
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                if let Ok(meta) = entry.metadata().await {
+                    if meta.is_dir() {
+                        dirs.push(entry.path());
+                    } else {
+                        total_size += meta.len();
+                    }
+                }
             }
         }
 

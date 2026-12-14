@@ -6164,3 +6164,153 @@ body {
     z-index: 80;
   }
 }
+
+// ============================================================================
+// Phase 4: Shields Popover & Sidebar Downloads / Profiles / Userscripts
+// ============================================================================
+
+.shields-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  width: 310px;
+  z-index: 260;
+  padding: 14px;
+  border-radius: 16px;
+  background: rgba(17, 24, 39, 0.94);
+  backdrop-filter: blur(var(--glass-blur, 22px)) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 20px 55px rgba(0, 0, 0, 0.52);
+
+  [data-theme="light"] & {
+    background: rgba(255, 255, 255, 0.96);
+    border-color: rgba(15, 23, 42, 0.12);
+  }
+}
+
+.shields-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.shields-popover-host {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.shields-host-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.shields-conn-badge {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.shields-popover-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shields-stat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.shields-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0;
+}
+
+.shield-chip {
+  font-size: 0.7rem;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-muted);
+
+  &.on {
+    background: rgba(16, 185, 129, 0.16);
+    color: #34d399;
+    border: 1px solid rgba(16, 185, 129, 0.3);
+  }
+}
+
+.sidebar-cards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sidebar-card-item {
+  padding: 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sidebar-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.83rem;
+}
+
+.sidebar-card-sub {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.sidebar-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.sidebar-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-subtle);
+}
+
+.sidebar-state-pill {
+  font-size: 0.68rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(var(--accent-rgb, 168, 85, 247), 0.18);
+  color: var(--text-primary);
+
+  &.state-completed {
+    background: rgba(16, 185, 129, 0.2);
+    color: #34d399;
+  }
+
+  &.state-interrupted {
+    background: rgba(239, 68, 68, 0.2);
+    color: #fca5a5;
+  }
+}

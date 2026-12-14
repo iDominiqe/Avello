@@ -493,18 +493,21 @@ export const PrivacySettings: React.FC = () => {
   const [notice, setNotice] = useState<string | null>(null);
   const [showPolicy, setShowPolicy] = useState(false);
   const [confirmWipe, setConfirmWipe] = useState(false);
+  const [customRulesText, setCustomRulesText] = useState('');
   const unlistenRef = useRef<UnlistenFn | null>(null);
 
   // Load initial data
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
-      const [consentStatus, inspectorEntries] = await Promise.all([
+      const [consentStatus, inspectorEntries, customRules] = await Promise.all([
         invoke<ConsentStatus>('get_consent_status'),
         invoke<InspectorEntry[]>('get_inspector_logs', { limit: 500 }),
+        invoke<string[]>('get_adblock_rules').catch(() => []),
       ]);
       setStatus(consentStatus);
       setEntries(inspectorEntries);
+      setCustomRulesText((customRules || []).join('\n'));
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load privacy settings');
@@ -603,6 +606,22 @@ export const PrivacySettings: React.FC = () => {
 
   const handleRefresh = () => {
     loadData();
+  };
+
+  const handleSaveCustomRules = async () => {
+    try {
+      setSaving(true);
+      const rules = customRulesText
+        .split('\n')
+        .map(r => r.trim())
+        .filter(Boolean);
+      await invoke('set_adblock_rules', { rules });
+      setNotice(`Сохранено правил AdBlock (EasyList): ${rules.length}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to save AdBlock filter rules');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleDownloadMyData = async () => {
@@ -756,6 +775,30 @@ export const PrivacySettings: React.FC = () => {
                       </div>
                     </div>
                   ))}
+                </div>
+
+                <div className="mt-4 pt-4 border-t border-border-subtle">
+                  <h4 className="font-medium text-primary mb-1">Custom AdBlock Rules (EasyList / ABP syntax)</h4>
+                  <p className="text-xs text-muted mb-2">
+                    Supports domain rules (`||ads.example.com^$third-party`), exceptions (`@@||ok.example.com^`), and URL substrings (one per line).
+                  </p>
+                  <textarea
+                    className="input w-full"
+                    rows={4}
+                    value={customRulesText}
+                    onChange={e => setCustomRulesText(e.target.value)}
+                    placeholder="||tracker.example.com^$third-party&#10;@@||analytics.mysite.org^"
+                  />
+                  <div className="mt-2 flex justify-end">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={handleSaveCustomRules}
+                      disabled={saving}
+                    >
+                      Save Filter Rules
+                    </button>
+                  </div>
                 </div>
               </div>
             </section>

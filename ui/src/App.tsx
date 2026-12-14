@@ -173,7 +173,7 @@ function useWindowState() {
   return { windowState, loadWindows };
 }
 
-function useProfiles() {
+function useProfiles(activeProfileId?: string) {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [activeProfile, setActiveProfile] = useState<Profile | null>(null);
 
@@ -181,18 +181,31 @@ function useProfiles() {
     try {
       const ps = await invoke<Profile[]>('list_profiles');
       setProfiles(ps);
-      const active = ps.find(p => p.id === ps[0]?.id);
-      if (active) setActiveProfile(active);
+      const active =
+        ps.find(p => p.id === activeProfileId) ||
+        ps.find(p => p.is_default) ||
+        ps[0] ||
+        null;
+      setActiveProfile(active);
     } catch (e) {
       console.error('Failed to load profiles:', e);
     }
-  }, []);
+  }, [activeProfileId]);
 
   useEffect(() => {
     loadProfiles();
+    let unlisten: UnlistenFn | null = null;
+    listen('active-profile-changed', () => {
+      loadProfiles();
+    }).then(fn => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
   }, [loadProfiles]);
 
-  return { profiles, activeProfile };
+  return { profiles, activeProfile, refreshProfiles: loadProfiles };
 }
 
 // ============================================================================
@@ -359,7 +372,7 @@ const DEFAULT_BOOKMARKS: BookmarkItem[] = [
 export const App: React.FC = () => {
   const { config, loading: configLoading, updateConfig, resetConfig } = useConfig();
   const { windowState } = useWindowState();
-  const { profiles, activeProfile } = useProfiles();
+  const { profiles, activeProfile, refreshProfiles } = useProfiles(config?.profile.active_profile);
 
   const initialTabId = useRef(crypto.randomUUID());
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -2057,6 +2070,7 @@ export const App: React.FC = () => {
         onResetConfig={resetConfig}
         initialSection={settingsSection}
         profiles={profiles}
+        onProfilesChanged={refreshProfiles}
       />
 
       <CommandPalette
@@ -2262,6 +2276,7 @@ export const App: React.FC = () => {
                   onDropdownOpenChange={setAddressDropdownOpen}
                   readerModeActive={Boolean(readerArticle)}
                   onToggleReaderMode={isWebTab ? handleToggleReaderMode : undefined}
+                  onReloadTab={handleReload}
                 />
               </div>
 
@@ -2511,6 +2526,8 @@ export const App: React.FC = () => {
               onTabReorder={handleTabReorder}
               onTabContextMenu={(id, e) => setTabContextMenu({ tabId: id, x: e.clientX, y: e.clientY })}
               onNewTab={handleNewTab}
+              language={config.advanced.language || 'ru'}
+              onRefreshProfiles={refreshProfiles}
             />
           )}
 

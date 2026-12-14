@@ -308,6 +308,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) -> tauri::Result<()> {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
                 let _ = window.set_focus();
             }
         }))
@@ -373,6 +375,9 @@ pub fn run(context: tauri::Context<tauri::Wry>) -> tauri::Result<()> {
             )?;
 
             setup_window_handlers(&main_window, app_handle.clone());
+            let _ = main_window.unminimize();
+            let _ = main_window.show();
+            let _ = main_window.set_focus();
 
             Ok(())
         })

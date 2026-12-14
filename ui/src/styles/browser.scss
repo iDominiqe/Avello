@@ -4532,7 +4532,11 @@ body {
   .vision-nav-pill,
   .vision-dock,
   .vision-address-shell .address-bar,
-  .vision-quick-menu {
+  .vision-quick-menu,
+  .command-palette-modal,
+  .avello-context-menu,
+  .shields-popover,
+  .workspace-creator-modal {
     background: linear-gradient(
       155deg,
       rgba(255, 255, 255, 0.12) 0%,
@@ -4558,7 +4562,11 @@ body {
   .menu-bar,
   .address-bar,
   .settings-modal,
-  .sidebar {
+  .sidebar,
+  .command-palette-modal,
+  .avello-context-menu,
+  .shields-popover,
+  .workspace-creator-modal {
     background: linear-gradient(
       145deg,
       rgba(255, 255, 255, 0.15) 0%,
@@ -4584,7 +4592,11 @@ body {
   .menu-bar,
   .address-bar,
   .settings-modal,
-  .sidebar {
+  .sidebar,
+  .command-palette-modal,
+  .avello-context-menu,
+  .shields-popover,
+  .workspace-creator-modal {
     background: color-mix(
       in srgb,
       var(--bg-secondary) calc(min(0.9, var(--glass-alpha, 0.72) + 0.08) * 100%),
@@ -5020,6 +5032,18 @@ body {
   .vision-address-shell {
     flex: 0 1 190px;
     min-width: 130px;
+  }
+
+  .workspace-pill span:not(.workspace-dot) {
+    display: none;
+  }
+
+  .find-bar-input {
+    width: 140px;
+  }
+
+  .reader-article-scroll {
+    padding: 20px 14px 42px;
   }
 }
 

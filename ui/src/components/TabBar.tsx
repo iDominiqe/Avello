@@ -16,6 +16,7 @@ import {
 import clsx from 'clsx';
 import { useTabDragReorder } from '../hooks/useTabDragReorder';
 import { localMonogramFavicon, pickDisplayFavicon } from '../utils/favicon';
+import { Workspace } from '../types/browser';
 
 interface Tab {
   id: string;
@@ -39,12 +40,16 @@ interface TabBarProps {
   onTabPin: (id: string, e: React.MouseEvent) => void;
   onTabMute: (id: string, e: React.MouseEvent) => void;
   onTabReorder?: (fromIndex: number, toIndex: number) => void;
+  onTabContextMenu?: (tabId: string, e: React.MouseEvent) => void;
   onToggleMaximize?: () => void;
   onNewTab: () => void;
   incognito: boolean;
   compact?: boolean;
   vertical?: boolean;
   windowControls?: React.ReactNode;
+  workspaces?: Workspace[];
+  activeWorkspaceId?: string;
+  onSelectWorkspace?: (id: string) => void;
 }
 
 export const TabBar: React.FC<TabBarProps> = ({
@@ -55,12 +60,16 @@ export const TabBar: React.FC<TabBarProps> = ({
   onTabPin,
   onTabMute,
   onTabReorder,
+  onTabContextMenu,
   onToggleMaximize,
   onNewTab,
   incognito,
   compact = false,
   vertical = false,
   windowControls,
+  workspaces = [],
+  activeWorkspaceId,
+  onSelectWorkspace,
 }) => {
   const {
     containerRef: tabsRef,
@@ -111,6 +120,13 @@ export const TabBar: React.FC<TabBarProps> = ({
                 'drop-target': dropTarget === index && draggedTab !== tab.id,
               })}
               onPointerDown={e => handlePointerDown(e, tab.id, index)}
+              onContextMenu={e => {
+                if (onTabContextMenu) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onTabContextMenu(tab.id, e);
+                }
+              }}
               onClick={() => {
                 if (!shouldSuppressClick()) onTabClick(tab.id);
               }}
@@ -191,6 +207,22 @@ export const TabBar: React.FC<TabBarProps> = ({
 
   return (
     <div className={clsx('tab-bar', compact && 'tab-bar-compact')} ref={tabsRef}>
+      {workspaces.length > 0 && onSelectWorkspace && (
+        <div className="workspace-pill-strip" aria-label="Workspaces">
+          {workspaces.map(ws => (
+            <button
+              key={ws.id}
+              type="button"
+              className={clsx('workspace-pill', ws.id === activeWorkspaceId && 'active')}
+              onClick={() => onSelectWorkspace(ws.id)}
+              title={`Пространство: ${ws.name}`}
+            >
+              <span className="workspace-dot" style={{ backgroundColor: ws.color }} />
+              <span>{ws.name}</span>
+            </button>
+          ))}
+        </div>
+      )}
       <div className="tab-list">
         {tabs.map((tab, index) => (
           <div
@@ -206,6 +238,13 @@ export const TabBar: React.FC<TabBarProps> = ({
               'drop-target': dropTarget === index && draggedTab !== tab.id,
             })}
             onPointerDown={e => handlePointerDown(e, tab.id, index)}
+            onContextMenu={e => {
+              if (onTabContextMenu) {
+                e.preventDefault();
+                e.stopPropagation();
+                onTabContextMenu(tab.id, e);
+              }
+            }}
             onClick={() => {
               if (!shouldSuppressClick()) onTabClick(tab.id);
             }}

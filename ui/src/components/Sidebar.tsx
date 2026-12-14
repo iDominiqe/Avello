@@ -88,6 +88,7 @@ interface SidebarProps {
   onTabPin?: (id: string, e: React.MouseEvent) => void;
   onTabMute?: (id: string, e: React.MouseEvent) => void;
   onTabReorder?: (fromIndex: number, toIndex: number) => void;
+  onTabContextMenu?: (tabId: string, e: React.MouseEvent) => void;
   onNewTab?: () => void;
   verticalTabs?: boolean;
 }
@@ -113,6 +114,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onTabPin = () => {},
   onTabMute = () => {},
   onTabReorder,
+  onTabContextMenu,
   onNewTab = () => {},
   verticalTabs = false,
 }) => {
@@ -148,6 +150,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onTabPin={onTabPin}
           onTabMute={onTabMute}
           onTabReorder={onTabReorder}
+          onTabContextMenu={onTabContextMenu}
           onNewTab={onNewTab}
           incognito={false}
           vertical
@@ -197,6 +200,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onTabPin={onTabPin}
             onTabMute={onTabMute}
             onTabReorder={onTabReorder}
+            onTabContextMenu={onTabContextMenu}
             onNewTab={onNewTab}
             incognito={false}
             vertical

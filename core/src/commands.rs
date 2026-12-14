@@ -1095,6 +1095,188 @@ pub async fn set_window_bg_color(
     Ok(())
 }
 
+async fn eval_webview_json(
+    wv: &tauri::Webview<tauri::Wry>,
+    script: &str,
+) -> CommandResult<serde_json::Value> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+    let tx_cell = std::sync::Arc::new(parking_lot::Mutex::new(Some(tx)));
+    let tx_cb = std::sync::Arc::clone(&tx_cell);
+    wv.eval_with_callback(script, move |res| {
+        if let Some(sender) = tx_cb.lock().take() {
+            let _ = sender.send(res);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+
+    let raw = tokio::time::timeout(std::time::Duration::from_secs(3), rx)
+        .await
+        .map_err(|_| "WebView script evaluation timed out".to_string())?
+        .map_err(|_| "WebView script evaluation cancelled".to_string())?;
+
+    Ok(serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::Value::String(raw)))
+}
+
+/// Search text inside a tab's native child webview and return match counts
+#[tauri::command]
+pub async fn tab_find_in_page(
+    state: State<'_, AppState<tauri::Wry>>,
+    tab_id: String,
+    query: String,
+    forward: bool,
+    reset: Option<bool>,
+) -> CommandResult<serde_json::Value> {
+    let Some(wv) = state.tab_webviews.get(&tab_id) else {
+        return Ok(serde_json::json!({ "totalMatches": 0, "activeMatch": 0 }));
+    };
+    let q_json = serde_json::to_string(&query).unwrap_or_else(|_| "\"\"".to_string());
+    let fwd = if forward { "true" } else { "false" };
+    let rst = if reset.unwrap_or(false) { "true" } else { "false" };
+
+    let script = format!(
+        r#"(() => {{
+  const query = {q_json};
+  const forward = {fwd};
+  const reset = {rst};
+  try {{
+    const sel = window.getSelection();
+    if (!query || !query.trim()) {{
+      if (sel) sel.removeAllRanges();
+      window.__AVELLO_FIND_STATE__ = {{ query: '', idx: 0 }};
+      return JSON.stringify({{ totalMatches: 0, activeMatch: 0 }});
+    }}
+    const hay = document.body ? (document.body.innerText || '') : '';
+    const qLower = query.toLowerCase();
+    const hLower = hay.toLowerCase();
+    let total = 0;
+    let pos = 0;
+    while (true) {{
+      const foundAt = hLower.indexOf(qLower, pos);
+      if (foundAt === -1) break;
+      total++;
+      pos = foundAt + Math.max(1, qLower.length);
+      if (total > 2000) break;
+    }}
+    if (reset && sel) {{
+      sel.removeAllRanges();
+      window.__AVELLO_FIND_STATE__ = {{ query: qLower, idx: 0 }};
+    }}
+    const found = total > 0 && window.find(query, false, !forward, true, false, false, false);
+    const st = window.__AVELLO_FIND_STATE__ || {{ query: qLower, idx: 0 }};
+    let idx = st.query === qLower ? st.idx : 0;
+    if (total === 0) {{
+      idx = 0;
+    }} else if (found) {{
+      idx = forward ? ((idx % total) + 1) : (idx <= 1 ? total : idx - 1);
+    }} else {{
+      idx = 1;
+    }}
+    window.__AVELLO_FIND_STATE__ = {{ query: qLower, idx }};
+    return JSON.stringify({{ totalMatches: total, activeMatch: total > 0 ? idx : 0 }});
+  }} catch (_) {{
+    return JSON.stringify({{ totalMatches: 0, activeMatch: 0 }});
+  }}
+}})()"#
+    );
+    eval_webview_json(&wv, &script).await
+}
+
+/// Extract clean readable article content from a tab for Reader Mode
+#[tauri::command]
+pub async fn extract_tab_reader_content(
+    state: State<'_, AppState<tauri::Wry>>,
+    tab_id: String,
+) -> CommandResult<serde_json::Value> {
+    let wv = state
+        .tab_webviews
+        .get(&tab_id)
+        .ok_or_else(|| "Tab webview is not active".to_string())?;
+
+    let script = r#"(() => {
+  try {
+    const cleanRoot = (el) => {
+      const clone = el.cloneNode(true);
+      clone.querySelectorAll('script,style,noscript,iframe,svg,nav,aside,footer,form,button,input,ad,.ads,.advertisement,[aria-hidden="true"]').forEach(n => n.remove());
+      const allowedTags = new Set(['P','H1','H2','H3','H4','H5','H6','UL','OL','LI','BLOCKQUOTE','PRE','CODE','A','STRONG','EM','B','I','BR','HR','FIGURE','FIGCAPTION','IMG']);
+      const walk = (node) => {
+        for (const child of Array.from(node.children || [])) {
+          walk(child);
+          if (!allowedTags.has(child.tagName)) {
+            if (child.tagName === 'DIV' || child.tagName === 'SECTION' || child.tagName === 'SPAN' || child.tagName === 'ARTICLE' || child.tagName === 'MAIN') {
+              continue;
+            }
+            child.remove();
+            continue;
+          }
+          for (const attr of Array.from(child.attributes)) {
+            const name = attr.name.toLowerCase();
+            const keep = (child.tagName === 'A' && name === 'href') || (child.tagName === 'IMG' && (name === 'src' || name === 'alt'));
+            if (!keep || (attr.value && attr.value.trim().toLowerCase().startsWith('javascript:'))) {
+              child.removeAttribute(attr.name);
+            }
+          }
+        }
+      };
+      walk(clone);
+      return clone;
+    };
+
+    const candidates = Array.from(document.querySelectorAll('article, main, [role="main"], .post-content, .article-body, .entry-content, .markdown-body'));
+    let bestEl = candidates[0] || null;
+    let bestScore = -1;
+    for (const c of candidates) {
+      const len = (c.innerText || '').trim().length;
+      if (len > bestScore) {
+        bestScore = len;
+        bestEl = c;
+      }
+    }
+    if (!bestEl || bestScore < 200) {
+      const blocks = Array.from(document.querySelectorAll('section, div')).filter(d => d.querySelectorAll(':scope > p').length >= 2);
+      for (const b of blocks) {
+        const len = Array.from(b.querySelectorAll(':scope > p')).reduce((s, p) => s + (p.innerText || '').trim().length, 0);
+        if (len > bestScore) {
+          bestScore = len;
+          bestEl = b;
+        }
+      }
+    }
+    const target = bestEl || document.body;
+    const cleaned = cleanRoot(target);
+    const title = (document.querySelector('h1')?.innerText || document.title || location.hostname).trim();
+    const byline = document.querySelector('[rel="author"], .author, .byline, meta[name="author"]')?.getAttribute('content')
+      || document.querySelector('[rel="author"], .author, .byline')?.textContent?.trim()
+      || '';
+    const siteName = document.querySelector('meta[property="og:site_name"]')?.getAttribute('content') || location.hostname;
+    const textLength = (cleaned.innerText || '').trim().length;
+    return JSON.stringify({
+      title,
+      byline: byline || undefined,
+      siteName: siteName || undefined,
+      contentHtml: cleaned.innerHTML,
+      textLength,
+      url: location.href,
+    });
+  } catch (e) {
+    return JSON.stringify({ error: String(e) });
+  }
+})()"#;
+
+    eval_webview_json(&wv, script).await
+}
+
+/// Open built-in DevTools inspector for the active tab child webview
+#[tauri::command]
+pub async fn tab_open_devtools(
+    state: State<'_, AppState<tauri::Wry>>,
+    tab_id: String,
+) -> CommandResult<()> {
+    if let Some(wv) = state.tab_webviews.get(&tab_id) {
+        wv.open_devtools();
+    }
+    Ok(())
+}
+
 /// Register all commands with Tauri
 pub fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder.invoke_handler(tauri::generate_handler![
@@ -1123,6 +1305,9 @@ pub fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
             tab_go_back,
             tab_go_forward,
             tab_reload,
+            tab_find_in_page,
+            extract_tab_reader_content,
+            tab_open_devtools,
             set_tab_muted,
             get_adblock_stats,
             set_adblock_enabled,

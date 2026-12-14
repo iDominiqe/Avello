@@ -18,6 +18,7 @@ import {
   Zap,
   Info,
   ExternalLink,
+  BookOpen,
 } from 'lucide-react';
 import clsx from 'clsx';
 
@@ -48,6 +49,8 @@ interface AddressBarProps {
   bookmarks?: BookmarkRef[];
   history?: HistoryRef[];
   onDropdownOpenChange?: (open: boolean) => void;
+  readerModeActive?: boolean;
+  onToggleReaderMode?: () => void;
   className?: string;
 }
 
@@ -68,6 +71,8 @@ export const AddressBar: React.FC<AddressBarProps> = ({
   bookmarks = [],
   history = [],
   onDropdownOpenChange,
+  readerModeActive = false,
+  onToggleReaderMode,
   className,
 }) => {
   const [inputValue, setInputValue] = useState('');
@@ -267,6 +272,19 @@ export const AddressBar: React.FC<AddressBarProps> = ({
           <div className="address-bar-icon">
             <span className="tab-spinner-ring" aria-hidden="true" />
           </div>
+        )}
+
+        {/* Reader Mode Button */}
+        {!isInternal && onToggleReaderMode && (
+          <button
+            type="button"
+            className={clsx('address-bar-icon', readerModeActive && 'text-accent active')}
+            onClick={onToggleReaderMode}
+            title="Режим чтения (Alt+R)"
+            aria-label="Toggle Reader Mode"
+          >
+            <BookOpen className="w-4 h-4" />
+          </button>
         )}
 
         {/* Bookmark Star */}

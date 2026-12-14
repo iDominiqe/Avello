@@ -6,6 +6,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
+import { Workspace } from '../types/browser';
 
 interface Tab {
   id: string;
@@ -36,6 +37,13 @@ interface VisionDockProps {
   onOpenSettings: () => void;
   onIncognito: () => void;
   onExitVisionMode: () => void;
+  workspaces?: Workspace[];
+  activeWorkspaceId?: string;
+  onSelectWorkspace?: (id: string) => void;
+  onAddWorkspace?: () => void;
+  splitEnabled?: boolean;
+  onToggleSplitView?: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
 const GLASS_LABELS: Record<string, string> = {
@@ -67,6 +75,13 @@ export const VisionDock: React.FC<VisionDockProps> = ({
   onOpenSettings,
   onIncognito,
   onExitVisionMode,
+  workspaces = [],
+  activeWorkspaceId,
+  onSelectWorkspace,
+  onAddWorkspace,
+  splitEnabled = false,
+  onToggleSplitView,
+  onOpenCommandPalette,
 }) => {
   const [quickMenuOpen, setQuickMenuOpen] = useState(false);
   const [hovered, setHovered] = useState(false);
@@ -300,7 +315,73 @@ export const VisionDock: React.FC<VisionDockProps> = ({
             </span>
             <span className="vision-dock-label">Стиль</span>
           </button>
+
+          {onToggleSplitView && (
+            <button
+              type="button"
+              className={clsx('vision-dock-item', splitEnabled && 'active')}
+              onClick={onToggleSplitView}
+              title="Разделённый экран (Split View)"
+            >
+              <span className="vision-dock-icon">
+                <i className="fa-solid fa-table-columns" aria-hidden="true" />
+              </span>
+              <span className="vision-dock-label">Split</span>
+            </button>
+          )}
+
+          {onOpenCommandPalette && (
+            <button
+              type="button"
+              className="vision-dock-item"
+              onClick={onOpenCommandPalette}
+              title="Палитра команд (Ctrl+K)"
+            >
+              <span className="vision-dock-icon">
+                <i className="fa-solid fa-magnifying-glass" aria-hidden="true" />
+              </span>
+              <span className="vision-dock-label">Поиск</span>
+            </button>
+          )}
         </nav>
+
+        {workspaces.length > 0 && onSelectWorkspace && (
+          <>
+            <div className="vision-dock-divider" />
+            <div className="vision-workspaces-nav" aria-label="Workspaces">
+              {workspaces.map(ws => (
+                <button
+                  key={ws.id}
+                  type="button"
+                  className={clsx('vision-dock-item', ws.id === activeWorkspaceId && 'active')}
+                  onClick={() => onSelectWorkspace(ws.id)}
+                  title={`Пространство: ${ws.name}`}
+                >
+                  <span className="vision-dock-icon">
+                    <span
+                      className="workspace-dot"
+                      style={{ backgroundColor: ws.color }}
+                    />
+                  </span>
+                  <span className="vision-dock-label">{ws.name}</span>
+                </button>
+              ))}
+              {onAddWorkspace && (
+                <button
+                  type="button"
+                  className="vision-dock-item"
+                  onClick={onAddWorkspace}
+                  title="Создать пространство"
+                >
+                  <span className="vision-dock-icon">
+                    <i className="fa-solid fa-plus" aria-hidden="true" />
+                  </span>
+                  <span className="vision-dock-label">Создать</span>
+                </button>
+              )}
+            </div>
+          </>
+        )}
 
         <div className="vision-dock-divider" />
 

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useTabDragReorder } from '../hooks/useTabDragReorder';
+import { localMonogramFavicon, pickDisplayFavicon } from '../utils/favicon';
 
 interface Tab {
   id: string;
@@ -73,13 +74,8 @@ export const TabBar: React.FC<TabBarProps> = ({
   });
 
   const getFavicon = (tab: Tab) => {
-    if (tab.favicon) return tab.favicon;
-    try {
-      const url = new URL(tab.url);
-      return `https://www.google.com/s2/favicons?domain=${url.host}&sz=32`;
-    } catch {
-      return null;
-    }
+    if (tab.incognito) return localMonogramFavicon(tab.url, 32);
+    return pickDisplayFavicon(tab.url, tab.favicon, undefined, 32);
   };
 
   const getDisplayUrl = (url: string) => {

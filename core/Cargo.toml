@@ -58,6 +58,10 @@ default = []
 cef = ["dep:cef"]
 telemetry = []
 
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
+
 [dev-dependencies]
 tempfile = "3"
 

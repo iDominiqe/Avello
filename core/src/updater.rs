@@ -12,11 +12,13 @@ use anyhow::Context;
 use parking_lot::RwLock;
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Runtime};
 use tokio::io::AsyncWriteExt;
 use tracing::{debug, info, warn};
 
 use crate::config::Config;
+use crate::privacy::{InspectorPurpose, TelemetryGuard};
 use crate::Result as CrateResult;
 
 /// Default GitHub repository hosting Avello releases.
@@ -43,6 +45,12 @@ pub struct UpdateCheckResult {
     pub asset_url: Option<String>,
     /// Size of the installer asset in bytes.
     pub asset_size: u64,
+    /// Optional expected SHA-256 hex digest from release notes/checksum asset.
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
+    /// Optional checksum asset download URL (e.g. `.sha256` or `SHA256SUMS`).
+    #[serde(default)]
+    pub checksum_asset_url: Option<String>,
     /// Human-readable status message.
     pub message: String,
 }
@@ -115,6 +123,7 @@ pub struct UpdateManager<R: Runtime> {
     last_check: RwLock<Option<u64>>,
     latest_result: RwLock<Option<UpdateCheckResult>>,
     check_interval: Duration,
+    telemetry: Option<Arc<TelemetryGuard>>,
 }
 
 impl<R: Runtime> UpdateManager<R> {
@@ -131,7 +140,14 @@ impl<R: Runtime> UpdateManager<R> {
             last_check: RwLock::new(None),
             latest_result: RwLock::new(None),
             check_interval: Duration::from_secs(6 * 60 * 60), // 6 hours
+            telemetry: None,
         })
+    }
+
+    /// Attach a [`TelemetryGuard`] so all update API and asset requests appear in the Outgoing Inspector.
+    pub fn with_telemetry(mut self, telemetry: Arc<TelemetryGuard>) -> Self {
+        self.telemetry = Some(telemetry);
+        self
     }
 
     /// Return current [`UpdateStatus`].
@@ -164,6 +180,20 @@ impl<R: Runtime> UpdateManager<R> {
         );
         let fallback_repo_url = format!("https://github.com/{}/releases", self.repo);
 
+        if let Some(ref telemetry) = self.telemetry {
+            let (allowed, _) = telemetry.inspect_request(
+                &api_url,
+                InspectorPurpose::UpdateCheck,
+                "GET",
+                &[("Accept".to_string(), "application/vnd.github+json".to_string())],
+                None,
+            );
+            if !allowed {
+                *self.status.write() = UpdateStatus::Error;
+                return Err(anyhow::anyhow!("Update check blocked by Privacy Guard"));
+            }
+        }
+
         let client = self.http_client()?;
         let resp = match client
             .get(&api_url)
@@ -190,6 +220,8 @@ impl<R: Runtime> UpdateManager<R> {
                 asset_name: None,
                 asset_url: None,
                 asset_size: 0,
+                expected_sha256: None,
+                checksum_asset_url: None,
                 message: format!(
                     "Установлена актуальная версия v{} (релизы на GitHub ещё не опубликованы)",
                     self.current_version
@@ -216,6 +248,7 @@ impl<R: Runtime> UpdateManager<R> {
         let update_available = latest_ver > self.current_version;
 
         let chosen_asset = pick_windows_installer_asset(&release.assets);
+        let chosen_checksum_asset = pick_checksum_asset(&release.assets, chosen_asset.map(|a| a.name.as_str()));
         let release_url = release.html_url.unwrap_or(fallback_repo_url);
         let notes = release
             .body
@@ -223,6 +256,8 @@ impl<R: Runtime> UpdateManager<R> {
             .or(release.name)
             .unwrap_or_default();
         let pub_date = release.published_at.unwrap_or_default();
+        let expected_sha256 = chosen_asset
+            .and_then(|a| extract_sha256_for_asset(&notes, &a.name));
 
         let message = if update_available {
             format!("Доступна новая версия Avello v{}", latest_ver)
@@ -240,6 +275,8 @@ impl<R: Runtime> UpdateManager<R> {
             asset_name: chosen_asset.map(|a| a.name.clone()),
             asset_url: chosen_asset.map(|a| a.browser_download_url.clone()),
             asset_size: chosen_asset.map(|a| a.size).unwrap_or(0),
+            expected_sha256,
+            checksum_asset_url: chosen_checksum_asset.map(|a| a.browser_download_url.clone()),
             message,
         };
 
@@ -279,10 +316,27 @@ impl<R: Runtime> UpdateManager<R> {
             .asset_url
             .clone()
             .ok_or_else(|| anyhow::anyhow!("В релизе v{} не найден установщик (.exe/.msi)", info.latest_version))?;
+        if !is_trusted_github_download_url(&download_url) {
+            *self.status.write() = UpdateStatus::Error;
+            return Err(anyhow::anyhow!(
+                "Заблокирован недоверенный источник обновления: {}",
+                download_url
+            ));
+        }
         let asset_name = info
             .asset_name
             .clone()
             .unwrap_or_else(|| format!("Avello_{}_x64-setup.exe", info.latest_version));
+
+        if let Some(ref telemetry) = self.telemetry {
+            telemetry.inspect_request(
+                &download_url,
+                InspectorPurpose::UpdateCheck,
+                "GET",
+                &[],
+                None,
+            );
+        }
 
         *self.status.write() = UpdateStatus::Downloading;
         self.emit_progress(
@@ -328,6 +382,7 @@ impl<R: Runtime> UpdateManager<R> {
         let mut downloaded: u64 = 0;
         let mut last_percent: u8 = 0;
         let mut header_checked = false;
+        let mut hasher = Sha256::new();
 
         while let Some(chunk) = resp.chunk().await.context("Сбой при загрузке пакета обновления")? {
             if !header_checked && chunk.len() >= 2 {
@@ -341,6 +396,7 @@ impl<R: Runtime> UpdateManager<R> {
                 }
                 header_checked = true;
             }
+            hasher.update(&chunk);
             file.write_all(&chunk).await?;
             downloaded += chunk.len() as u64;
             let pct = if total > 0 {
@@ -361,6 +417,37 @@ impl<R: Runtime> UpdateManager<R> {
         }
         file.flush().await?;
         drop(file);
+
+        let actual_sha256 = hex::encode(hasher.finalize());
+        let mut expected_sha = info.expected_sha256.clone();
+        if expected_sha.is_none() {
+            if let Some(ref csum_url) = info.checksum_asset_url {
+                if is_trusted_github_download_url(csum_url) {
+                    if let Some(ref telemetry) = self.telemetry {
+                        telemetry.inspect_request(csum_url, InspectorPurpose::UpdateCheck, "GET", &[], None);
+                    }
+                    if let Ok(csum_resp) = client.get(csum_url).send().await {
+                        if let Ok(text) = csum_resp.text().await {
+                            expected_sha = extract_sha256_for_asset(&text, &asset_name);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(ref expected) = expected_sha {
+            if !expected.eq_ignore_ascii_case(&actual_sha256) {
+                *self.status.write() = UpdateStatus::Error;
+                let _ = tokio::fs::remove_file(&target_path).await;
+                return Err(anyhow::anyhow!(
+                    "Контрольная сумма SHA-256 не совпадает (ожидалось {}, получено {})",
+                    expected,
+                    actual_sha256
+                ));
+            }
+            info!("Verified update installer SHA-256: {}", actual_sha256);
+        } else {
+            info!("Computed update installer SHA-256 (no checksum manifest in release): {}", actual_sha256);
+        }
 
         *self.status.write() = UpdateStatus::Installing;
         self.emit_progress(
@@ -450,6 +537,77 @@ fn pick_windows_installer_asset(assets: &[GithubAsset]) -> Option<&GithubAsset> 
         .or_else(|| assets.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".msi")))
 }
 
+fn pick_checksum_asset<'a>(assets: &'a [GithubAsset], installer_name: Option<&str>) -> Option<&'a GithubAsset> {
+    if let Some(name) = installer_name {
+        let specific = format!("{name}.sha256").to_ascii_lowercase();
+        if let Some(found) = assets.iter().find(|a| a.name.to_ascii_lowercase() == specific) {
+            return Some(found);
+        }
+    }
+    assets.iter().find(|a| {
+        let n = a.name.to_ascii_lowercase();
+        n == "sha256sums"
+            || n == "sha256sums.txt"
+            || n == "checksums.txt"
+            || n.ends_with(".sha256")
+            || n.ends_with(".sha256sum")
+    })
+}
+
+fn is_trusted_github_download_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    matches!(
+        host.as_str(),
+        "github.com"
+            | "api.github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+            | "github-releases.githubusercontent.com"
+    )
+}
+
+fn extract_sha256_for_asset(text: &str, asset_name: &str) -> Option<String> {
+    let lower_asset = asset_name.to_ascii_lowercase();
+    let mut single_hash: Option<String> = None;
+    let mut line_count = 0usize;
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        line_count += 1;
+        let lower_line = line.to_ascii_lowercase();
+        let hex_token = line
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .find(|tok| tok.len() == 64)
+            .map(str::to_ascii_lowercase);
+
+        if let Some(hash) = hex_token {
+            if lower_line.contains(&lower_asset) {
+                return Some(hash);
+            }
+            if single_hash.is_none() {
+                single_hash = Some(hash);
+            }
+        }
+    }
+
+    if line_count == 1 {
+        single_hash
+    } else {
+        None
+    }
+}
+
 fn parse_lenient_semver(raw: &str) -> Option<Version> {
     if let Ok(v) = Version::parse(raw) {
         return Some(v);
@@ -522,5 +680,21 @@ mod tests {
         ];
         let picked = pick_windows_installer_asset(&assets).unwrap();
         assert_eq!(picked.name, "Avello_0.2.0_x64-setup.exe");
+    }
+
+    #[test]
+    fn test_is_trusted_github_download_url() {
+        assert!(is_trusted_github_download_url("https://github.com/iDominiqe/Avello/releases/download/v0.2.0/Avello.exe"));
+        assert!(is_trusted_github_download_url("https://objects.githubusercontent.com/github-production-release-asset/123"));
+        assert!(!is_trusted_github_download_url("http://github.com/iDominiqe/Avello/releases/download/v0.2.0/Avello.exe"));
+        assert!(!is_trusted_github_download_url("https://evil.example.com/Avello.exe"));
+    }
+
+    #[test]
+    fn test_extract_sha256_for_asset() {
+        let manifest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  Avello_0.2.0_x64-setup.exe\n\
+                        fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210  Avello_0.2.0_x64.msi\n";
+        let digest = extract_sha256_for_asset(manifest, "Avello_0.2.0_x64-setup.exe").unwrap();
+        assert_eq!(digest, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
     }
 }

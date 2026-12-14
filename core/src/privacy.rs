@@ -17,6 +17,14 @@ use crate::Result;
 /// Maximum number of inspector log entries
 const MAX_INSPECTOR_ENTRIES: usize = 1000;
 
+struct EventSink(Arc<dyn Fn(&InspectorEntry) + Send + Sync>);
+
+impl std::fmt::Debug for EventSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EventSink(..)")
+    }
+}
+
 /// Telemetry guard - central gatekeeper for all outgoing diagnostic data
 #[derive(Debug)]
 pub struct TelemetryGuard {
@@ -34,6 +42,8 @@ pub struct TelemetryGuard {
     blocked_count: Mutex<u64>,
     /// Allowed request counter
     allowed_count: Mutex<u64>,
+    /// Optional real-time listener (e.g. Tauri event emitter)
+    event_sink: RwLock<Option<EventSink>>,
 }
 
 /// Outgoing request inspector - logs all network/diagnostic attempts
@@ -84,6 +94,7 @@ pub enum InspectorPurpose {
     Ocsp,
     DoH,
     Ntp,
+    Favicon,
     Other,
 }
 
@@ -108,6 +119,21 @@ impl TelemetryGuard {
             inspector: Arc::new(OutgoingInspector::new()),
             blocked_count: Mutex::new(0),
             allowed_count: Mutex::new(0),
+            event_sink: RwLock::new(None),
+        }
+    }
+
+    /// Attach a real-time sink called whenever an inspector entry is recorded.
+    pub fn set_event_sink<F>(&self, sink: F)
+    where
+        F: Fn(&InspectorEntry) + Send + Sync + 'static,
+    {
+        *self.event_sink.write() = Some(EventSink(Arc::new(sink)));
+    }
+
+    fn emit_entry(&self, entry: &InspectorEntry) {
+        if let Some(ref sink) = *self.event_sink.read() {
+            (sink.0)(entry);
         }
     }
 
@@ -225,6 +251,9 @@ impl TelemetryGuard {
             InspectorPurpose::DoH => {
                 (true, "DNS over HTTPS allowed".to_string())
             }
+            InspectorPurpose::Favicon => {
+                (true, "Direct-origin favicon fetch allowed".to_string())
+            }
             InspectorPurpose::Other => {
                 // Unknown purpose - block by default
                 (false, "Unknown purpose - blocked by default".to_string())
@@ -248,8 +277,9 @@ impl TelemetryGuard {
             stack_trace: None, // Could capture with backtrace crate
         };
 
-        // Log to inspector
+        // Log to inspector and notify listeners
         self.inspector.log(entry.clone());
+        self.emit_entry(&entry);
 
         // Update counters
         if allowed {
@@ -269,11 +299,27 @@ impl TelemetryGuard {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<T>>,
     {
+        self.guarded_request_with_target("internal", purpose, "INTERNAL", request_fn)
+            .await
+    }
+
+    /// Wrapper for HTTP client with explicit target URL and HTTP method logging
+    pub async fn guarded_request_with_target<F, Fut, T>(
+        &self,
+        target: &str,
+        purpose: InspectorPurpose,
+        method: &str,
+        request_fn: F,
+    ) -> Result<Option<T>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
         // Pre-flight check
         let (allowed, entry_id) = self.inspect_request(
-            "internal",
+            target,
             purpose,
-            "INTERNAL",
+            method,
             &[],
             None,
         );

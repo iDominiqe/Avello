@@ -2,10 +2,145 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use dashmap::DashMap;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use url::Url;
+
+/// Known pure-analytics & behavioral tracking hosts blocked when tracker blocking is enabled.
+const TRACKER_HOST_LIST: &[&str] = &[
+    "google-analytics.com",
+    "googletagmanager.com",
+    "mc.yandex.ru",
+    "top-fwz100.mail.ru",
+    "connect.facebook.net",
+    "bat.bing.com",
+    "clarity.ms",
+    "hotjar.com",
+    "mixpanel.com",
+    "segment.io",
+    "segment.com",
+    "amplitude.com",
+    "fullstory.com",
+    "heapanalytics.com",
+    "scorecardresearch.com",
+    "quantserve.com",
+    "mouseflow.com",
+    "luckyorange.com",
+    "crazyegg.com",
+    "chartbeat.com",
+    "newrelic.com",
+    "bam.nr-data.net",
+];
+
+#[derive(Debug, Clone)]
+struct ParsedFilterRule {
+    raw: String,
+    is_exception: bool,
+    domain: Option<String>,
+    substring: Option<String>,
+    third_party_only: bool,
+}
+
+impl ParsedFilterRule {
+    fn parse(line: &str) -> Option<Self> {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('!') || trimmed.starts_with('[') || trimmed.contains("##") {
+            return None;
+        }
+        let (is_exception, mut pattern) = if let Some(rest) = trimmed.strip_prefix("@@") {
+            (true, rest)
+        } else {
+            (false, trimmed)
+        };
+        let mut third_party_only = false;
+        if let Some((pat_part, opts_part)) = pattern.split_once('$') {
+            pattern = pat_part;
+            for opt in opts_part.split(',').map(|s| s.trim().to_ascii_lowercase()) {
+                if opt == "third-party" || opt == "3p" {
+                    third_party_only = true;
+                }
+            }
+        }
+        let pattern = pattern.trim();
+        if pattern.is_empty() {
+            return None;
+        }
+        if let Some(rest) = pattern.strip_prefix("||") {
+            let domain_raw = rest
+                .trim_end_matches('^')
+                .trim_end_matches('/')
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .trim_end_matches('^')
+                .to_ascii_lowercase();
+            if domain_raw.is_empty() {
+                return None;
+            }
+            return Some(Self {
+                raw: trimmed.to_string(),
+                is_exception,
+                domain: Some(domain_raw),
+                substring: None,
+                third_party_only,
+            });
+        }
+        let clean = pattern.trim_matches('|').trim_matches('^').to_ascii_lowercase();
+        if clean.len() < 3 {
+            return None;
+        }
+        Some(Self {
+            raw: trimmed.to_string(),
+            is_exception,
+            domain: None,
+            substring: Some(clean),
+            third_party_only,
+        })
+    }
+
+    fn matches(&self, req_url_lower: &str, req_host: &str, is_third_party: bool) -> bool {
+        if self.third_party_only && !is_third_party {
+            return false;
+        }
+        if let Some(ref dom) = self.domain {
+            return host_matches_domain(req_host, dom);
+        }
+        if let Some(ref sub) = self.substring {
+            return req_url_lower.contains(sub);
+        }
+        false
+    }
+}
+
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    if host == domain {
+        return true;
+    }
+    host.len() > domain.len()
+        && host.ends_with(domain)
+        && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+}
+
+fn registrable_root(host: &str) -> &str {
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() <= 2 {
+        host
+    } else {
+        let len = parts.len();
+        let tail_offset = host.len() - (parts[len - 2].len() + 1 + parts[len - 1].len());
+        &host[tail_offset..]
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
 
 /// Known advertising, tracking, popup, and analytics hostnames / substrings.
 const AD_HOST_LIST: &[&str] = &[
@@ -199,8 +334,12 @@ pub struct AdBlockStats {
 #[derive(Debug)]
 pub struct AdBlocker {
     enabled: AtomicBool,
+    trackers_enabled: AtomicBool,
     blocked_count: AtomicU64,
+    last_emit_ms: AtomicU64,
+    tab_blocked: DashMap<String, u64>,
     whitelist: RwLock<HashSet<String>>,
+    custom_rules: RwLock<Vec<ParsedFilterRule>>,
     ad_hosts: Vec<&'static str>,
 }
 
@@ -216,8 +355,12 @@ impl AdBlocker {
         }
         Self {
             enabled: AtomicBool::new(enabled),
+            trackers_enabled: AtomicBool::new(true),
             blocked_count: AtomicU64::new(0),
+            last_emit_ms: AtomicU64::new(0),
+            tab_blocked: DashMap::new(),
             whitelist: RwLock::new(set),
+            custom_rules: RwLock::new(Vec::new()),
             ad_hosts: AD_HOST_LIST.to_vec(),
         }
     }
@@ -232,6 +375,16 @@ impl AdBlocker {
         self.enabled.store(enabled, Ordering::Relaxed);
     }
 
+    /// Return whether tracker blocking is currently enabled.
+    pub fn trackers_enabled(&self) -> bool {
+        self.trackers_enabled.load(Ordering::Relaxed)
+    }
+
+    /// Enable or disable tracker blocking globally.
+    pub fn set_trackers_enabled(&self, enabled: bool) {
+        self.trackers_enabled.store(enabled, Ordering::Relaxed);
+    }
+
     /// Return the current blocked request counter.
     pub fn blocked_count(&self) -> u64 {
         self.blocked_count.load(Ordering::Relaxed)
@@ -240,6 +393,57 @@ impl AdBlocker {
     /// Increment blocked counter and return the updated total.
     pub fn increment_blocked(&self, delta: u64) -> u64 {
         self.blocked_count.fetch_add(delta, Ordering::Relaxed) + delta
+    }
+
+    /// Increment both global and per-tab blocked counters, returning the tab total.
+    pub fn increment_tab_blocked(&self, tab_id: &str, delta: u64) -> u64 {
+        self.increment_blocked(delta);
+        let mut entry = self.tab_blocked.entry(tab_id.to_string()).or_insert(0);
+        *entry += delta;
+        *entry
+    }
+
+    /// Return blocked count recorded for a specific tab ID.
+    pub fn tab_blocked_count(&self, tab_id: &str) -> u64 {
+        self.tab_blocked.get(tab_id).map(|v| *v.value()).unwrap_or(0)
+    }
+
+    /// Reset/remove stored stats for a closed tab.
+    pub fn clear_tab(&self, tab_id: &str) {
+        self.tab_blocked.remove(tab_id);
+    }
+
+    /// Throttle `"adblock-stats"` UI event emissions during bursts.
+    pub fn should_emit_stats(&self, tab_count: u64) -> bool {
+        if tab_count <= 3 {
+            return true;
+        }
+        let now = now_ms();
+        let prev = self.last_emit_ms.load(Ordering::Relaxed);
+        if now.saturating_sub(prev) >= 150 {
+            self.last_emit_ms.store(now, Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Replace custom ABP / EasyList filter rules.
+    pub fn set_custom_rules(&self, rules: &[String]) {
+        let parsed: Vec<ParsedFilterRule> = rules
+            .iter()
+            .filter_map(|line| ParsedFilterRule::parse(line))
+            .collect();
+        *self.custom_rules.write() = parsed;
+    }
+
+    /// Return currently active custom filter rule lines.
+    pub fn custom_rules(&self) -> Vec<String> {
+        self.custom_rules
+            .read()
+            .iter()
+            .map(|r| r.raw.clone())
+            .collect()
     }
 
     /// Check if a hostname is whitelisted.
@@ -291,7 +495,20 @@ impl AdBlocker {
 
     /// Determine whether a navigation URL should be blocked before loading.
     pub fn is_ad_navigation(&self, raw_url: &str) -> bool {
-        if !self.is_enabled() {
+        self.should_block_subresource(raw_url, None, true)
+    }
+
+    /// Determine whether an HTTP/HTTPS navigation or subresource request should be blocked
+    /// at the native WebView2 network layer.
+    pub fn should_block_subresource(
+        &self,
+        raw_url: &str,
+        page_host: Option<&str>,
+        is_document: bool,
+    ) -> bool {
+        let ads_on = self.is_enabled();
+        let trackers_on = self.trackers_enabled();
+        if !ads_on && !trackers_on {
             return false;
         }
         let Ok(parsed) = Url::parse(raw_url) else {
@@ -301,32 +518,86 @@ impl AdBlocker {
             return false;
         };
         let lower_host = host.to_ascii_lowercase();
-        if self.is_whitelisted(&lower_host) {
+        let lower_page_host = page_host.map(str::to_ascii_lowercase);
+
+        if self.is_whitelisted(&lower_host)
+            || lower_page_host
+                .as_deref()
+                .is_some_and(|p| self.is_whitelisted(p))
+        {
             return false;
         }
-        if self
-            .ad_hosts
-            .iter()
-            .any(|ad| lower_host == *ad || lower_host.ends_with(&format!(".{ad}")))
-        {
-            return true;
-        }
+
+        let is_third_party = lower_page_host
+            .as_deref()
+            .is_some_and(|p| registrable_root(p) != registrable_root(&lower_host));
         let lower_url = raw_url.to_ascii_lowercase();
-        AD_URL_SUBSTRINGS.iter().any(|tok| lower_url.contains(tok))
+
+        // Explicit @@ exception rules override all built-in and custom block rules.
+        {
+            let rules = self.custom_rules.read();
+            if rules
+                .iter()
+                .any(|r| r.is_exception && r.matches(&lower_url, &lower_host, is_third_party))
+            {
+                return false;
+            }
+            if ads_on
+                && rules
+                    .iter()
+                    .any(|r| !r.is_exception && r.matches(&lower_url, &lower_host, is_third_party))
+            {
+                return true;
+            }
+        }
+
+        if ads_on {
+            if self
+                .ad_hosts
+                .iter()
+                .any(|ad| host_matches_domain(&lower_host, ad))
+            {
+                return true;
+            }
+            if AD_URL_SUBSTRINGS.iter().any(|tok| lower_url.contains(tok)) {
+                return true;
+            }
+        }
+
+        if trackers_on && (!is_document || is_third_party) {
+            if TRACKER_HOST_LIST
+                .iter()
+                .any(|tr| host_matches_domain(&lower_host, tr))
+            {
+                return true;
+            }
+        }
+
+        false
     }
 
     /// Build a JS initialization script injected into every frame of a child WebView2 tab.
-    ///
-    /// Handles:
-    /// 1. Real per-tab audio muting (`window.__BROWSER_SET_MUTED__(bool)`) across `<audio>`, `<video>`,
-    ///    newly added DOM nodes, and `AudioContext` / `webkitAudioContext` output.
-    /// 2. In-page AdBlocker (`fetch`, `XMLHttpRequest`, `navigator.sendBeacon`, `window.open`,
-    ///    cosmetic CSS selectors, and YouTube ad-skip / player overlay dismissal).
-    /// 3. Smooth top-frame page zoom-in entrance transition (`scale(0.975)` -> `scale(1)`).
     pub fn tab_init_script(
         adblock_enabled: bool,
         page_zoom_enabled: bool,
         initially_muted: bool,
+        whitelist: &[String],
+    ) -> String {
+        Self::tab_init_script_with_privacy(
+            adblock_enabled,
+            page_zoom_enabled,
+            initially_muted,
+            false,
+            whitelist,
+        )
+    }
+
+    /// Build a JS initialization script including fingerprint noise protection when enabled.
+    pub fn tab_init_script_with_privacy(
+        adblock_enabled: bool,
+        page_zoom_enabled: bool,
+        initially_muted: bool,
+        block_fingerprinting: bool,
         whitelist: &[String],
     ) -> String {
         let hosts_json = serde_json::to_string(AD_HOST_LIST).unwrap_or_else(|_| "[]".into());
@@ -786,12 +1057,89 @@ impl AdBlocker {
       window.addEventListener('DOMContentLoaded', runZoomEntrance, {{ once: true }});
     }}
   }}
+
+  // =========================================================================
+  // 4. ANTI-FINGERPRINTING FARBLING (CANVAS / AUDIO / HARDWARE NORMALIZATION)
+  // =========================================================================
+  if ({block_fingerprinting}) {{
+    try {{
+      const __seed = Math.floor(Math.random() * 7) + 1;
+      const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+      HTMLCanvasElement.prototype.toDataURL = function (...args) {{
+        try {{
+          const ctx = this.getContext && this.getContext('2d');
+          if (ctx && this.width > 0 && this.height > 0) {{
+            const img = ctx.getImageData(0, 0, 1, 1);
+            img.data[0] = (img.data[0] ^ (__seed & 1));
+            ctx.putImageData(img, 0, 0);
+          }}
+        }} catch (_) {{}}
+        return origToDataURL.apply(this, args);
+      }};
+      if (typeof WebGLRenderingContext !== 'undefined') {{
+        const origGetParam = WebGLRenderingContext.prototype.getParameter;
+        WebGLRenderingContext.prototype.getParameter = function (pname) {{
+          if (pname === 37445) return 'Google Inc. (Avello)';
+          if (pname === 37446) return 'ANGLE (Generic GPU)';
+          return origGetParam.call(this, pname);
+        }};
+      }}
+      if (navigator.hardwareConcurrency && navigator.hardwareConcurrency > 4) {{
+        Object.defineProperty(navigator, 'hardwareConcurrency', {{ get: () => 4 }});
+      }}
+    }} catch (_) {{}}
+  }}
 }})();"#,
             initially_muted = if initially_muted { "true" } else { "false" },
             adblock_enabled = if adblock_enabled { "true" } else { "false" },
             page_zoom_enabled = if page_zoom_enabled { "true" } else { "false" },
+            block_fingerprinting = if block_fingerprinting { "true" } else { "false" },
             whitelist_json = whitelist_json,
             hosts_json = hosts_json,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_subresource_blocking_and_whitelist() {
+        let blocker = AdBlocker::new(true, &["example.com".to_string()]);
+        assert!(blocker.should_block_subresource(
+            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+            Some("news.site"),
+            false
+        ));
+        assert!(!blocker.should_block_subresource(
+            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+            Some("sub.example.com"),
+            false
+        ));
+    }
+
+    #[test]
+    fn test_easylist_custom_rules() {
+        let blocker = AdBlocker::new(true, &[]);
+        blocker.set_custom_rules(&[
+            "||tracker.badsite.org^$third-party".to_string(),
+            "@@||allowed.tracker.badsite.org^".to_string(),
+        ]);
+        assert!(blocker.should_block_subresource(
+            "https://tracker.badsite.org/collect.js",
+            Some("blog.org"),
+            false
+        ));
+        assert!(!blocker.should_block_subresource(
+            "https://tracker.badsite.org/collect.js",
+            Some("badsite.org"),
+            false
+        ));
+        assert!(!blocker.should_block_subresource(
+            "https://allowed.tracker.badsite.org/ok.js",
+            Some("blog.org"),
+            false
+        ));
     }
 }

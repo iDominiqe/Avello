@@ -38,6 +38,13 @@ pub async fn update_config(
         cfg.set(&key, value).map_err(|e| e.to_string())?;
         cfg.clone()
     };
+    if key == "privacy.adblock_enabled" {
+        state.adblock.set_enabled(config.privacy.adblock_enabled);
+    } else if key == "privacy.block_trackers" {
+        state.adblock.set_trackers_enabled(config.privacy.block_trackers);
+    } else if key == "privacy.adblock_custom_rules" {
+        state.adblock.set_custom_rules(&config.privacy.adblock_custom_rules);
+    }
     config.save().await.map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -456,7 +463,19 @@ pub async fn navigate_tab(
         return Ok(());
     }
 
-    let parsed_url: url::Url = url.parse().map_err(|e: url::ParseError| e.to_string())?;
+    let mut effective_url = url.clone();
+    let https_only = state.config.read().privacy.https_only;
+    if https_only && effective_url.starts_with("http://") {
+        if let Ok(mut u) = url::Url::parse(&effective_url) {
+            let is_local = matches!(u.host_str(), Some("localhost") | Some("127.0.0.1") | Some("::1") | Some("[::1]"));
+            if !is_local {
+                let _ = u.set_scheme("https");
+                effective_url = u.to_string();
+            }
+        }
+    }
+
+    let parsed_url: url::Url = effective_url.parse().map_err(|e: url::ParseError| e.to_string())?;
     let safe_w = width.max(10.0);
     let safe_h = height.max(10.0);
     let ix = x.round() as i32;
@@ -503,10 +522,22 @@ pub async fn navigate_tab(
     let tab_id_title = tab_id.clone();
     let adblock_for_nav = Arc::clone(&state.adblock);
     let app_for_adblock = state.app_handle.clone();
+    let tab_id_nav = tab_id.clone();
     let adblock_for_win = Arc::clone(&state.adblock);
     let app_for_win = state.app_handle.clone();
+    let tab_id_win = tab_id.clone();
 
-    let (browser_args, adblock_enabled, page_zoom_enabled, whitelist, bg_color) = {
+    let (
+        browser_args,
+        adblock_enabled,
+        page_zoom_enabled,
+        block_fingerprinting,
+        js_enabled,
+        custom_ua,
+        proxy_url,
+        whitelist,
+        bg_color,
+    ) = {
         let cfg = state.config.read();
         let (r, g, b) = match cfg.theme.mode {
             crate::config::ThemeMode::Light => (255, 255, 255),
@@ -530,14 +561,13 @@ pub async fn navigate_tab(
             _ => (17, 24, 39),
         };
         (
-            cfg.advanced.performance_mode.browser_args_tuned(
-                cfg.advanced.hardware_acceleration,
-                cfg.advanced.memory_limit_mb,
-                cfg.advanced.raster_threads,
-                cfg.advanced.smooth_scrolling,
-            ),
+            cfg.effective_browser_args(),
             cfg.privacy.adblock_enabled && state.adblock.is_enabled(),
             cfg.theme.page_transition_zoom && cfg.theme.animations && !cfg.theme.reduced_motion,
+            cfg.privacy.block_fingerprinting,
+            cfg.advanced.javascript_enabled,
+            cfg.advanced.custom_user_agent.trim().to_string(),
+            cfg.resolved_proxy_url(),
             state.adblock.whitelist_list(),
             tauri::window::Color(r, g, b, 255),
         )
@@ -547,26 +577,36 @@ pub async fn navigate_tab(
         .get(&tab_id)
         .map(|entry| *entry.value())
         .unwrap_or(false);
-    let init_script = crate::adblock::AdBlocker::tab_init_script(
+    let init_script = crate::adblock::AdBlocker::tab_init_script_with_privacy(
         adblock_enabled,
         page_zoom_enabled,
         initially_muted,
+        block_fingerprinting,
         &whitelist,
     );
+    let ua_string = if custom_ua.is_empty() {
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string()
+    } else {
+        custom_ua
+    };
 
-    let builder = tauri::webview::WebviewBuilder::new(
+    let mut builder = tauri::webview::WebviewBuilder::new(
         format!("tab-{}", tab_id),
         tauri::WebviewUrl::External(parsed_url),
     )
     .incognito(incognito.unwrap_or(false))
     .background_color(bg_color)
     .additional_browser_args(&browser_args)
-    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-    .initialization_script_for_all_frames(&init_script)
+    .user_agent(&ua_string);
+    if let Some(p_url) = proxy_url {
+        builder = builder.proxy_url(p_url);
+    }
+    let builder = builder
+        .initialization_script_for_all_frames(&init_script)
     .on_navigation(move |nav_url| {
         let url_str = nav_url.as_str();
         if adblock_for_nav.is_ad_navigation(url_str) {
-            adblock_for_nav.increment_blocked(1);
+            adblock_for_nav.increment_tab_blocked(&tab_id_nav, 1);
             let _ = app_for_adblock.emit("adblock-stats", adblock_for_nav.stats());
             debug!("AdBlocker blocked navigation: {}", url_str);
             return false;
@@ -576,7 +616,7 @@ pub async fn navigate_tab(
     .on_new_window(move |popup_url, _features| {
         let url_str = popup_url.as_str().to_string();
         if adblock_for_win.is_ad_navigation(&url_str) {
-            adblock_for_win.increment_blocked(1);
+            adblock_for_win.increment_tab_blocked(&tab_id_win, 1);
             let _ = app_for_win.emit("adblock-stats", adblock_for_win.stats());
             debug!("AdBlocker blocked popup window: {}", url_str);
         } else if url_str.starts_with("http://") || url_str.starts_with("https://") {
@@ -622,6 +662,14 @@ pub async fn navigate_tab(
             tauri::LogicalSize::new(safe_w, safe_h),
         )
         .map_err(|e| e.to_string())?;
+
+    crate::webview2_native::attach_native_tab_protections(
+        &wv,
+        tab_id.clone(),
+        Arc::clone(&state.adblock),
+        state.app_handle.clone(),
+        js_enabled,
+    );
 
     let _ = wv.set_zoom(zoom);
     if !visible {
@@ -806,6 +854,7 @@ pub async fn close_tab_webview(
 ) -> CommandResult<()> {
     state.muted_tabs.remove(&tab_id);
     state.tab_view_cache.remove(&tab_id);
+    state.adblock.clear_tab(&tab_id);
     if let Some((_, wv)) = state.tab_webviews.remove(&tab_id) {
         let _ = wv.close();
     }
@@ -874,6 +923,102 @@ pub async fn toggle_adblock_whitelist(
     let stats = state.adblock.stats();
     let _ = state.app_handle.emit("adblock-stats", &stats);
     Ok(stats)
+}
+
+/// Fetch a site's favicon directly from its origin and cache locally (returns `None` for incognito tabs)
+#[tauri::command]
+pub async fn fetch_favicon(
+    state: State<'_, AppState<tauri::Wry>>,
+    url: String,
+    incognito: bool,
+) -> CommandResult<Option<String>> {
+    Ok(state.favicons.get_or_fetch(&url, incognito).await)
+}
+
+/// Return per-tab shield counters and active privacy protection flags
+#[tauri::command]
+pub async fn get_site_shields(
+    state: State<'_, AppState<tauri::Wry>>,
+    tab_id: String,
+    url: String,
+) -> CommandResult<serde_json::Value> {
+    let host = url::Url::parse(&url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_default();
+    let whitelisted = !host.is_empty() && state.adblock.is_whitelisted(&host);
+    let cfg = state.config.read();
+    Ok(serde_json::json!({
+        "enabled": cfg.privacy.adblock_enabled && state.adblock.is_enabled(),
+        "blocked_total": state.adblock.blocked_count(),
+        "blocked_tab": state.adblock.tab_blocked_count(&tab_id),
+        "whitelisted": whitelisted,
+        "hostname": host,
+        "https_only": cfg.privacy.https_only,
+        "trackers_blocked": cfg.privacy.block_trackers,
+        "fingerprinting_blocked": cfg.privacy.block_fingerprinting,
+    }))
+}
+
+/// Return custom EasyList / ABP filter rules
+#[tauri::command]
+pub async fn get_adblock_rules(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<Vec<String>> {
+    Ok(state.adblock.custom_rules())
+}
+
+/// Replace custom EasyList / ABP filter rules and persist to config
+#[tauri::command]
+pub async fn set_adblock_rules(
+    state: State<'_, AppState<tauri::Wry>>,
+    rules: Vec<String>,
+) -> CommandResult<Vec<String>> {
+    state.adblock.set_custom_rules(&rules);
+    let saved_rules = state.adblock.custom_rules();
+    let cfg_clone = {
+        let mut cfg = state.config.write();
+        cfg.privacy.adblock_custom_rules = saved_rules.clone();
+        cfg.clone()
+    };
+    cfg_clone.save().await.map_err(|e| e.to_string())?;
+    Ok(saved_rules)
+}
+
+/// Clear all WebView2 browsing data, favicon cache, and persisted session
+#[tauri::command]
+pub async fn clear_all_browsing_data(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<()> {
+    for entry in state.tab_webviews.iter() {
+        let _ = entry.value().clear_all_browsing_data();
+    }
+    if let Some(ui_wv) = state.app_handle.get_webview("ui") {
+        let _ = ui_wv.clear_all_browsing_data();
+    }
+    state.favicons.clear().await;
+    state.telemetry.inspector().clear();
+    if let Ok(path) = session_file_path() {
+        let _ = clear_session_at(&path).await;
+    }
+    Ok(())
+}
+
+/// Export user configuration, consent status, and outgoing request audit log as JSON
+#[tauri::command]
+pub async fn export_privacy_bundle(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<String> {
+    let config = state.config.read().clone();
+    let audit = state.telemetry.export_audit_log();
+    let bundle = serde_json::json!({
+        "browser": "Avello",
+        "version": env!("CARGO_PKG_VERSION"),
+        "exported_at": audit.exported_at,
+        "config": config,
+        "audit_log": audit,
+    });
+    serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())
 }
 
 /// Navigate back in a tab's native child webview
@@ -982,6 +1127,12 @@ pub fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
             get_adblock_stats,
             set_adblock_enabled,
             toggle_adblock_whitelist,
+            fetch_favicon,
+            get_site_shields,
+            get_adblock_rules,
+            set_adblock_rules,
+            clear_all_browsing_data,
+            export_privacy_bundle,
             list_profiles,
             create_profile,
             delete_profile,

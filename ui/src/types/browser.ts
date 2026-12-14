@@ -270,6 +270,7 @@ export type InspectorPurpose =
   | 'ocsp'
   | 'doh'
   | 'ntp'
+  | 'favicon'
   | 'other';
 
 export type InspectorStatus = 'allowed' | 'blocked' | 'redacted' | 'failed';

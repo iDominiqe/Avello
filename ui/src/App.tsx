@@ -27,6 +27,7 @@ import { AddressBar } from './components/AddressBar';
 import { VisionDock } from './components/VisionDock';
 import { AvelloLogo } from './components/AvelloLogo';
 import { useTabDragReorder } from './hooks/useTabDragReorder';
+import { fetchPrivacyFavicon, pickDisplayFavicon } from './utils/favicon';
 import {
   READY_THEMES,
   AppConfig as Config,
@@ -987,6 +988,13 @@ export const App: React.FC = () => {
         setTabs(curr => {
           const tab = curr.find(t => t.id === tab_id);
           if (tab && !tab.incognito) {
+            fetchPrivacyFavicon(url, false).then(iconUri => {
+              if (iconUri) {
+                setTabs(latest =>
+                  latest.map(item => (item.id === tab_id ? { ...item, favicon: iconUri } : item))
+                );
+              }
+            });
             setHistory(prev => {
               const entry: HistoryEntry = {
                 id: crypto.randomUUID(),
@@ -1581,13 +1589,8 @@ export const App: React.FC = () => {
   const tabPosition = config.layout.tab_position;
   const isVisionMode = tabPosition === 'vision';
   const getPillFavicon = (url: string, favicon?: string) => {
-    if (favicon) return favicon;
     if (url.startsWith('about:') || url.startsWith('browser:')) return undefined;
-    try {
-      return `https://www.google.com/s2/favicons?domain=${new URL(url).hostname}&sz=32`;
-    } catch {
-      return undefined;
-    }
+    return pickDisplayFavicon(url, favicon, undefined, 32);
   };
   const windowControlsNode = (
     <WindowControls

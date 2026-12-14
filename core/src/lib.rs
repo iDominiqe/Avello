@@ -14,12 +14,14 @@ pub mod adblock;
 pub mod chromium_fallback;
 pub mod config;
 pub mod engine;
+pub mod favicons;
 pub mod privacy;
 pub mod profile;
 pub mod commands;
 pub mod sandbox;
 pub mod session;
 pub mod updater;
+pub mod webview2_native;
 
 /// Type alias for crate-level Result
 pub type Result<T> = anyhow::Result<T>;
@@ -64,6 +66,8 @@ pub struct AppState<R: Runtime> {
     pub profiles: Arc<ProfileManager>,
     /// Built-in AdBlocker engine
     pub adblock: Arc<adblock::AdBlocker>,
+    /// Privacy-first direct-origin favicon cache
+    pub favicons: Arc<favicons::FaviconCache>,
     /// GitHub Releases auto-updater
     pub updater: Arc<updater::UpdateManager<R>>,
     /// Native child webviews keyed by tab ID
@@ -86,6 +90,7 @@ impl<R: Runtime> Clone for AppState<R> {
             telemetry: Arc::clone(&self.telemetry),
             profiles: Arc::clone(&self.profiles),
             adblock: Arc::clone(&self.adblock),
+            favicons: Arc::clone(&self.favicons),
             updater: Arc::clone(&self.updater),
             tab_webviews: Arc::clone(&self.tab_webviews),
             tab_view_cache: Arc::clone(&self.tab_view_cache),
@@ -104,26 +109,25 @@ impl<R: Runtime> AppState<R> {
     ) -> anyhow::Result<Self> {
         let config = Config::load(&app_handle).await?;
         let telemetry = Arc::new(TelemetryGuard::new(config.telemetry_enabled()));
+        let app_for_inspector = app_handle.clone();
+        telemetry.set_event_sink(move |entry| {
+            let _ = app_for_inspector.emit("inspector-entry", entry);
+        });
         let profiles = ProfileManager::new(&config).await?;
         let adblock = Arc::new(adblock::AdBlocker::new(
             config.privacy.adblock_enabled,
             &config.privacy.adblock_whitelist,
         ));
-        let updater = Arc::new(updater::UpdateManager::new(
-            app_handle.clone(),
-            updater::GITHUB_REPO,
-        )?);
+        adblock.set_trackers_enabled(config.privacy.block_trackers);
+        adblock.set_custom_rules(&config.privacy.adblock_custom_rules);
+        let favicons = Arc::new(favicons::FaviconCache::new(Arc::clone(&telemetry)));
+        let updater = Arc::new(
+            updater::UpdateManager::new(app_handle.clone(), updater::GITHUB_REPO)?
+                .with_telemetry(Arc::clone(&telemetry)),
+        );
 
         engine_status.performance_mode = config.advanced.performance_mode;
-        engine_status.browser_args = config
-            .advanced
-            .performance_mode
-            .browser_args_tuned(
-                config.advanced.hardware_acceleration,
-                config.advanced.memory_limit_mb,
-                config.advanced.raster_threads,
-                config.advanced.smooth_scrolling,
-            );
+        engine_status.browser_args = config.effective_browser_args();
 
         // Initialize engine based on config
         let engine: Arc<dyn BrowserEngine<R>> = if cfg!(feature = "cef") {
@@ -147,6 +151,7 @@ impl<R: Runtime> AppState<R> {
             telemetry,
             profiles,
             adblock,
+            favicons,
             updater,
             tab_webviews: Arc::new(dashmap::DashMap::new()),
             tab_view_cache: Arc::new(dashmap::DashMap::new()),
@@ -193,11 +198,29 @@ pub fn init_tracing() {
         .try_init();
 }
 
-/// Read saved performance tuning flags before Tauri boots WebView2
-fn read_preboot_perf_flags() -> (PerformanceMode, bool, u32, u32, bool) {
+/// Read saved performance and privacy tuning flags before Tauri boots WebView2
+fn read_preboot_flags() -> (PerformanceMode, bool, u32, u32, bool, String) {
     if let Ok(config_dir) = config::resolve_config_dir_sync() {
         let config_path = config_dir.join("config.toml");
         if let Ok(raw) = std::fs::read_to_string(config_path) {
+            if let Ok(parsed) = toml::from_str::<Config>(&raw) {
+                let extra = config::build_privacy_browser_args(
+                    parsed.privacy.doh_enabled,
+                    &parsed.privacy.doh_provider,
+                    parsed.advanced.webrtc_enabled,
+                    parsed.advanced.webrtc_ip_policy,
+                    parsed.advanced.wasm_enabled,
+                    &parsed.advanced.proxy,
+                );
+                return (
+                    parsed.advanced.performance_mode,
+                    parsed.advanced.hardware_acceleration,
+                    parsed.advanced.memory_limit_mb.clamp(0, 16384),
+                    parsed.advanced.raster_threads.clamp(1, 16),
+                    parsed.advanced.smooth_scrolling,
+                    extra,
+                );
+            }
             if let Ok(val) = toml::from_str::<toml::Value>(&raw) {
                 let adv = val.get("advanced");
                 let perf = adv
@@ -228,11 +251,11 @@ fn read_preboot_perf_flags() -> (PerformanceMode, bool, u32, u32, bool) {
                     .and_then(|a| a.get("smooth_scrolling"))
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
-                return (perf, hw, mem_mb, raster_threads, smooth);
+                return (perf, hw, mem_mb, raster_threads, smooth, String::new());
             }
         }
     }
-    (PerformanceMode::Optimal, true, 4096, 4, true)
+    (PerformanceMode::Optimal, true, 4096, 4, true, String::new())
 }
 
 /// Run the Tauri browser application with the given context
@@ -240,14 +263,23 @@ pub fn run(context: tauri::Context<tauri::Wry>) -> tauri::Result<()> {
     init_tracing();
     info!("Starting Avello Browser v{}", env!("CARGO_PKG_VERSION"));
 
-    let (perf_mode, hw_accel, mem_mb, raster_threads, smooth_scrolling) = read_preboot_perf_flags();
-    let engine_status = chromium_fallback::detect_and_prepare_chromium_tuned(
+    let (perf_mode, hw_accel, mem_mb, raster_threads, smooth_scrolling, privacy_args) =
+        read_preboot_flags();
+    let mut engine_status = chromium_fallback::detect_and_prepare_chromium_tuned(
         perf_mode,
         hw_accel,
         mem_mb,
         raster_threads,
         smooth_scrolling,
     );
+    if !privacy_args.is_empty() {
+        engine_status.browser_args = if engine_status.browser_args.is_empty() {
+            privacy_args
+        } else {
+            format!("{} {}", engine_status.browser_args, privacy_args)
+        };
+        std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", &engine_status.browser_args);
+    }
     if !engine_status.webview2_installed && !engine_status.using_bundled_runtime {
         if chromium_fallback::launch_fallback_if_no_webview(&engine_status) {
             return Ok(());
@@ -426,6 +458,29 @@ fn setup_window_handlers<R: Runtime>(window: &tauri::Window<R>, app_handle: taur
                         "height": new_inner_size.height,
                     }),
                 );
+            }
+            tauri::WindowEvent::CloseRequested { .. } => {
+                let clear_on_exit = app_handle
+                    .try_state::<AppState<R>>()
+                    .map(|s| s.config.read().privacy.clear_on_exit)
+                    .unwrap_or(false);
+                if clear_on_exit {
+                    if let Some(state) = app_handle.try_state::<AppState<R>>() {
+                        for entry in state.tab_webviews.iter() {
+                            let _ = entry.value().clear_all_browsing_data();
+                        }
+                        if let Some(ui_wv) = app_handle.get_webview("ui") {
+                            let _ = ui_wv.clear_all_browsing_data();
+                        }
+                        let fav = Arc::clone(&state.favicons);
+                        tauri::async_runtime::spawn(async move {
+                            fav.clear().await;
+                            if let Ok(path) = session::session_file_path() {
+                                let _ = session::clear_session_at(&path).await;
+                            }
+                        });
+                    }
+                }
             }
             _ => {}
         }

@@ -14,6 +14,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { AvelloLogo } from './AvelloLogo';
+import { pickDisplayFavicon, usePrivacyFavicons } from '../utils/favicon';
 
 interface BookmarkItem {
   id: string;
@@ -123,14 +124,13 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
     onNavigate(`${searchUrl}${encodeURIComponent(trimmed)}`);
   };
 
-  const getFavicon = (url: string) => {
-    try {
-      const urlObj = new URL(url);
-      return `https://www.google.com/s2/favicons?domain=${urlObj.host}&sz=64`;
-    } catch {
-      return null;
-    }
-  };
+  const faviconMap = usePrivacyFavicons([
+    ...speedDialSites.map(s => s.url),
+    ...bookmarks.map(b => b.url),
+  ]);
+
+  const getFavicon = (url: string) =>
+    pickDisplayFavicon(url, undefined, faviconMap, 64);
 
   const handleEditSite = (site: SpeedDialSite) => {
     setEditingSite(site.id);

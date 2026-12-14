@@ -20,6 +20,40 @@ use tracing::{debug, error, info, warn};
 
 use crate::Result as CrateResult;
 
+/// Canonical `ProjectDirs` for Avello Browser (`config`, `data`, `cache`).
+pub fn avello_project_dirs() -> CrateResult<ProjectDirs> {
+    ProjectDirs::from("dev", "avello", "Avello")
+        .context("Failed to resolve Avello project directories")
+}
+
+/// Resolve the canonical Avello configuration directory (migrating legacy config if present).
+pub fn resolve_config_dir_sync() -> CrateResult<PathBuf> {
+    let dirs = avello_project_dirs()?;
+    let config_dir = dirs.config_dir().to_path_buf();
+    std::fs::create_dir_all(&config_dir)?;
+
+    let target_file = config_dir.join("config.toml");
+    if !target_file.exists() {
+        // Migrate from legacy `dev.browser.browser` directories if they exist.
+        if let Some(legacy_dirs) = ProjectDirs::from("dev", "browser", "browser") {
+            let legacy_file = legacy_dirs.config_dir().join("config.toml");
+            if legacy_file.is_file() {
+                let _ = std::fs::copy(&legacy_file, &target_file);
+            }
+        }
+        if !target_file.exists() {
+            if let Some(base_dirs) = directories::BaseDirs::new() {
+                let tauri_legacy = base_dirs.config_dir().join("dev.browser.browser").join("config.toml");
+                if tauri_legacy.is_file() {
+                    let _ = std::fs::copy(&tauri_legacy, &target_file);
+                }
+            }
+        }
+    }
+
+    Ok(config_dir)
+}
+
 /// Main configuration structure
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -495,10 +529,14 @@ pub struct PrivacyConfig {
     /// Domains whitelisted from ad blocking
     #[serde(default)]
     pub adblock_whitelist: Vec<String>,
+
+    /// Custom EasyList / Adblock Plus rules
+    #[serde(default)]
+    pub adblock_custom_rules: Vec<String>,
 }
 
 fn default_doh_provider() -> String {
-    "https://dns.google/dns-query".to_string()
+    "https://cloudflare-dns.com/dns-query".to_string()
 }
 
 /// Startup configuration
@@ -633,6 +671,14 @@ pub struct AdvancedConfig {
     /// Automatically check GitHub Releases for Avello updates
     #[serde(default = "default_true")]
     pub auto_update: bool,
+
+    /// Active UI language ("ru" or "en")
+    #[serde(default = "default_language")]
+    pub language: String,
+}
+
+fn default_language() -> String {
+    "ru".to_string()
 }
 
 /// Performance profile mode
@@ -881,6 +927,7 @@ impl Default for PrivacyConfig {
             clear_on_exit_types: vec![],
             adblock_enabled: true,
             adblock_whitelist: vec![],
+            adblock_custom_rules: vec![],
         }
     }
 }
@@ -920,6 +967,7 @@ impl Default for AdvancedConfig {
             raster_threads: default_raster_threads(),
             smooth_scrolling: true,
             auto_update: true,
+            language: default_language(),
         }
     }
 }
@@ -953,7 +1001,7 @@ impl Config {
             .set_default("layout.window_controls", "right")?
             .set_default("theme.mode", "custom")?
             .set_default("theme.accent_hex", "#a855f7")?
-            .set_default("theme.border_radius_px", 10)?
+            .set_default("theme.border_radius_px", 8)?
             .set_default("theme.ui_scale", 1.0)?
             .set_default("theme.font_family", "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif")?
             .set_default("theme.font_size_base", 14)?
@@ -982,7 +1030,7 @@ impl Config {
             .set_default("privacy.block_fingerprinting", true)?
             .set_default("privacy.https_only", false)?
             .set_default("privacy.doh_enabled", false)?
-            .set_default("privacy.doh_provider", "https://dns.google/dns-query")?
+            .set_default("privacy.doh_provider", "https://cloudflare-dns.com/dns-query")?
             .set_default("privacy.clear_on_exit", false)?
             .set_default("privacy.adblock_enabled", true)?
             .set_default("startup.behavior", "restore")?
@@ -1006,7 +1054,8 @@ impl Config {
             .set_default("advanced.memory_limit_mb", 4096)?
             .set_default("advanced.raster_threads", 4)?
             .set_default("advanced.smooth_scrolling", true)?
-            .set_default("advanced.auto_update", true)?;
+            .set_default("advanced.auto_update", true)?
+            .set_default("advanced.language", "ru")?;
 
         // Load from file if exists
         if config_path.exists() {
@@ -1039,18 +1088,18 @@ impl Config {
 
     /// Get config directory
     fn config_dir<R: Runtime>(app_handle: &AppHandle<R>) -> CrateResult<PathBuf> {
-        let dirs = ProjectDirs::from("dev", "browser", "browser")
-            .context("Failed to get project directories")?;
-        let config_dir = dirs.config_dir().to_path_buf();
+        let config_dir = resolve_config_dir_sync()?;
+        let target_file = config_dir.join("config.toml");
 
-        // Also check Tauri's app config dir
-        if let Some(tauri_dir) = app_handle.path().app_config_dir().ok() {
-            if tauri_dir.exists() {
-                return Ok(tauri_dir);
+        if !target_file.exists() {
+            if let Ok(tauri_dir) = app_handle.path().app_config_dir() {
+                let legacy = tauri_dir.join("config.toml");
+                if legacy.is_file() {
+                    let _ = std::fs::copy(&legacy, &target_file);
+                }
             }
         }
 
-        std::fs::create_dir_all(&config_dir)?;
         Ok(config_dir)
     }
 
@@ -1127,15 +1176,22 @@ impl Config {
             "privacy.https_only" => serde_json::to_value(self.privacy.https_only)?,
             "privacy.doh_enabled" => serde_json::to_value(self.privacy.doh_enabled)?,
             "privacy.doh_provider" => serde_json::to_value(&self.privacy.doh_provider)?,
+            "privacy.clear_on_exit" => serde_json::to_value(self.privacy.clear_on_exit)?,
             "privacy.adblock_enabled" => serde_json::to_value(self.privacy.adblock_enabled)?,
             "privacy.adblock_whitelist" => serde_json::to_value(&self.privacy.adblock_whitelist)?,
+            "privacy.adblock_custom_rules" => serde_json::to_value(&self.privacy.adblock_custom_rules)?,
             "startup.behavior" => serde_json::to_value(self.startup.behavior)?,
             "startup.homepage" => serde_json::to_value(&self.startup.homepage)?,
             "startup.startup_tabs" => serde_json::to_value(&self.startup.startup_tabs)?,
             "startup.devtools" => serde_json::to_value(self.startup.devtools)?,
             "advanced.hardware_acceleration" => serde_json::to_value(self.advanced.hardware_acceleration)?,
             "advanced.webrtc_enabled" => serde_json::to_value(self.advanced.webrtc_enabled)?,
+            "advanced.webrtc_ip_policy" => serde_json::to_value(self.advanced.webrtc_ip_policy)?,
+            "advanced.javascript_enabled" => serde_json::to_value(self.advanced.javascript_enabled)?,
+            "advanced.wasm_enabled" => serde_json::to_value(self.advanced.wasm_enabled)?,
             "advanced.default_zoom" => serde_json::to_value(self.advanced.default_zoom)?,
+            "advanced.custom_user_agent" => serde_json::to_value(&self.advanced.custom_user_agent)?,
+            "advanced.proxy" => serde_json::to_value(&self.advanced.proxy)?,
             "advanced.search_engine" => serde_json::to_value(&self.advanced.search_engine)?,
             "advanced.performance_mode" => serde_json::to_value(self.advanced.performance_mode)?,
             "advanced.tab_sleeping_enabled" => serde_json::to_value(self.advanced.tab_sleeping_enabled)?,
@@ -1145,6 +1201,7 @@ impl Config {
             "advanced.raster_threads" => serde_json::to_value(self.advanced.raster_threads)?,
             "advanced.smooth_scrolling" => serde_json::to_value(self.advanced.smooth_scrolling)?,
             "advanced.auto_update" => serde_json::to_value(self.advanced.auto_update)?,
+            "advanced.language" => serde_json::to_value(&self.advanced.language)?,
             _ => return Err(anyhow::anyhow!("Unknown config key: {}", key)),
         };
         Ok(value)
@@ -1192,15 +1249,22 @@ impl Config {
             "privacy.https_only" => self.privacy.https_only = serde_json::from_value(value)?,
             "privacy.doh_enabled" => self.privacy.doh_enabled = serde_json::from_value(value)?,
             "privacy.doh_provider" => self.privacy.doh_provider = serde_json::from_value(value)?,
+            "privacy.clear_on_exit" => self.privacy.clear_on_exit = serde_json::from_value(value)?,
             "privacy.adblock_enabled" => self.privacy.adblock_enabled = serde_json::from_value(value)?,
             "privacy.adblock_whitelist" => self.privacy.adblock_whitelist = serde_json::from_value(value)?,
+            "privacy.adblock_custom_rules" => self.privacy.adblock_custom_rules = serde_json::from_value(value)?,
             "startup.behavior" => self.startup.behavior = serde_json::from_value(value)?,
             "startup.homepage" => self.startup.homepage = serde_json::from_value(value)?,
             "startup.startup_tabs" => self.startup.startup_tabs = serde_json::from_value(value)?,
             "startup.devtools" => self.startup.devtools = serde_json::from_value(value)?,
             "advanced.hardware_acceleration" => self.advanced.hardware_acceleration = serde_json::from_value(value)?,
             "advanced.webrtc_enabled" => self.advanced.webrtc_enabled = serde_json::from_value(value)?,
+            "advanced.webrtc_ip_policy" => self.advanced.webrtc_ip_policy = serde_json::from_value(value)?,
+            "advanced.javascript_enabled" => self.advanced.javascript_enabled = serde_json::from_value(value)?,
+            "advanced.wasm_enabled" => self.advanced.wasm_enabled = serde_json::from_value(value)?,
             "advanced.default_zoom" => self.advanced.default_zoom = serde_json::from_value(value)?,
+            "advanced.custom_user_agent" => self.advanced.custom_user_agent = serde_json::from_value(value)?,
+            "advanced.proxy" => self.advanced.proxy = serde_json::from_value(value)?,
             "advanced.search_engine" => self.advanced.search_engine = serde_json::from_value(value)?,
             "advanced.performance_mode" => self.advanced.performance_mode = serde_json::from_value(value)?,
             "advanced.tab_sleeping_enabled" => self.advanced.tab_sleeping_enabled = serde_json::from_value(value)?,
@@ -1210,6 +1274,7 @@ impl Config {
             "advanced.raster_threads" => self.advanced.raster_threads = serde_json::from_value(value)?,
             "advanced.smooth_scrolling" => self.advanced.smooth_scrolling = serde_json::from_value(value)?,
             "advanced.auto_update" => self.advanced.auto_update = serde_json::from_value(value)?,
+            "advanced.language" => self.advanced.language = serde_json::from_value(value)?,
             _ => return Err(anyhow::anyhow!("Unknown config key: {}", key)),
         }
         Ok(())
@@ -1390,6 +1455,109 @@ impl Config {
     pub fn accent_rgb(&self) -> (u8, u8, u8) {
         hex_to_rgb_tuple(&self.theme.accent_hex).unwrap_or((59, 130, 246))
     }
+
+    /// Build full Chromium / WebView2 command-line flags combining performance tuning,
+    /// DoH, WebRTC IP policy, WASM toggle, and proxy configuration.
+    pub fn effective_browser_args(&self) -> String {
+        let mut args = self.advanced.performance_mode.browser_args_tuned(
+            self.advanced.hardware_acceleration,
+            self.advanced.memory_limit_mb,
+            self.advanced.raster_threads,
+            self.advanced.smooth_scrolling,
+        );
+        let extra = build_privacy_browser_args(
+            self.privacy.doh_enabled,
+            &self.privacy.doh_provider,
+            self.advanced.webrtc_enabled,
+            self.advanced.webrtc_ip_policy,
+            self.advanced.wasm_enabled,
+            &self.advanced.proxy,
+        );
+        if !extra.is_empty() {
+            args.push(' ');
+            args.push_str(&extra);
+        }
+        args
+    }
+
+    /// Return a `url::Url` for `WebviewBuilder::proxy_url` when `fixed_servers` proxy is configured.
+    pub fn resolved_proxy_url(&self) -> Option<url::Url> {
+        if self.advanced.proxy.mode != ProxyMode::FixedServers {
+            return None;
+        }
+        let raw = self.advanced.proxy.server.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let with_scheme = if raw.contains("://") {
+            raw.to_string()
+        } else {
+            format!("http://{raw}")
+        };
+        url::Url::parse(&with_scheme).ok()
+    }
+}
+
+/// Build privacy, DoH, WebRTC, WASM, and proxy Chromium CLI arguments.
+pub fn build_privacy_browser_args(
+    doh_enabled: bool,
+    doh_provider: &str,
+    webrtc_enabled: bool,
+    webrtc_policy: WebRtcIpPolicy,
+    wasm_enabled: bool,
+    proxy: &ProxyConfig,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if doh_enabled {
+        let prov = doh_provider.trim();
+        if prov.starts_with("https://") {
+            parts.push("--dns-over-https-mode=secure".to_string());
+            parts.push(format!(r#"--dns-over-https-templates="{}""#, prov.replace('"', "")));
+        }
+    }
+    if !webrtc_enabled {
+        parts.push("--disable-webrtc".to_string());
+    } else {
+        match webrtc_policy {
+            WebRtcIpPolicy::Default => {}
+            WebRtcIpPolicy::DefaultPublicInterfaceOnly => {
+                parts.push("--force-webrtc-ip-handling-policy=default_public_interface_only".to_string());
+            }
+            WebRtcIpPolicy::DefaultPublicAndPrivateInterfaces => {
+                parts.push("--force-webrtc-ip-handling-policy=default_public_and_private_interfaces".to_string());
+            }
+            WebRtcIpPolicy::DisableNonProxiedUdp => {
+                parts.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string());
+            }
+        }
+    }
+    if !wasm_enabled {
+        parts.push(r#"--js-flags="--noexpose-wasm""#.to_string());
+    }
+    match proxy.mode {
+        ProxyMode::System => {}
+        ProxyMode::Direct => parts.push("--no-proxy-server".to_string()),
+        ProxyMode::AutoDetect => parts.push("--proxy-auto-detect".to_string()),
+        ProxyMode::Pac => {
+            let pac = proxy.pac_url.trim();
+            if !pac.is_empty() {
+                parts.push(format!(r#"--proxy-pac-url="{}""#, pac.replace('"', "")));
+            }
+        }
+        ProxyMode::FixedServers => {
+            let srv = proxy.server.trim();
+            if !srv.is_empty() {
+                parts.push(format!(r#"--proxy-server="{}""#, srv.replace('"', "")));
+            }
+        }
+    }
+    if !proxy.bypass_list.is_empty() {
+        parts.push(format!(
+            r#"--proxy-bypass-list="{}""#,
+            proxy.bypass_list.join(";").replace('"', "")
+        ));
+    }
+    parts.join(" ")
 }
 
 /// Convert hex color to RGB string (for CSS)
@@ -1445,5 +1613,16 @@ mod tests {
         assert_eq!(ThemeMode::Dark.data_attr(), "dark");
         assert_eq!(ThemeMode::Amoled.data_attr(), "amoled");
         assert_eq!(ThemeMode::Translucent.data_attr(), "translucent");
+    }
+
+    #[test]
+    fn test_privacy_browser_args() {
+        let mut cfg = Config::default();
+        cfg.privacy.doh_enabled = true;
+        cfg.advanced.webrtc_ip_policy = WebRtcIpPolicy::DisableNonProxiedUdp;
+        let args = cfg.effective_browser_args();
+        assert!(args.contains("--dns-over-https-mode=secure"));
+        assert!(args.contains("cloudflare-dns.com"));
+        assert!(args.contains("disable_non_proxied_udp"));
     }
 }

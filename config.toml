@@ -3,8 +3,8 @@
 # Edit via the Settings UI or manually (changes hot-reload).
 
 [layout]
-# Tab position: "top" (horizontal), "left" (vertical sidebar), "compact" (minimal)
-tab_position = "top"
+# Tab position: "top" (horizontal), "left" (vertical sidebar), "compact" (minimal), "vision" (Vision Pro spatial)
+tab_position = "vision"
 
 # Show bookmarks bar below tab bar
 show_bookmarks_bar = true
@@ -25,11 +25,11 @@ tab_bar_height = 36
 window_controls = "right"
 
 [theme]
-# Theme mode: "light", "dark", "amoled", "translucent", "system"
-mode = "system"
+# Theme mode: "light", "dark", "amoled", "translucent", "system", "custom"
+mode = "custom"
 
 # Accent color (hex format)
-accent_hex = "#3b82f6"
+accent_hex = "#a855f7"
 
 # Border radius in pixels
 border_radius_px = 8
@@ -99,6 +99,12 @@ clear_on_exit = false
 # Data types to clear on exit
 clear_on_exit_types = []
 
+# Built-in AdBlocker enabled
+adblock_enabled = true
+
+# Domains whitelisted from ad blocking
+adblock_whitelist = []
+
 [startup]
 # Startup behavior: "homepage", "restore", "tabs", "blank"
 behavior = "restore"
@@ -142,6 +148,15 @@ min_font_size = 10
 
 # Custom user agent (empty = default)
 custom_user_agent = ""
+
+# Default search engine
+search_engine = "google"
+
+# Performance mode: "eco", "optimal", "maximum"
+performance_mode = "optimal"
+
+# Automatically check GitHub Releases for updates
+auto_update = true
 
 # Proxy configuration
 [advanced.proxy]

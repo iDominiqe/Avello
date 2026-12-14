@@ -57,6 +57,7 @@ interface SettingsModalProps {
   onResetConfig?: () => Promise<void>;
   initialSection?: string;
   profiles: Profile[];
+  onProfilesChanged?: () => Promise<void> | void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -67,6 +68,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onResetConfig,
   initialSection = 'appearance',
   profiles,
+  onProfilesChanged,
 }) => {
   const [activeSection, setActiveSection] = useState(initialSection);
 
@@ -178,7 +180,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {activeSection === 'performance' && <PerformanceSettings config={config} updateConfig={updateConfig} />}
             {activeSection === 'layout' && <LayoutSettings config={config} updateConfig={updateConfig} />}
             {activeSection === 'privacy' && <PrivacySettings />}
-            {activeSection === 'profiles' && <ProfileSettings profiles={profiles} />}
+            {activeSection === 'profiles' && (
+              <ProfileSettings
+                profiles={profiles}
+                activeProfileId={config.profile.active_profile}
+                onProfilesChanged={onProfilesChanged}
+              />
+            )}
             {activeSection === 'advanced' && <AdvancedSettings config={config} updateConfig={updateConfig} />}
           </div>
         </div>
@@ -264,6 +272,20 @@ const GeneralSettings: React.FC<{ config: Config; updateConfig: (key: string, va
             <option value="bing">Bing</option>
             <option value="brave">Brave Search</option>
             <option value="startpage">Startpage</option>
+          </select>
+        </div>
+        <div className="settings-row">
+          <div className="settings-row-label">
+            <span className="settings-row-title">Язык интерфейса / Language</span>
+            <span className="settings-row-description">Переключение подписей панелей Avello</span>
+          </div>
+          <select
+            className="select settings-row-control"
+            value={config.advanced.language || 'ru'}
+            onChange={e => updateConfig('advanced.language', e.target.value)}
+          >
+            <option value="ru">Русский</option>
+            <option value="en">English</option>
           </select>
         </div>
       </div>
@@ -567,42 +589,159 @@ const LayoutSettings: React.FC<{ config: Config; updateConfig: (key: string, val
   );
 };
 
-const ProfileSettings: React.FC<{ profiles: Profile[] }> = ({ profiles }) => {
+const ProfileSettings: React.FC<{
+  profiles: Profile[];
+  activeProfileId?: string;
+  onProfilesChanged?: () => Promise<void> | void;
+}> = ({ profiles, activeProfileId, onProfilesChanged }) => {
+  const [newName, setNewName] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [quotas, setQuotas] = useState<Record<string, number>>({});
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editHomepage, setEditHomepage] = useState('');
+
+  useEffect(() => {
+    for (const p of profiles) {
+      invoke<{ used_bytes: number }>('get_storage_quota', { profileId: p.id })
+        .then(q => setQuotas(prev => ({ ...prev, [p.id]: q.used_bytes })))
+        .catch(() => {});
+    }
+  }, [profiles]);
+
+  const handleAdd = async () => {
+    if (!newName.trim()) return;
+    await invoke('create_profile', { name: newName.trim() });
+    setNewName('');
+    setAdding(false);
+    await onProfilesChanged?.();
+  };
+
+  const handleSwitch = async (id: string) => {
+    await invoke('set_active_profile', { id });
+    await onProfilesChanged?.();
+  };
+
+  const handleDelete = async (id: string) => {
+    await invoke('delete_profile', { id });
+    await onProfilesChanged?.();
+  };
+
+  const handleSaveEdit = async (profile: Profile) => {
+    const nextSettings = {
+      ...profile.settings,
+      homepage: editHomepage.trim() || profile.settings?.homepage || 'about:newtab',
+    };
+    await invoke('update_profile_settings', {
+      profileId: profile.id,
+      settings: nextSettings,
+    });
+    setEditingId(null);
+    await onProfilesChanged?.();
+  };
+
   return (
     <div className="settings-section">
       <div className="settings-section-header">
         <h3 className="settings-section-title">Profiles</h3>
-        <button className="btn btn-primary btn-sm">
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          onClick={() => setAdding(a => !a)}
+        >
           Add Profile
         </button>
       </div>
 
-      <div className="profiles-grid">
-        {profiles.map(profile => (
-          <div key={profile.id} className="profile-card">
-            <div className="profile-card-header">
-              <div className="profile-avatar">
-                {profile.incognito ? <Shield className="w-8 h-8" /> : <Users className="w-8 h-8" />}
-              </div>
-              <div className="profile-info">
-                <h4 className="profile-name">{profile.name}</h4>
-                <p className="profile-meta">
-                  {profile.incognito ? 'Incognito' : 'Regular'} • {profile.is_default ? 'Default' : 'Custom'}
-                </p>
-              </div>
-            </div>
-            <div className="profile-card-actions">
-              {!profile.is_default && (
-                <button className="btn btn-danger btn-sm">
-                  Delete
-                </button>
-              )}
-              <button className="btn btn-secondary btn-sm">
-                Edit
-              </button>
-            </div>
+      {adding && (
+        <div className="settings-group" style={{ padding: 12, marginBottom: 14 }}>
+          <div className="flex gap-2 items-center">
+            <input
+              type="text"
+              className="input flex-1"
+              value={newName}
+              onChange={e => setNewName(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') handleAdd();
+              }}
+              placeholder="Имя нового профиля (напр. Work)"
+            />
+            <button type="button" className="btn btn-primary btn-sm" onClick={handleAdd}>
+              Создать
+            </button>
           </div>
-        ))}
+        </div>
+      )}
+
+      <div className="profiles-grid">
+        {profiles.map(profile => {
+          const isCurrent = profile.id === activeProfileId || (!activeProfileId && profile.is_default);
+          const usedMb = ((quotas[profile.id] || 0) / (1024 * 1024)).toFixed(1);
+          return (
+            <div key={profile.id} className={clsx('profile-card', isCurrent && 'active')}>
+              <div className="profile-card-header">
+                <div className="profile-avatar">
+                  {profile.incognito ? <Shield className="w-8 h-8" /> : <Users className="w-8 h-8" />}
+                </div>
+                <div className="profile-info">
+                  <h4 className="profile-name">
+                    {profile.name} {isCurrent ? '• Активен' : ''}
+                  </h4>
+                  <p className="profile-meta">
+                    {profile.incognito ? 'Incognito' : 'Regular'} • {usedMb} MB
+                  </p>
+                </div>
+              </div>
+              {editingId === profile.id && (
+                <div className="mt-2 mb-2 flex gap-2">
+                  <input
+                    type="text"
+                    className="input flex-1"
+                    value={editHomepage}
+                    onChange={e => setEditHomepage(e.target.value)}
+                    placeholder="Домашняя страница"
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    onClick={() => handleSaveEdit(profile)}
+                  >
+                    OK
+                  </button>
+                </div>
+              )}
+              <div className="profile-card-actions">
+                {!isCurrent && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => handleSwitch(profile.id)}
+                  >
+                    Switch
+                  </button>
+                )}
+                {!profile.is_default && !isCurrent && (
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() => handleDelete(profile.id)}
+                  >
+                    Delete
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    setEditingId(editingId === profile.id ? null : profile.id);
+                    setEditHomepage(profile.settings?.homepage || 'about:newtab');
+                  }}
+                >
+                  Edit
+                </button>
+              </div>
+            </div>
+          );
+        })}
       </div>
     </div>
   );

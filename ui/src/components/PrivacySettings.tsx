@@ -59,6 +59,7 @@ type InspectorPurpose =
   | 'ocsp'
   | 'doh'
   | 'ntp'
+  | 'favicon'
   | 'other';
 
 type InspectorStatus = 'allowed' | 'blocked' | 'redacted' | 'failed';
@@ -115,6 +116,7 @@ const purposeLabel = (purpose: InspectorPurpose): string => {
     ocsp: 'OCSP',
     doh: 'DNS over HTTPS',
     ntp: 'NTP',
+    favicon: 'Favicon (Origin)',
     other: 'Other',
   };
   return labels[purpose] || capitalize(purpose);
@@ -131,6 +133,7 @@ const purposeIcon = (purpose: InspectorPurpose): React.ReactNode => {
     ocsp: <HelpCircle className="w-4 h-4" />,
     doh: <ExternalLink className="w-4 h-4" />,
     ntp: <RefreshCw className="w-4 h-4" />,
+    favicon: <Shield className="w-4 h-4" />,
     other: <HelpCircle className="w-4 h-4" />,
   };
   return icons[purpose] || <HelpCircle className="w-4 h-4" />;
@@ -255,6 +258,7 @@ const FilterBar: React.FC<{
         <option value="ocsp">OCSP</option>
         <option value="doh">DNS over HTTPS</option>
         <option value="ntp">NTP</option>
+        <option value="favicon">Favicons (Origin)</option>
         <option value="other">Other</option>
       </select>
     </div>
@@ -486,18 +490,24 @@ export const PrivacySettings: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [showPolicy, setShowPolicy] = useState(false);
+  const [confirmWipe, setConfirmWipe] = useState(false);
+  const [customRulesText, setCustomRulesText] = useState('');
   const unlistenRef = useRef<UnlistenFn | null>(null);
 
   // Load initial data
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
-      const [consentStatus, inspectorEntries] = await Promise.all([
+      const [consentStatus, inspectorEntries, customRules] = await Promise.all([
         invoke<ConsentStatus>('get_consent_status'),
         invoke<InspectorEntry[]>('get_inspector_logs', { limit: 500 }),
+        invoke<string[]>('get_adblock_rules').catch(() => []),
       ]);
       setStatus(consentStatus);
       setEntries(inspectorEntries);
+      setCustomRulesText((customRules || []).join('\n'));
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load privacy settings');
@@ -539,11 +549,13 @@ export const PrivacySettings: React.FC = () => {
   const handleEnableTelemetry = async (consent: boolean) => {
     try {
       setSaving(true);
-      const newlyEnabled = await invoke<boolean>('enable_telemetry', { consent });
-      if (newlyEnabled) {
-        const newStatus = await invoke<ConsentStatus>('get_consent_status');
-        setStatus(newStatus);
+      if (consent) {
+        await invoke<boolean>('enable_telemetry', { consent: true });
+      } else {
+        await invoke('disable_telemetry');
       }
+      const newStatus = await invoke<ConsentStatus>('get_consent_status');
+      setStatus(newStatus);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to update telemetry setting');
     } finally {
@@ -596,6 +608,57 @@ export const PrivacySettings: React.FC = () => {
     loadData();
   };
 
+  const handleSaveCustomRules = async () => {
+    try {
+      setSaving(true);
+      const rules = customRulesText
+        .split('\n')
+        .map(r => r.trim())
+        .filter(Boolean);
+      await invoke('set_adblock_rules', { rules });
+      setNotice(`Сохранено правил AdBlock (EasyList): ${rules.length}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to save AdBlock filter rules');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDownloadMyData = async () => {
+    try {
+      setSaving(true);
+      const jsonBundle = await invoke<string>('export_privacy_bundle');
+      const blob = new Blob([jsonBundle], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `avello-privacy-data-${Date.now()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setNotice('Экспорт данных конфиденциальности сохранён в файл.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to export browser data');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteAllData = async () => {
+    try {
+      setSaving(true);
+      await invoke('clear_all_browsing_data');
+      localStorage.removeItem('browser_history_v1');
+      setEntries([]);
+      setConfirmWipe(false);
+      setNotice('Кэш, куки WebView2, иконки и сохранённая сессия полностью очищены.');
+      await loadData();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to clear browser data');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   if (loading && !status) {
     return (
       <div className="privacy-settings loading">
@@ -608,6 +671,16 @@ export const PrivacySettings: React.FC = () => {
 
   return (
     <div className="privacy-settings">
+      {notice && (
+        <div className="toast toast-success" role="status" style={{ marginBottom: 12 }}>
+          <CheckCircle className="toast-icon" />
+          <div className="toast-content">
+            <div className="toast-message">{notice}</div>
+          </div>
+          <button className="toast-close" onClick={() => setNotice(null)} />
+        </div>
+      )}
+
       {error && (
         <div className="toast toast-error" role="alert">
           <AlertTriangle className="toast-icon" />
@@ -703,6 +776,30 @@ export const PrivacySettings: React.FC = () => {
                     </div>
                   ))}
                 </div>
+
+                <div className="mt-4 pt-4 border-t border-border-subtle">
+                  <h4 className="font-medium text-primary mb-1">Custom AdBlock Rules (EasyList / ABP syntax)</h4>
+                  <p className="text-xs text-muted mb-2">
+                    Supports domain rules (`||ads.example.com^$third-party`), exceptions (`@@||ok.example.com^`), and URL substrings (one per line).
+                  </p>
+                  <textarea
+                    className="input w-full"
+                    rows={4}
+                    value={customRulesText}
+                    onChange={e => setCustomRulesText(e.target.value)}
+                    placeholder="||tracker.example.com^$third-party&#10;@@||analytics.mysite.org^"
+                  />
+                  <div className="mt-2 flex justify-end">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={handleSaveCustomRules}
+                      disabled={saving}
+                    >
+                      Save Filter Rules
+                    </button>
+                  </div>
+                </div>
               </div>
             </section>
 
@@ -713,18 +810,74 @@ export const PrivacySettings: React.FC = () => {
                   Privacy Policy & Data
                 </h3>
                 <div className="space-y-3">
-                  <button className="btn btn-ghost w-full justify-start">
+                  <button
+                    type="button"
+                    className="btn btn-ghost w-full justify-start"
+                    onClick={() => setShowPolicy(p => !p)}
+                  >
                     <ExternalLink className="w-4 h-4 mr-2" />
-                    View Full Privacy Policy
+                    {showPolicy ? 'Hide Privacy Policy' : 'View Full Privacy Policy'}
                   </button>
-                  <button className="btn btn-ghost w-full justify-start">
+                  {showPolicy && (
+                    <div className="p-4 bg-secondary/50 rounded-lg border border-border-subtle text-sm text-secondary space-y-2">
+                      <p>
+                        <strong className="text-primary">Avello Zero-Telemetry Commitment:</strong> Telemetry and crash reporting
+                        are strictly disabled by default and never transmitted without explicit user consent.
+                      </p>
+                      <p>
+                        <strong className="text-primary">Local Shields & Favicons:</strong> Ad/tracker blocking runs locally inside
+                        WebView2; favicons are fetched strictly from each site&apos;s own origin (disabled in Incognito) and cached on disk.
+                      </p>
+                      <p>
+                        <strong className="text-primary">Signed Release Updates:</strong> Update checks contact only GitHub Releases
+                        (`api.github.com` / `github.com`) and verify SHA-256 digests when published.
+                      </p>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-ghost w-full justify-start"
+                    onClick={handleDownloadMyData}
+                    disabled={saving}
+                  >
                     <Download className="w-4 h-4 mr-2" />
                     Download My Data
                   </button>
-                  <button className="btn btn-ghost w-full justify-start text-error">
-                    <Trash2 className="w-4 h-4 mr-2" />
-                    Delete All Browser Data
-                  </button>
+                  {!confirmWipe ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost w-full justify-start text-error"
+                      onClick={() => setConfirmWipe(true)}
+                      disabled={saving}
+                    >
+                      <Trash2 className="w-4 h-4 mr-2" />
+                      Delete All Browser Data
+                    </button>
+                  ) : (
+                    <div className="p-3 bg-error/10 border border-error/30 rounded-lg flex items-center justify-between gap-2">
+                      <span className="text-sm text-primary">
+                        Удалить куки WebView2, кэш сайтов, историю и сохранённую сессию?
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={handleDeleteAllData}
+                          disabled={saving}
+                        >
+                          Confirm Delete
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => setConfirmWipe(false)}
+                          disabled={saving}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </section>

@@ -53,7 +53,14 @@ export interface ThemeConfig {
   background_image?: string;
   background_opacity: number;
   background_blur: number;
+  glass_enabled?: boolean;
   glass_style?: 'frosted' | 'clear' | 'blur';
+  glass_opacity?: number;
+  glass_blur?: number;
+  glow_enabled?: boolean;
+  glow_intensity?: number;
+  loading_style?: string;
+  page_transition_zoom?: boolean;
 }
 
 export interface ProfileConfig {
@@ -75,6 +82,8 @@ export interface PrivacyConfig {
   doh_provider: string;
   clear_on_exit: boolean;
   clear_on_exit_types: string[];
+  adblock_enabled?: boolean;
+  adblock_whitelist?: string[];
 }
 
 export interface StartupConfig {
@@ -96,7 +105,7 @@ export interface ProxyConfig {
 export interface AdvancedConfig {
   hardware_acceleration: boolean;
   webrtc_enabled: boolean;
-  webrtc_ip_policy: WebRtcIpPolicy;
+  webrtc_ip_policy: WebRtcIpPolicy | string;
   javascript_enabled: boolean;
   wasm_enabled: boolean;
   default_zoom: number;
@@ -104,6 +113,16 @@ export interface AdvancedConfig {
   custom_user_agent: string;
   proxy: ProxyConfig;
   experimental: Record<string, boolean>;
+  search_engine?: string;
+  performance_mode?: 'eco' | 'optimal' | 'maximum';
+  tab_sleeping_enabled?: boolean;
+  tab_sleep_timeout_mins?: number;
+  max_active_webviews?: number;
+  memory_limit_mb?: number;
+  raster_threads?: number;
+  smooth_scrolling?: boolean;
+  auto_update?: boolean;
+  language?: 'ru' | 'en';
 }
 
 export interface AppConfig {
@@ -251,6 +270,7 @@ export type InspectorPurpose =
   | 'ocsp'
   | 'doh'
   | 'ntp'
+  | 'favicon'
   | 'other';
 
 export type InspectorStatus = 'allowed' | 'blocked' | 'redacted' | 'failed';
@@ -341,6 +361,19 @@ export interface BookmarkNode {
   expanded?: boolean;
 }
 
+export interface BookmarkItem {
+  id: string;
+  title: string;
+  url: string;
+  favicon?: string;
+  folder_id?: string;
+  created_at: number;
+  order: number;
+  type: 'bookmark' | 'folder';
+  children?: BookmarkItem[];
+  expanded?: boolean;
+}
+
 // ============================================================================
 // History Types
 // ============================================================================
@@ -349,9 +382,7 @@ export interface HistoryEntry {
   id: string;
   url: string;
   title: string;
-  visit_count: number;
-  last_visit: number;
-  typed_count: number;
+  visitedAt: number;
   favicon?: string;
 }
 
@@ -374,7 +405,7 @@ export interface DownloadItem {
 }
 
 // ============================================================================
-// Extension Types
+// Extension & Userscript Types
 // ============================================================================
 
 export interface Extension {
@@ -388,13 +419,23 @@ export interface Extension {
   icons: Record<number, string>;
 }
 
+export interface Userscript {
+  id: string;
+  name: string;
+  matches: string[];
+  enabled: boolean;
+  code: string;
+  run_at: 'document-start' | 'document-end';
+  created_at: number;
+}
+
 // ============================================================================
-// UI State Types
+// UI State, Workspace, Split View & Session Types
 // ============================================================================
 
 export interface Tab {
   id: string;
-  window_id: string;
+  windowId: string;
   url: string;
   title: string;
   favicon?: string;
@@ -402,7 +443,112 @@ export interface Tab {
   pinned: boolean;
   muted: boolean;
   incognito: boolean;
+  sleeping?: boolean;
+  lastAccessedAt?: number;
+  workspaceId?: string;
   index: number;
+}
+
+export interface WindowState {
+  id: string;
+  tabs: Tab[];
+  activeTabId: string | null;
+  bounds: WindowBounds;
+  incognito: boolean;
+  fullscreen: boolean;
+  maximized: boolean;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  icon: string;
+  color: string;
+  created_at: number;
+}
+
+export interface SplitPaneLayout {
+  enabled: boolean;
+  orientation: 'horizontal' | 'vertical';
+  paneIds: [string, string];
+  ratio: number;
+  focusedPane: 0 | 1;
+}
+
+export interface ClosedTabEntry {
+  url: string;
+  title: string;
+  favicon?: string;
+  pinned: boolean;
+  workspaceId?: string;
+  closedAt: number;
+}
+
+export interface PersistedTab {
+  id: string;
+  url: string;
+  title: string;
+  favicon?: string | null;
+  pinned: boolean;
+  muted: boolean;
+  workspace_id: string;
+  index: number;
+}
+
+export interface PersistedSplit {
+  enabled: boolean;
+  orientation: 'horizontal' | 'vertical';
+  pane_ids: [string, string];
+  ratio: number;
+}
+
+export interface SessionData {
+  version: number;
+  active_tab_id?: string | null;
+  active_workspace_id: string;
+  workspaces: Workspace[];
+  tabs: PersistedTab[];
+  split?: PersistedSplit | null;
+  saved_at: number;
+}
+
+export interface TabViewSpec {
+  tab_id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+  zoom: number;
+}
+
+export interface SiteSecurityInfo {
+  url: string;
+  hostname: string;
+  isHttps: boolean;
+  protocol: string;
+  adblockEnabled: boolean;
+  blockedCount: number;
+  whitelisted: boolean;
+  httpsOnly: boolean;
+  trackersBlocked: boolean;
+  fingerprintingBlocked: boolean;
+}
+
+export interface ReaderArticle {
+  title: string;
+  byline?: string;
+  siteName?: string;
+  contentHtml: string;
+  textLength: number;
+  url: string;
+}
+
+export interface FindState {
+  open: boolean;
+  query: string;
+  activeMatch: number;
+  totalMatches: number;
 }
 
 // ============================================================================

@@ -26,196 +26,34 @@ import { PageLoadIndicator } from './components/PageLoadIndicator';
 import { AddressBar } from './components/AddressBar';
 import { VisionDock } from './components/VisionDock';
 import { AvelloLogo } from './components/AvelloLogo';
+import { CommandPalette, CommandPaletteAction } from './components/CommandPalette';
+import { FindBar } from './components/FindBar';
+import { ReaderView } from './components/ReaderView';
+import { TabContextMenu } from './components/TabContextMenu';
 import { useTabDragReorder } from './hooks/useTabDragReorder';
-import { READY_THEMES } from './types/browser';
+import { fetchPrivacyFavicon, pickDisplayFavicon } from './utils/favicon';
+import {
+  READY_THEMES,
+  AppConfig as Config,
+  Tab,
+  BookmarkItem,
+  WindowState,
+  HistoryEntry,
+  Profile,
+  Workspace,
+  SplitPaneLayout,
+  ClosedTabEntry,
+  SessionData,
+  TabViewSpec,
+  ReaderArticle,
+  FindState,
+} from './types/browser';
 
-// ============================================================================
-// Types
-// ============================================================================
-
-interface Tab {
-  id: string;
-  windowId: string;
-  url: string;
-  title: string;
-  favicon?: string;
-  loading: boolean;
-  pinned: boolean;
-  muted: boolean;
-  incognito: boolean;
-  sleeping?: boolean;
-  lastAccessedAt?: number;
-  index: number;
-}
-
-interface BookmarkItem {
-  id: string;
-  title: string;
-  url: string;
-  favicon?: string;
-  folder_id?: string;
-  created_at: number;
-  order: number;
-  type: 'bookmark' | 'folder';
-  children?: BookmarkItem[];
-  expanded?: boolean;
-}
-
-interface WindowState {
-  id: string;
-  tabs: Tab[];
-  activeTabId: string | null;
-  bounds: WindowBounds;
-  incognito: boolean;
-  fullscreen: boolean;
-  maximized: boolean;
-}
-
-interface HistoryEntry {
-  id: string;
-  url: string;
-  title: string;
-  visitedAt: number;
-}
-
-interface WindowBounds {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-interface CustomTheme {
-  id: string;
-  name: string;
-  accent_hex: string;
-  bg_primary: string;
-  bg_secondary: string;
-  bg_tertiary: string;
-  text_primary: string;
-  text_secondary: string;
-  text_muted: string;
-  border_color: string;
-  background_image?: string;
-  background_opacity: number;
-  background_blur: number;
-}
-
-interface ThemeConfig {
-  mode: 'light' | 'dark' | 'amoled' | 'translucent' | 'system' | 'custom';
-  accent_hex: string;
-  border_radius_px: number;
-  ui_scale: number;
-  font_family: string;
-  font_size_base: number;
-  custom_css: Record<string, string>;
-  animations: boolean;
-  reduced_motion: boolean;
-  custom_theme?: CustomTheme;
-  background_image?: string;
-  background_opacity: number;
-  background_blur: number;
-  glass_enabled?: boolean;
-  glass_style?: 'frosted' | 'clear' | 'blur';
-  glass_opacity?: number;
-  glass_blur?: number;
-  glow_enabled?: boolean;
-  glow_intensity?: number;
-  loading_style?: string;
-  page_transition_zoom?: boolean;
-}
-
-interface LayoutConfig {
-  tab_position: 'top' | 'left' | 'compact' | 'vision';
-  show_bookmarks_bar: boolean;
-  zen_mode: boolean;
-  toolbar_items: string[];
-  sidebar_width: number;
-  tab_bar_height: number;
-  window_controls: 'left' | 'right';
-}
-
-interface ProfileConfig {
-  active_profile: string;
-  isolated_storage: boolean;
-  profile_dir: string;
-  auto_create: boolean;
-}
-
-interface PrivacyConfig {
-  telemetry_enabled: boolean;
-  crash_reports_enabled: boolean;
-  usage_stats_enabled: boolean;
-  block_third_party_cookies: boolean;
-  block_trackers: boolean;
-  block_fingerprinting: boolean;
-  https_only: boolean;
-  doh_enabled: boolean;
-  doh_provider: string;
-  clear_on_exit: boolean;
-  clear_on_exit_types: string[];
-  adblock_enabled?: boolean;
-  adblock_whitelist?: string[];
-}
-
-interface StartupConfig {
-  behavior: 'homepage' | 'restore' | 'tabs' | 'blank';
-  homepage: string;
-  startup_tabs: string[];
-  devtools: boolean;
-  maximized: boolean;
-  fullscreen: boolean;
-}
-
-interface AdvancedConfig {
-  hardware_acceleration: boolean;
-  webrtc_enabled: boolean;
-  webrtc_ip_policy: string;
-  javascript_enabled: boolean;
-  wasm_enabled: boolean;
-  default_zoom: number;
-  min_font_size: number;
-  custom_user_agent: string;
-  proxy: ProxyConfig;
-  experimental: Record<string, boolean>;
-  search_engine?: string;
-  performance_mode?: 'eco' | 'optimal' | 'maximum';
-  tab_sleeping_enabled?: boolean;
-  tab_sleep_timeout_mins?: number;
-  max_active_webviews?: number;
-  memory_limit_mb?: number;
-  raster_threads?: number;
-  smooth_scrolling?: boolean;
-  auto_update?: boolean;
-}
-
-interface ProxyConfig {
-  mode: 'system' | 'direct' | 'auto_detect' | 'pac' | 'fixed_servers';
-  server: string;
-  pac_url: string;
-  bypass_list: string[];
-}
-
-interface Config {
-  layout: LayoutConfig;
-  theme: ThemeConfig;
-  profile: ProfileConfig;
-  privacy: PrivacyConfig;
-  startup: StartupConfig;
-  advanced: AdvancedConfig;
-}
-
-interface Profile {
-  id: string;
-  name: string;
-  path: string;
-  is_default: boolean;
-  incognito: boolean;
-  created_at: number;
-  last_used: number;
-  settings: any;
-  extensions: string[];
-}
+const DEFAULT_WORKSPACES: Workspace[] = [
+  { id: 'personal', name: 'Основное', icon: 'fa-solid fa-compass', color: '#a855f7', created_at: Date.now() },
+  { id: 'work', name: 'Работа', icon: 'fa-solid fa-briefcase', color: '#06b6d4', created_at: Date.now() },
+  { id: 'media', name: 'Медиа', icon: 'fa-solid fa-play', color: '#ec4899', created_at: Date.now() },
+];
 
 // ============================================================================
 // Hooks
@@ -335,7 +173,7 @@ function useWindowState() {
   return { windowState, loadWindows };
 }
 
-function useProfiles() {
+function useProfiles(activeProfileId?: string) {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [activeProfile, setActiveProfile] = useState<Profile | null>(null);
 
@@ -343,18 +181,31 @@ function useProfiles() {
     try {
       const ps = await invoke<Profile[]>('list_profiles');
       setProfiles(ps);
-      const active = ps.find(p => p.id === ps[0]?.id);
-      if (active) setActiveProfile(active);
+      const active =
+        ps.find(p => p.id === activeProfileId) ||
+        ps.find(p => p.is_default) ||
+        ps[0] ||
+        null;
+      setActiveProfile(active);
     } catch (e) {
       console.error('Failed to load profiles:', e);
     }
-  }, []);
+  }, [activeProfileId]);
 
   useEffect(() => {
     loadProfiles();
+    let unlisten: UnlistenFn | null = null;
+    listen('active-profile-changed', () => {
+      loadProfiles();
+    }).then(fn => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
   }, [loadProfiles]);
 
-  return { profiles, activeProfile };
+  return { profiles, activeProfile, refreshProfiles: loadProfiles };
 }
 
 // ============================================================================
@@ -370,6 +221,8 @@ function hexToRgb(hex: string): [number, number, number] | null {
     parseInt(clean.slice(4, 6), 16),
   ];
 }
+
+let lastAppliedBgKey = '';
 
 function applyTheme(config: Config) {
   const root = document.documentElement;
@@ -422,7 +275,11 @@ function applyTheme(config: Config) {
     if (theme.mode === 'light') hostBgRgb = [255, 255, 255];
     else if (theme.mode === 'amoled') hostBgRgb = [0, 0, 0];
   }
-  invoke('set_window_bg_color', { r: hostBgRgb[0], g: hostBgRgb[1], b: hostBgRgb[2] }).catch(() => {});
+  const nextBgKey = `${hostBgRgb[0]},${hostBgRgb[1]},${hostBgRgb[2]}`;
+  if (nextBgKey !== lastAppliedBgKey) {
+    lastAppliedBgKey = nextBgKey;
+    invoke('set_window_bg_color', { r: hostBgRgb[0], g: hostBgRgb[1], b: hostBgRgb[2] }).catch(() => {});
+  }
 
   // Apply background image or gradient
   if (theme.background_image) {
@@ -515,7 +372,7 @@ const DEFAULT_BOOKMARKS: BookmarkItem[] = [
 export const App: React.FC = () => {
   const { config, loading: configLoading, updateConfig, resetConfig } = useConfig();
   const { windowState } = useWindowState();
-  const { profiles, activeProfile } = useProfiles();
+  const { profiles, activeProfile, refreshProfiles } = useProfiles(config?.profile.active_profile);
 
   const initialTabId = useRef(crypto.randomUUID());
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -530,9 +387,15 @@ export const App: React.FC = () => {
       pinned: false,
       muted: false,
       incognito: false,
+      workspaceId: 'personal',
       index: 0,
     },
   ]);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>(DEFAULT_WORKSPACES);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>('personal');
+  const [splitLayout, setSplitLayout] = useState<SplitPaneLayout | null>(null);
+  const [closedTabs, setClosedTabs] = useState<ClosedTabEntry[]>([]);
+  const sessionInitializedRef = useRef(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarPanel, setSidebarPanel] = useState('bookmarks');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -572,6 +435,24 @@ export const App: React.FC = () => {
     asset_url?: string | null;
   } | null>(null);
   const [updatePercent, setUpdatePercent] = useState<number | null>(null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [findState, setFindState] = useState<FindState>({
+    open: false,
+    query: '',
+    activeMatch: 0,
+    totalMatches: 0,
+  });
+  const [readerArticle, setReaderArticle] = useState<ReaderArticle | null>(null);
+  const [tabContextMenu, setTabContextMenu] = useState<{
+    tabId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+  const [newWorkspaceName, setNewWorkspaceName] = useState('');
+  const [newWorkspaceColor, setNewWorkspaceColor] = useState('#a855f7');
+  const [splitDragging, setSplitDragging] = useState(false);
+  const [zenHoverPeek, setZenHoverPeek] = useState(false);
 
   useEffect(() => {
     let unlistenAvail: UnlistenFn | null = null;
@@ -645,11 +526,13 @@ export const App: React.FC = () => {
   }, [history]);
 
   // Sync initial fullscreen state only (never clobber user's open tabs)
+  const initialWindowId = windowState?.id;
+  const initialWindowFullscreen = windowState?.fullscreen;
   useEffect(() => {
-    if (windowState) {
-      setZenMode(windowState.fullscreen);
+    if (initialWindowId !== undefined && initialWindowFullscreen !== undefined) {
+      setZenMode(initialWindowFullscreen);
     }
-  }, [windowState?.id]);
+  }, [initialWindowId, initialWindowFullscreen]);
 
   // Apply config changes
   useEffect(() => {
@@ -659,11 +542,31 @@ export const App: React.FC = () => {
     }
   }, [config]);
 
+  const workspaceTabs = tabs.filter(t => (t.workspaceId || 'personal') === activeWorkspaceId);
   const activeTab = tabs.find(t => t.id === activeTabId) || null;
-  const isWebTab = Boolean(
-    activeTab && !activeTab.url.startsWith('about:') && !activeTab.url.startsWith('browser:')
+  const activeSplit = Boolean(
+    splitLayout?.enabled &&
+      tabs.some(t => t.id === splitLayout.paneIds[0]) &&
+      tabs.some(t => t.id === splitLayout.paneIds[1]) &&
+      (splitLayout.paneIds[0] === activeTabId || splitLayout.paneIds[1] === activeTabId)
   );
-  const overlayOpen = settingsOpen || addressDropdownOpen || visionMenuOpen;
+  const visibleTabs = activeSplit && splitLayout
+    ? splitLayout.paneIds.map(id => tabs.find(t => t.id === id)).filter((t): t is Tab => Boolean(t))
+    : activeTab
+      ? [activeTab]
+      : [];
+  const isWebTab = visibleTabs.some(
+    t => !t.url.startsWith('about:') && !t.url.startsWith('browser:')
+  );
+  const overlayOpen =
+    settingsOpen ||
+    addressDropdownOpen ||
+    visionMenuOpen ||
+    commandPaletteOpen ||
+    readerArticle !== null ||
+    tabContextMenu !== null ||
+    workspaceModalOpen ||
+    splitDragging;
 
   const getViewportRect = useCallback(() => {
     const el = viewportRef.current;
@@ -677,10 +580,38 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  const getKeepVisibleTabIds = useCallback(() => {
+    if (!activeSplit || !splitLayout) return undefined;
+    return splitLayout.paneIds;
+  }, [activeSplit, splitLayout]);
+
+  const computePaneRect = useCallback(
+    (tabId: string, fullRect: { x: number; y: number; width: number; height: number }) => {
+      if (!activeSplit || !splitLayout) return fullRect;
+      const paneIdx = splitLayout.paneIds[0] === tabId ? 0 : splitLayout.paneIds[1] === tabId ? 1 : -1;
+      if (paneIdx === -1) return fullRect;
+      const gap = 8;
+      const ratio = Math.min(0.78, Math.max(0.22, splitLayout.ratio));
+      if (splitLayout.orientation === 'horizontal') {
+        const w0 = Math.max(100, Math.round((fullRect.width - gap) * ratio));
+        const w1 = Math.max(100, fullRect.width - gap - w0);
+        return paneIdx === 0
+          ? { x: fullRect.x, y: fullRect.y, width: w0, height: fullRect.height }
+          : { x: fullRect.x + w0 + gap, y: fullRect.y, width: w1, height: fullRect.height };
+      }
+      const h0 = Math.max(100, Math.round((fullRect.height - gap) * ratio));
+      const h1 = Math.max(100, fullRect.height - gap - h0);
+      return paneIdx === 0
+        ? { x: fullRect.x, y: fullRect.y, width: fullRect.width, height: h0 }
+        : { x: fullRect.x, y: fullRect.y + h0 + gap, width: fullRect.width, height: h1 };
+    },
+    [activeSplit, splitLayout]
+  );
+
   const lastViewportSigRef = useRef<string>('');
   const syncRafRef = useRef<number | null>(null);
 
-  // Sync native child webview position/size/visibility (rAF-coalesced + deduplicated)
+  // Sync native child webviews position/size/visibility (supports Split View panes cleanly)
   const syncViewport = useCallback(() => {
     if (syncRafRef.current !== null) {
       cancelAnimationFrame(syncRafRef.current);
@@ -688,21 +619,51 @@ export const App: React.FC = () => {
     syncRafRef.current = requestAnimationFrame(() => {
       syncRafRef.current = null;
       const rect = getViewportRect();
-      const visible = isWebTab && !overlayOpen;
-      const sig = `${activeTabId || ''}|${rect.x},${rect.y},${rect.width},${rect.height}|${visible}|${zoom}`;
+      const panes: TabViewSpec[] = [];
+
+      if (activeSplit && splitLayout) {
+        for (const paneId of splitLayout.paneIds) {
+          const paneTab = tabs.find(t => t.id === paneId);
+          const paneIsWeb = Boolean(
+            paneTab && !paneTab.url.startsWith('about:') && !paneTab.url.startsWith('browser:')
+          );
+          const paneRect = computePaneRect(paneId, rect);
+          panes.push({
+            tab_id: paneId,
+            x: paneRect.x,
+            y: paneRect.y,
+            width: paneRect.width,
+            height: paneRect.height,
+            visible: paneIsWeb && !overlayOpen,
+            zoom,
+          });
+        }
+      } else if (activeTabId) {
+        const singleWeb = Boolean(
+          activeTab && !activeTab.url.startsWith('about:') && !activeTab.url.startsWith('browser:')
+        );
+        panes.push({
+          tab_id: activeTabId,
+          x: rect.x,
+          y: rect.y,
+          width: rect.width,
+          height: rect.height,
+          visible: singleWeb && !overlayOpen,
+          zoom,
+        });
+      }
+
+      const sig =
+        panes
+          .map(p => `${p.tab_id}:${p.x},${p.y},${p.width},${p.height},${p.visible},${p.zoom}`)
+          .join(';') || `empty:${overlayOpen}`;
       if (sig === lastViewportSigRef.current) return;
       lastViewportSigRef.current = sig;
-      invoke('sync_active_tab_view', {
-        activeTabId,
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
-        visible,
-        zoom,
-      }).catch(err => console.warn('sync_active_tab_view failed:', err));
+      invoke('sync_tab_views', { panes }).catch(err =>
+        console.warn('sync_tab_views failed:', err)
+      );
     });
-  }, [activeTabId, isWebTab, overlayOpen, zoom, getViewportRect]);
+  }, [activeSplit, splitLayout, tabs, activeTabId, activeTab, overlayOpen, zoom, getViewportRect, computePaneRect]);
 
   useEffect(() => {
     return () => {
@@ -784,10 +745,16 @@ export const App: React.FC = () => {
     const timer = setInterval(() => {
       const now = Date.now();
       setTabs(prev => {
+        const protectedIds = new Set<string>();
+        if (activeTabId) protectedIds.add(activeTabId);
+        if (splitLayout?.enabled) {
+          protectedIds.add(splitLayout.paneIds[0]);
+          protectedIds.add(splitLayout.paneIds[1]);
+        }
         const activeWebTabs = prev
           .filter(
             t =>
-              t.id !== activeTabId &&
+              !protectedIds.has(t.id) &&
               !t.pinned &&
               !t.sleeping &&
               !t.url.startsWith('about:') &&
@@ -798,7 +765,7 @@ export const App: React.FC = () => {
         const toSleep = new Set<string>();
         activeWebTabs.forEach((t, idx) => {
           const idleMs = now - (t.lastAccessedAt || now);
-          const overLimit = activeWebTabs.length + 1 - idx > maxActive;
+          const overLimit = activeWebTabs.length + protectedIds.size - idx > maxActive;
           if (idleMs >= effectiveTimeoutMs || overLimit) {
             toSleep.add(t.id);
           }
@@ -815,11 +782,242 @@ export const App: React.FC = () => {
     return () => clearInterval(timer);
   }, [
     activeTabId,
+    splitLayout,
     config?.advanced.performance_mode,
     config?.advanced.tab_sleeping_enabled,
     config?.advanced.tab_sleep_timeout_mins,
     config?.advanced.max_active_webviews,
   ]);
+
+  // Apply startup behavior (restore / homepage / tabs / blank) once config loads
+  useEffect(() => {
+    if (!config || sessionInitializedRef.current) return;
+    sessionInitializedRef.current = true;
+    let cancelled = false;
+
+    const boot = async () => {
+      const behavior = config.startup.behavior || 'restore';
+      const now = Date.now();
+      const fullRect = getViewportRect();
+
+      if (behavior === 'restore') {
+        try {
+          const saved = await invoke<SessionData | null>('load_session');
+          if (!cancelled && saved && saved.tabs.length > 0) {
+            const restoredWorkspaces =
+              saved.workspaces?.length > 0 ? saved.workspaces : DEFAULT_WORKSPACES;
+            const restoredWsId =
+              restoredWorkspaces.some(w => w.id === saved.active_workspace_id)
+                ? saved.active_workspace_id
+                : restoredWorkspaces[0].id;
+            const restoredActiveId =
+              saved.active_tab_id && saved.tabs.some(t => t.id === saved.active_tab_id)
+                ? saved.active_tab_id
+                : saved.tabs[0].id;
+            const validSplit =
+              saved.split?.enabled &&
+              saved.tabs.some(t => t.id === saved.split?.pane_ids[0]) &&
+              saved.tabs.some(t => t.id === saved.split?.pane_ids[1])
+                ? {
+                    enabled: true,
+                    orientation: saved.split.orientation,
+                    paneIds: saved.split.pane_ids,
+                    ratio: saved.split.ratio,
+                    focusedPane: 0 as const,
+                  }
+                : null;
+            const visibleOnBoot = new Set<string>([restoredActiveId]);
+            if (validSplit) {
+              visibleOnBoot.add(validSplit.paneIds[0]);
+              visibleOnBoot.add(validSplit.paneIds[1]);
+            }
+
+            const restoredTabs: Tab[] = saved.tabs.map((pt, idx) => {
+              const isWeb = !pt.url.startsWith('about:') && !pt.url.startsWith('browser:');
+              const wakeNow = visibleOnBoot.has(pt.id);
+              return {
+                id: pt.id,
+                windowId: 'main',
+                url: pt.url,
+                title: pt.title || 'Новая вкладка',
+                favicon: pt.favicon || undefined,
+                loading: isWeb && wakeNow,
+                pinned: pt.pinned,
+                muted: pt.muted,
+                incognito: false,
+                sleeping: isWeb && !wakeNow,
+                lastAccessedAt: wakeNow ? now : now - 60_000,
+                workspaceId: pt.workspace_id || restoredWsId,
+                index: typeof pt.index === 'number' ? pt.index : idx,
+              };
+            });
+
+            setWorkspaces(restoredWorkspaces);
+            setActiveWorkspaceId(restoredWsId);
+            setTabs(restoredTabs);
+            setActiveTabId(restoredActiveId);
+            setSplitLayout(validSplit);
+
+            const keepIds = validSplit ? validSplit.paneIds : undefined;
+            for (const tab of restoredTabs) {
+              if (visibleOnBoot.has(tab.id) && !tab.url.startsWith('about:')) {
+                invoke('navigate_tab', {
+                  tabId: tab.id,
+                  url: tab.url,
+                  x: fullRect.x,
+                  y: fullRect.y,
+                  width: fullRect.width,
+                  height: fullRect.height,
+                  visible: true,
+                  zoom: config.advanced.default_zoom || 1,
+                  incognito: false,
+                  keepVisibleTabIds: keepIds,
+                }).catch(() => {});
+              }
+            }
+            return;
+          }
+        } catch (err) {
+          console.warn('load_session failed:', err);
+        }
+      }
+
+      if (behavior === 'homepage' && config.startup.homepage && config.startup.homepage !== 'about:newtab') {
+        const homeUrl = config.startup.homepage;
+        const tabId = initialTabId.current;
+        setTabs([
+          {
+            id: tabId,
+            windowId: 'main',
+            url: homeUrl,
+            title: homeUrl,
+            loading: !homeUrl.startsWith('about:'),
+            pinned: false,
+            muted: false,
+            incognito: false,
+            workspaceId: 'personal',
+            lastAccessedAt: now,
+            index: 0,
+          },
+        ]);
+        setActiveTabId(tabId);
+        if (!homeUrl.startsWith('about:')) {
+          invoke('navigate_tab', {
+            tabId,
+            url: homeUrl,
+            x: fullRect.x,
+            y: fullRect.y,
+            width: fullRect.width,
+            height: fullRect.height,
+            visible: true,
+            zoom: config.advanced.default_zoom || 1,
+            incognito: false,
+          }).catch(() => {});
+        }
+        return;
+      }
+
+      if (behavior === 'tabs' && config.startup.startup_tabs?.length > 0) {
+        const startupTabs: Tab[] = config.startup.startup_tabs.map((rawUrl, idx) => {
+          const tabId = idx === 0 ? initialTabId.current : crypto.randomUUID();
+          const isWeb = !rawUrl.startsWith('about:');
+          return {
+            id: tabId,
+            windowId: 'main',
+            url: rawUrl,
+            title: rawUrl,
+            loading: isWeb && idx === 0,
+            pinned: false,
+            muted: false,
+            incognito: false,
+            sleeping: isWeb && idx !== 0,
+            workspaceId: 'personal',
+            lastAccessedAt: now,
+            index: idx,
+          };
+        });
+        setTabs(startupTabs);
+        setActiveTabId(startupTabs[0].id);
+        if (!startupTabs[0].url.startsWith('about:')) {
+          invoke('navigate_tab', {
+            tabId: startupTabs[0].id,
+            url: startupTabs[0].url,
+            x: fullRect.x,
+            y: fullRect.y,
+            width: fullRect.width,
+            height: fullRect.height,
+            visible: true,
+            zoom: config.advanced.default_zoom || 1,
+            incognito: false,
+          }).catch(() => {});
+        }
+        return;
+      }
+
+      if (behavior === 'blank') {
+        setTabs(prev =>
+          prev.map(t => (t.id === initialTabId.current ? { ...t, url: 'about:blank', title: 'Новая вкладка' } : t))
+        );
+      }
+    };
+
+    boot();
+    return () => {
+      cancelled = true;
+    };
+  }, [config, getViewportRect]);
+
+  // Debounced atomic session persistence (never saves incognito tabs)
+  useEffect(() => {
+    if (!sessionInitializedRef.current || !config) return;
+    if (config.privacy.clear_on_exit) return;
+
+    const timer = setTimeout(() => {
+      const persistedTabs = tabs
+        .filter(t => !t.incognito)
+        .map((t, idx) => ({
+          id: t.id,
+          url: t.url,
+          title: t.title,
+          favicon: t.favicon || null,
+          pinned: t.pinned,
+          muted: t.muted,
+          workspace_id: t.workspaceId || activeWorkspaceId,
+          index: idx,
+        }));
+
+      const activePersistedId = persistedTabs.some(t => t.id === activeTabId)
+        ? activeTabId
+        : persistedTabs[0]?.id || null;
+
+      const persistedSplit =
+        splitLayout?.enabled &&
+        persistedTabs.some(t => t.id === splitLayout.paneIds[0]) &&
+        persistedTabs.some(t => t.id === splitLayout.paneIds[1])
+          ? {
+              enabled: true,
+              orientation: splitLayout.orientation,
+              pane_ids: splitLayout.paneIds,
+              ratio: splitLayout.ratio,
+            }
+          : null;
+
+      const session: SessionData = {
+        version: 1,
+        active_tab_id: activePersistedId,
+        active_workspace_id: activeWorkspaceId,
+        workspaces,
+        tabs: persistedTabs,
+        split: persistedSplit,
+        saved_at: Date.now(),
+      };
+      invoke('save_session', { session }).catch(err =>
+        console.warn('save_session failed:', err)
+      );
+    }, 800);
+
+    return () => clearTimeout(timer);
+  }, [tabs, activeTabId, workspaces, activeWorkspaceId, splitLayout, config]);
 
   // Listen to native child webview page load, document title, and new-tab link events
   useEffect(() => {
@@ -836,6 +1034,13 @@ export const App: React.FC = () => {
         setTabs(curr => {
           const tab = curr.find(t => t.id === tab_id);
           if (tab && !tab.incognito) {
+            fetchPrivacyFavicon(url, false).then(iconUri => {
+              if (iconUri) {
+                setTabs(latest =>
+                  latest.map(item => (item.id === tab_id ? { ...item, favicon: iconUri } : item))
+                );
+              }
+            });
             setHistory(prev => {
               const entry: HistoryEntry = {
                 id: crypto.randomUUID(),
@@ -857,12 +1062,19 @@ export const App: React.FC = () => {
     listen<{ tab_id: string; title: string }>('tab-title-changed', event => {
       const { tab_id, title } = event.payload;
       if (!title) return;
-      setTabs(prev =>
-        prev.map(t => (t.id === tab_id ? { ...t, title } : t))
-      );
-      setHistory(prev =>
-        prev.map((h, i) => (i === 0 ? { ...h, title } : h))
-      );
+      setTabs(prev => {
+        const target = prev.find(t => t.id === tab_id);
+        if (target && !target.incognito && target.url.startsWith('http')) {
+          setHistory(hist => {
+            const idx = hist.findIndex(h => h.url === target.url);
+            if (idx === -1) return hist;
+            const copy = [...hist];
+            copy[idx] = { ...copy[idx], title };
+            return copy;
+          });
+        }
+        return prev.map(t => (t.id === tab_id ? { ...t, title } : t));
+      });
     }).then(fn => {
       unlistenTitle = fn;
     });
@@ -928,11 +1140,12 @@ export const App: React.FC = () => {
       pinned: false,
       muted: false,
       incognito: incognito,
+      workspaceId: activeWorkspaceId,
       index: tabs.length,
     };
     setTabs(prev => [...prev, newTab]);
     setActiveTabId(newTab.id);
-  }, [windowState, incognito, tabs.length]);
+  }, [windowState, incognito, activeWorkspaceId, tabs.length]);
 
   const handleTabClick = useCallback((id: string) => {
     const now = Date.now();
@@ -942,7 +1155,7 @@ export const App: React.FC = () => {
       setTabs(prev =>
         prev.map(t => (t.id === id ? { ...t, sleeping: false, loading: true, lastAccessedAt: now } : t))
       );
-      const rect = getViewportRect();
+      const rect = computePaneRect(id, getViewportRect());
       invoke('navigate_tab', {
         tabId: id,
         url: target.url,
@@ -953,13 +1166,14 @@ export const App: React.FC = () => {
         visible: !settingsOpen && !addressDropdownOpen && !visionMenuOpen,
         zoom,
         incognito: target.incognito,
+        keepVisibleTabIds: getKeepVisibleTabIds(),
       }).catch(err => console.error('Failed to wake sleeping tab:', err));
     } else {
       setTabs(prev =>
         prev.map(t => (t.id === id ? { ...t, lastAccessedAt: now } : t))
       );
     }
-  }, [tabs, getViewportRect, settingsOpen, addressDropdownOpen, visionMenuOpen, zoom]);
+  }, [tabs, computePaneRect, getViewportRect, getKeepVisibleTabIds, settingsOpen, addressDropdownOpen, visionMenuOpen, zoom]);
 
   const handleToggleMaximize = useCallback(async () => {
     const win = getCurrentWindow();
@@ -979,14 +1193,76 @@ export const App: React.FC = () => {
     invoke('close_tab_webview', { tabId: id }).catch(() => {});
     setTabs(prev => {
       const idx = prev.findIndex(t => t.id === id);
+      const closing = prev[idx];
+      if (closing && !closing.incognito && !closing.url.startsWith('about:')) {
+        setClosedTabs(stack =>
+          [
+            {
+              url: closing.url,
+              title: closing.title,
+              favicon: closing.favicon,
+              pinned: closing.pinned,
+              workspaceId: closing.workspaceId,
+              closedAt: Date.now(),
+            },
+            ...stack,
+          ].slice(0, 25)
+        );
+      }
+      if (splitLayout?.enabled && splitLayout.paneIds.includes(id)) {
+        setSplitLayout(null);
+      }
       const next = prev.filter(t => t.id !== id);
       if (activeTabId === id) {
-        const newActive = next[idx] || next[idx - 1] || next[0] || null;
+        const sameWsNext = next.filter(t => (t.workspaceId || activeWorkspaceId) === activeWorkspaceId);
+        const pool = sameWsNext.length > 0 ? sameWsNext : next;
+        const newActive = pool[idx] || pool[idx - 1] || pool[0] || next[0] || null;
         setActiveTabId(newActive?.id || null);
       }
       return next;
     });
-  }, [activeTabId]);
+  }, [activeTabId, activeWorkspaceId, splitLayout]);
+
+  const handleReopenClosedTab = useCallback(() => {
+    if (closedTabs.length === 0) return;
+    const [latest, ...rest] = closedTabs;
+    setClosedTabs(rest);
+    const tabId = crypto.randomUUID();
+    const now = Date.now();
+    const newTab: Tab = {
+      id: tabId,
+      windowId: windowState?.id || 'main',
+      url: latest.url,
+      title: latest.title,
+      favicon: latest.favicon,
+      loading: !latest.url.startsWith('about:'),
+      pinned: latest.pinned,
+      muted: false,
+      incognito: false,
+      sleeping: false,
+      lastAccessedAt: now,
+      workspaceId: latest.workspaceId || activeWorkspaceId,
+      index: tabs.length,
+    };
+    setTabs(prev => [...prev, newTab]);
+    setActiveTabId(tabId);
+    if (latest.workspaceId) setActiveWorkspaceId(latest.workspaceId);
+    if (!latest.url.startsWith('about:')) {
+      const rect = getViewportRect();
+      invoke('navigate_tab', {
+        tabId,
+        url: latest.url,
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        visible: !overlayOpen,
+        zoom,
+        incognito: false,
+        keepVisibleTabIds: getKeepVisibleTabIds(),
+      }).catch(err => console.warn('Failed to reopen closed tab:', err));
+    }
+  }, [closedTabs, windowState, activeWorkspaceId, tabs.length, getViewportRect, overlayOpen, zoom, getKeepVisibleTabIds]);
 
   const handleTabReorder = useCallback((fromIndex: number, toIndex: number) => {
     setTabs(prev => {
@@ -1008,7 +1284,7 @@ export const App: React.FC = () => {
     onReorder: handleTabReorder,
   });
 
-  const handleNavigate = useCallback(async (url: string) => {
+  const handleNavigate = useCallback(async (url: string, overrideTabId?: string) => {
     const trimmed = url.trim();
     if (!trimmed) return;
 
@@ -1042,7 +1318,7 @@ export const App: React.FC = () => {
 
     const isInternal = finalUrl.startsWith('about:');
     const now = Date.now();
-    let targetTabId = activeTabId;
+    let targetTabId = overrideTabId || activeTabId;
     if (!targetTabId) {
       targetTabId = crypto.randomUUID();
       const newTab: Tab = {
@@ -1056,6 +1332,7 @@ export const App: React.FC = () => {
         incognito,
         sleeping: false,
         lastAccessedAt: now,
+        workspaceId: activeWorkspaceId,
         index: tabs.length,
       };
       setTabs(prev => [...prev, newTab]);
@@ -1070,7 +1347,8 @@ export const App: React.FC = () => {
       );
     }
 
-    const rect = getViewportRect();
+    const fullRect = getViewportRect();
+    const rect = computePaneRect(targetTabId, fullRect);
     const targetTab = tabs.find(t => t.id === targetTabId);
     const useIncognito = targetTab ? targetTab.incognito : incognito;
     try {
@@ -1081,14 +1359,15 @@ export const App: React.FC = () => {
         y: rect.y,
         width: rect.width,
         height: rect.height,
-        visible: !isInternal && !settingsOpen && !visionMenuOpen,
+        visible: !isInternal && !overlayOpen,
         zoom,
         incognito: useIncognito,
+        keepVisibleTabIds: getKeepVisibleTabIds(),
       });
     } catch (e) {
       console.error('navigate_tab failed:', e);
     }
-  }, [activeTabId, tabs, windowState, incognito, config, getViewportRect, settingsOpen, visionMenuOpen, zoom]);
+  }, [activeTabId, activeWorkspaceId, tabs, windowState, incognito, config, computePaneRect, getViewportRect, getKeepVisibleTabIds, overlayOpen, zoom]);
 
   const handleGoBack = useCallback(async () => {
     if (activeTabId) {
@@ -1246,13 +1525,427 @@ export const App: React.FC = () => {
     setHistory([]);
   }, []);
 
+  const wakeTabIfNeeded = useCallback(
+    (tab: Tab, splitCtx?: SplitPaneLayout | null) => {
+      if (!tab.sleeping || !tab.url || tab.url.startsWith('about:')) return;
+      const now = Date.now();
+      setTabs(prev =>
+        prev.map(t => (t.id === tab.id ? { ...t, sleeping: false, loading: true, lastAccessedAt: now } : t))
+      );
+      const rect = getViewportRect();
+      invoke('navigate_tab', {
+        tabId: tab.id,
+        url: tab.url,
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        visible: true,
+        zoom,
+        incognito: tab.incognito,
+        keepVisibleTabIds: splitCtx?.enabled ? splitCtx.paneIds : undefined,
+      }).catch(() => {});
+    },
+    [getViewportRect, zoom]
+  );
+
+  const handleSelectWorkspace = useCallback(
+    (wsId: string) => {
+      setActiveWorkspaceId(wsId);
+      const wsTabs = tabs.filter(t => (t.workspaceId || 'personal') === wsId);
+      if (wsTabs.length > 0) {
+        const sorted = [...wsTabs].sort((a, b) => (b.lastAccessedAt || 0) - (a.lastAccessedAt || 0));
+        const pick = sorted[0];
+        setActiveTabId(pick.id);
+        wakeTabIfNeeded(pick, splitLayout);
+      } else {
+        const newTab: Tab = {
+          id: crypto.randomUUID(),
+          windowId: windowState?.id || 'main',
+          url: 'about:newtab',
+          title: 'Новая вкладка',
+          loading: false,
+          pinned: false,
+          muted: false,
+          incognito,
+          workspaceId: wsId,
+          lastAccessedAt: Date.now(),
+          index: tabs.length,
+        };
+        setTabs(prev => [...prev, newTab]);
+        setActiveTabId(newTab.id);
+      }
+    },
+    [tabs, splitLayout, wakeTabIfNeeded, windowState, incognito]
+  );
+
+  const handleCreateWorkspace = useCallback(() => {
+    const trimmed = newWorkspaceName.trim();
+    if (!trimmed) return;
+    const ws: Workspace = {
+      id: `ws-${Date.now()}`,
+      name: trimmed,
+      icon: 'fa-solid fa-layer-group',
+      color: newWorkspaceColor,
+      created_at: Date.now(),
+    };
+    setWorkspaces(prev => [...prev, ws]);
+    setWorkspaceModalOpen(false);
+    setNewWorkspaceName('');
+    handleSelectWorkspace(ws.id);
+  }, [newWorkspaceName, newWorkspaceColor, handleSelectWorkspace]);
+
+  const handleToggleSplitView = useCallback(
+    (orientation?: 'horizontal' | 'vertical') => {
+      if (!activeTabId) return;
+      if (activeSplit && splitLayout) {
+        if (orientation && splitLayout.orientation !== orientation) {
+          setSplitLayout({ ...splitLayout, orientation });
+        } else {
+          setSplitLayout(null);
+        }
+        return;
+      }
+      const orient = orientation || 'horizontal';
+      const candidate = workspaceTabs.find(t => t.id !== activeTabId);
+      if (candidate) {
+        const nextSplit: SplitPaneLayout = {
+          enabled: true,
+          orientation: orient,
+          paneIds: [activeTabId, candidate.id],
+          ratio: 0.5,
+          focusedPane: 0,
+        };
+        setSplitLayout(nextSplit);
+        wakeTabIfNeeded(candidate, nextSplit);
+      } else {
+        const partnerTab: Tab = {
+          id: crypto.randomUUID(),
+          windowId: windowState?.id || 'main',
+          url: 'about:newtab',
+          title: 'Новая вкладка',
+          loading: false,
+          pinned: false,
+          muted: false,
+          incognito,
+          workspaceId: activeWorkspaceId,
+          lastAccessedAt: Date.now(),
+          index: tabs.length,
+        };
+        setTabs(prev => [...prev, partnerTab]);
+        setSplitLayout({
+          enabled: true,
+          orientation: orient,
+          paneIds: [activeTabId, partnerTab.id],
+          ratio: 0.5,
+          focusedPane: 1,
+        });
+      }
+    },
+    [activeTabId, activeSplit, splitLayout, workspaceTabs, wakeTabIfNeeded, windowState, incognito, activeWorkspaceId, tabs.length]
+  );
+
+  const handleSplitWithTab = useCallback(
+    (otherTabId: string) => {
+      if (!activeTabId || activeTabId === otherTabId) return;
+      const other = tabs.find(t => t.id === otherTabId);
+      if (!other) return;
+      const nextSplit: SplitPaneLayout = {
+        enabled: true,
+        orientation: splitLayout?.orientation || 'horizontal',
+        paneIds: [activeTabId, otherTabId],
+        ratio: 0.5,
+        focusedPane: 0,
+      };
+      setSplitLayout(nextSplit);
+      wakeTabIfNeeded(other, nextSplit);
+    },
+    [activeTabId, tabs, splitLayout, wakeTabIfNeeded]
+  );
+
+  const handleDuplicateTab = useCallback(
+    (tabId: string) => {
+      const src = tabs.find(t => t.id === tabId);
+      if (!src) return;
+      const newId = crypto.randomUUID();
+      const dup: Tab = {
+        ...src,
+        id: newId,
+        loading: !src.url.startsWith('about:'),
+        sleeping: false,
+        lastAccessedAt: Date.now(),
+        index: tabs.length,
+      };
+      setTabs(prev => [...prev, dup]);
+      setActiveTabId(newId);
+      if (!dup.url.startsWith('about:')) {
+        const rect = getViewportRect();
+        invoke('navigate_tab', {
+          tabId: newId,
+          url: dup.url,
+          x: rect.x,
+          y: rect.y,
+          width: rect.width,
+          height: rect.height,
+          visible: !overlayOpen,
+          zoom,
+          incognito: dup.incognito,
+          keepVisibleTabIds: getKeepVisibleTabIds(),
+        }).catch(() => {});
+      }
+    },
+    [tabs, getViewportRect, overlayOpen, zoom, getKeepVisibleTabIds]
+  );
+
+  const handleSleepTab = useCallback((tabId: string) => {
+    invoke('close_tab_webview', { tabId }).catch(() => {});
+    setTabs(prev => prev.map(t => (t.id === tabId ? { ...t, sleeping: true, loading: false } : t)));
+  }, []);
+
+  const handleMoveTabToWorkspace = useCallback(
+    (tabId: string, wsId: string) => {
+      setTabs(prev => prev.map(t => (t.id === tabId ? { ...t, workspaceId: wsId } : t)));
+      if (tabId === activeTabId) {
+        setActiveWorkspaceId(wsId);
+      }
+    },
+    [activeTabId]
+  );
+
+  const handleCloseOtherTabs = useCallback(
+    (keepId: string) => {
+      tabs.forEach(t => {
+        if (t.id !== keepId && !t.pinned) {
+          invoke('close_tab_webview', { tabId: t.id }).catch(() => {});
+        }
+      });
+      if (splitLayout?.enabled) setSplitLayout(null);
+      setTabs(prev => prev.filter(t => t.id === keepId || t.pinned));
+      setActiveTabId(keepId);
+    },
+    [tabs, splitLayout]
+  );
+
+  const handleOpenDevTools = useCallback((tabId: string) => {
+    invoke('tab_open_devtools', { tabId }).catch(() => {});
+  }, []);
+
+  const handleFindQueryChange = useCallback(
+    (query: string) => {
+      setFindState(prev => ({ ...prev, query }));
+      if (!activeTabId || !isWebTab) {
+        setFindState(prev => ({ ...prev, totalMatches: 0, activeMatch: 0 }));
+        return;
+      }
+      invoke<{ totalMatches: number; activeMatch: number }>('tab_find_in_page', {
+        tabId: activeTabId,
+        query,
+        forward: true,
+        reset: true,
+      })
+        .then(res => {
+          setFindState(prev => ({
+            ...prev,
+            totalMatches: res?.totalMatches || 0,
+            activeMatch: res?.activeMatch || 0,
+          }));
+        })
+        .catch(() => {});
+    },
+    [activeTabId, isWebTab]
+  );
+
+  const handleFindStep = useCallback(
+    (forward: boolean) => {
+      if (!activeTabId || !isWebTab || !findState.query.trim()) return;
+      invoke<{ totalMatches: number; activeMatch: number }>('tab_find_in_page', {
+        tabId: activeTabId,
+        query: findState.query,
+        forward,
+        reset: false,
+      })
+        .then(res => {
+          setFindState(prev => ({
+            ...prev,
+            totalMatches: res?.totalMatches || 0,
+            activeMatch: res?.activeMatch || 0,
+          }));
+        })
+        .catch(() => {});
+    },
+    [activeTabId, isWebTab, findState.query]
+  );
+
+  const handleCloseFindBar = useCallback(() => {
+    if (activeTabId) {
+      invoke('tab_find_in_page', {
+        tabId: activeTabId,
+        query: '',
+        forward: true,
+        reset: true,
+      }).catch(() => {});
+    }
+    setFindState({ open: false, query: '', activeMatch: 0, totalMatches: 0 });
+  }, [activeTabId]);
+
+  const handleToggleReaderMode = useCallback(async () => {
+    if (readerArticle) {
+      setReaderArticle(null);
+      return;
+    }
+    if (!activeTabId || !isWebTab) return;
+    try {
+      const data = await invoke<ReaderArticle & { error?: string }>('extract_tab_reader_content', {
+        tabId: activeTabId,
+      });
+      if (data && !data.error && data.contentHtml) {
+        setReaderArticle(data);
+      }
+    } catch (e) {
+      console.warn('Reader mode failed:', e);
+    }
+  }, [readerArticle, activeTabId, isWebTab]);
+
+  const handleSplitterPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!activeSplit || !splitLayout || !viewportRef.current) return;
+      e.preventDefault();
+      const box = viewportRef.current.getBoundingClientRect();
+      setSplitDragging(true);
+
+      const onMove = (ev: PointerEvent) => {
+        const raw =
+          splitLayout.orientation === 'horizontal'
+            ? (ev.clientX - box.left) / Math.max(1, box.width)
+            : (ev.clientY - box.top) / Math.max(1, box.height);
+        const clamped = Math.min(0.78, Math.max(0.22, Math.round(raw * 100) / 100));
+        setSplitLayout(prev => (prev ? { ...prev, ratio: clamped } : null));
+      };
+
+      const onUp = () => {
+        setSplitDragging(false);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [activeSplit, splitLayout]
+  );
+
+  const commandActions: CommandPaletteAction[] = [
+    {
+      id: 'new-tab',
+      label: 'Новая вкладка',
+      subtitle: 'Открыть стартовую страницу в текущем пространстве',
+      shortcut: 'Ctrl+T',
+      icon: 'newtab',
+      run: handleNewTab,
+    },
+    {
+      id: 'incognito',
+      label: 'Новая вкладка Инкогнито',
+      subtitle: 'Без сохранения истории, куки и сессии',
+      shortcut: 'Ctrl+Shift+N',
+      icon: 'incognito',
+      run: handleIncognito,
+    },
+    {
+      id: 'reopen-closed',
+      label: 'Восстановить закрытую вкладку',
+      subtitle: closedTabs.length > 0 ? closedTabs[0].title : 'Стек закрытых вкладок пуст',
+      shortcut: 'Ctrl+Shift+T',
+      icon: 'reopen',
+      run: handleReopenClosedTab,
+    },
+    {
+      id: 'split-h',
+      label: activeSplit && splitLayout?.orientation === 'horizontal' ? 'Закрыть Split View' : 'Split View: слева / справа',
+      subtitle: 'Открыть две вкладки рядом в одном окне',
+      shortcut: 'Ctrl+\\',
+      icon: activeSplit ? 'split-close' : 'split-h',
+      run: () => handleToggleSplitView('horizontal'),
+    },
+    {
+      id: 'split-v',
+      label: activeSplit && splitLayout?.orientation === 'vertical' ? 'Закрыть Split View' : 'Split View: сверху / снизу',
+      subtitle: 'Вертикальное разделение экрана',
+      icon: 'split-v',
+      run: () => handleToggleSplitView('vertical'),
+    },
+    {
+      id: 'reader',
+      label: readerArticle ? 'Закрыть режим чтения' : 'Режим чтения (Reader Mode)',
+      subtitle: 'Очистить статью от рекламы и боковых блоков',
+      shortcut: 'Alt+R',
+      icon: 'reader',
+      run: handleToggleReaderMode,
+    },
+    {
+      id: 'find',
+      label: 'Поиск на странице',
+      shortcut: 'Ctrl+F',
+      icon: 'find',
+      run: () => setFindState(prev => ({ ...prev, open: true })),
+    },
+    {
+      id: 'adblock',
+      label: adblockStats.enabled ? 'Выключить встроенный AdBlock' : 'Включить встроенный AdBlock',
+      subtitle: `Заблокировано в этой сессии: ${adblockStats.blocked_count}`,
+      icon: 'adblock',
+      run: handleToggleAdblock,
+    },
+    {
+      id: 'zen',
+      label: zenMode ? 'Выйти из Zen Mode' : 'Включить Zen Mode',
+      shortcut: 'F11',
+      icon: 'bookmarks',
+      run: () => setZenMode(z => !z),
+    },
+    {
+      id: 'bookmarks-bar',
+      label: showBookmarksBar ? 'Скрыть панель закладок' : 'Показать панель закладок',
+      shortcut: 'Ctrl+B',
+      icon: 'bookmarks',
+      run: () => setShowBookmarksBar(b => !b),
+    },
+    {
+      id: 'privacy',
+      label: 'Настройки приватности и инспектор запросов',
+      icon: 'privacy',
+      run: () => openSettingsSection('privacy'),
+    },
+    {
+      id: 'settings',
+      label: 'Открыть настройки Avello',
+      icon: 'settings',
+      run: () => openSettingsSection('general'),
+    },
+  ];
+
   // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = async (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
 
-      if (mod && key === 't') {
+      if (mod && (key === 'k' || (e.shiftKey && key === 'p'))) {
+        e.preventDefault();
+        setCommandPaletteOpen(prev => !prev);
+      } else if (mod && key === 'f') {
+        e.preventDefault();
+        setFindState(prev => ({ ...prev, open: true }));
+      } else if (e.altKey && key === 'r') {
+        e.preventDefault();
+        handleToggleReaderMode();
+      } else if (mod && e.key === '\\') {
+        e.preventDefault();
+        handleToggleSplitView('horizontal');
+      } else if (mod && key === 't' && e.shiftKey) {
+        e.preventDefault();
+        handleReopenClosedTab();
+      } else if (mod && key === 't') {
         e.preventDefault();
         handleNewTab();
       } else if (mod && key === 'w') {
@@ -1261,9 +1954,13 @@ export const App: React.FC = () => {
       } else if (mod && key === 'l') {
         e.preventDefault();
         (document.querySelector('.address-bar-input') as HTMLElement | null)?.focus();
-      } else if (mod && (key === 'n')) {
+      } else if (mod && key === 'n') {
         e.preventDefault();
-        handleIncognito();
+        if (e.shiftKey) {
+          handleIncognito();
+        } else {
+          handleNewTab();
+        }
       } else if ((mod && key === 'r') || e.key === 'F5') {
         e.preventDefault();
         handleReload();
@@ -1318,6 +2015,9 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     handleNewTab,
+    handleReopenClosedTab,
+    handleToggleReaderMode,
+    handleToggleSplitView,
     handleTabClose,
     handleReload,
     handleGoBack,
@@ -1349,13 +2049,8 @@ export const App: React.FC = () => {
   const tabPosition = config.layout.tab_position;
   const isVisionMode = tabPosition === 'vision';
   const getPillFavicon = (url: string, favicon?: string) => {
-    if (favicon) return favicon;
     if (url.startsWith('about:') || url.startsWith('browser:')) return undefined;
-    try {
-      return `https://www.google.com/s2/favicons?domain=${new URL(url).hostname}&sz=32`;
-    } catch {
-      return undefined;
-    }
+    return pickDisplayFavicon(url, favicon, undefined, 32);
   };
   const windowControlsNode = (
     <WindowControls
@@ -1375,16 +2070,118 @@ export const App: React.FC = () => {
         onResetConfig={resetConfig}
         initialSection={settingsSection}
         profiles={profiles}
+        onProfilesChanged={refreshProfiles}
       />
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        tabs={tabs}
+        workspaces={workspaces}
+        activeWorkspaceId={activeWorkspaceId}
+        bookmarks={bookmarks}
+        history={history}
+        actions={commandActions}
+        onSelectTab={id => {
+          const target = tabs.find(t => t.id === id);
+          if (target?.workspaceId && target.workspaceId !== activeWorkspaceId) {
+            setActiveWorkspaceId(target.workspaceId);
+          }
+          handleTabClick(id);
+        }}
+        onSelectWorkspace={handleSelectWorkspace}
+        onNavigate={handleNavigate}
+      />
+
+      <TabContextMenu
+        tab={tabs.find(t => t.id === tabContextMenu?.tabId) || null}
+        position={tabContextMenu ? { x: tabContextMenu.x, y: tabContextMenu.y } : null}
+        workspaces={workspaces}
+        canSplitWithActive={Boolean(
+          tabContextMenu && activeTabId && tabContextMenu.tabId !== activeTabId
+        )}
+        onCloseMenu={() => setTabContextMenu(null)}
+        onDuplicateTab={handleDuplicateTab}
+        onSplitWithTab={handleSplitWithTab}
+        onTogglePin={id =>
+          setTabs(prev => prev.map(t => (t.id === id ? { ...t, pinned: !t.pinned } : t)))
+        }
+        onToggleMute={id => handleTabMute(id, { stopPropagation: () => {} } as any)}
+        onSleepTab={handleSleepTab}
+        onMoveToWorkspace={handleMoveTabToWorkspace}
+        onOpenDevTools={handleOpenDevTools}
+        onCloseOtherTabs={handleCloseOtherTabs}
+        onCloseTab={id => handleTabClose(id, { stopPropagation: () => {} } as any)}
+      />
+
+      {workspaceModalOpen && (
+        <div
+          className="command-palette-backdrop"
+          onClick={() => setWorkspaceModalOpen(false)}
+        >
+          <div
+            className="workspace-creator-modal"
+            onClick={e => e.stopPropagation()}
+          >
+            <h3>Новое рабочее пространство</h3>
+            <input
+              type="text"
+              className="input"
+              value={newWorkspaceName}
+              onChange={e => setNewWorkspaceName(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') handleCreateWorkspace();
+                if (e.key === 'Escape') setWorkspaceModalOpen(false);
+              }}
+              placeholder="Например: Учёба, Дизайн, Код..."
+              autoFocus
+            />
+            <div className="workspace-color-row">
+              {['#a855f7', '#06b6d4', '#ec4899', '#10b981', '#f59e0b', '#3b82f6'].map(c => (
+                <button
+                  key={c}
+                  type="button"
+                  className={clsx('workspace-color-swatch', newWorkspaceColor === c && 'active')}
+                  style={{ backgroundColor: c }}
+                  onClick={() => setNewWorkspaceColor(c)}
+                />
+              ))}
+            </div>
+            <div className="workspace-modal-actions">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setWorkspaceModalOpen(false)}
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={handleCreateWorkspace}
+                disabled={!newWorkspaceName.trim()}
+              >
+                Создать
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div
         data-web-active={isWebTab ? 'true' : 'false'}
         className={clsx(
           'browser-app',
           zenMode && 'zen-mode',
+          zenHoverPeek && 'zen-hover-peek',
           (incognito || activeTab?.incognito) && 'incognito-mode',
           isMaximized && 'is-maximized'
         )}
+        onMouseMove={e => {
+          if (!zenMode) return;
+          if (e.clientY <= 14 && !zenHoverPeek) setZenHoverPeek(true);
+          else if (e.clientY > 74 && zenHoverPeek) setZenHoverPeek(false);
+        }}
       >
         {/* Custom Wallpaper / Background Layer */}
         {config.theme.background_image && (
@@ -1405,7 +2202,7 @@ export const App: React.FC = () => {
         )}
 
         {/* Minimalist Vision Pro Spatial Top Capsule Bar */}
-        {!zenMode && isVisionMode && (
+        {(!zenMode || zenHoverPeek) && isVisionMode && (
           <header
             className="vision-top-bar"
             data-tauri-drag-region
@@ -1477,6 +2274,9 @@ export const App: React.FC = () => {
                   bookmarks={bookmarks}
                   history={history}
                   onDropdownOpenChange={setAddressDropdownOpen}
+                  readerModeActive={Boolean(readerArticle)}
+                  onToggleReaderMode={isWebTab ? handleToggleReaderMode : undefined}
+                  onReloadTab={handleReload}
                 />
               </div>
 
@@ -1484,8 +2284,8 @@ export const App: React.FC = () => {
                 <div
                   className={clsx(
                     'vision-tabs-strip',
-                    tabs.length >= 6 && 'is-crowded',
-                    tabs.length >= 10 && 'is-dense'
+                    workspaceTabs.length >= 6 && 'is-crowded',
+                    workspaceTabs.length >= 10 && 'is-dense'
                   )}
                   ref={visionTabsRef}
                   onWheel={e => {
@@ -1496,7 +2296,7 @@ export const App: React.FC = () => {
                     }
                   }}
                 >
-                  {tabs.map((tab, index) => {
+                  {workspaceTabs.map((tab, index) => {
                     const fav = getPillFavicon(tab.url, tab.favicon);
                     return (
                       <div
@@ -1511,6 +2311,11 @@ export const App: React.FC = () => {
                           visionDropTarget === index && visionDraggedTab !== tab.id && 'drop-target'
                         )}
                         onPointerDown={e => handleVisionTabPointerDown(e, tab.id, index)}
+                        onContextMenu={e => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setTabContextMenu({ tabId: tab.id, x: e.clientX, y: e.clientY });
+                        }}
                         onClick={() => {
                           if (!shouldSuppressVisionClick()) handleTabClick(tab.id);
                         }}
@@ -1594,25 +2399,29 @@ export const App: React.FC = () => {
         )}
 
         {/* Top / Compact Tab Bar with integrated window controls */}
-        {!zenMode && (tabPosition === 'top' || tabPosition === 'compact') && (
+        {(!zenMode || zenHoverPeek) && (tabPosition === 'top' || tabPosition === 'compact') && (
           <TabBar
-            tabs={tabs}
+            tabs={workspaceTabs}
             activeTabId={activeTabId}
             onTabClick={handleTabClick}
             onTabClose={handleTabClose}
             onTabPin={handleTabPin}
             onTabMute={handleTabMute}
             onTabReorder={handleTabReorder}
+            onTabContextMenu={(id, e) => setTabContextMenu({ tabId: id, x: e.clientX, y: e.clientY })}
             onToggleMaximize={handleToggleMaximize}
             onNewTab={handleNewTab}
             incognito={incognito}
             compact={tabPosition === 'compact'}
             windowControls={windowControlsNode}
+            workspaces={workspaces}
+            activeWorkspaceId={activeWorkspaceId}
+            onSelectWorkspace={handleSelectWorkspace}
           />
         )}
 
         {/* Classic Toolbar */}
-        {!isVisionMode && (
+        {!isVisionMode && (!zenMode || zenHoverPeek) && (
           <MenuBar
             activeTab={activeTab}
             onNavigate={handleNavigate}
@@ -1636,6 +2445,9 @@ export const App: React.FC = () => {
             onToggleAdblock={handleToggleAdblock}
             visionMode={isVisionMode}
             onToggleVisionMode={handleToggleVisionMode}
+            splitEnabled={activeSplit}
+            onToggleSplitView={() => handleToggleSplitView('horizontal')}
+            onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           />
         )}
 
@@ -1679,6 +2491,13 @@ export const App: React.FC = () => {
               onOpenSettings={() => openSettingsSection('general')}
               onIncognito={handleIncognito}
               onExitVisionMode={handleToggleVisionMode}
+              workspaces={workspaces}
+              activeWorkspaceId={activeWorkspaceId}
+              onSelectWorkspace={handleSelectWorkspace}
+              onAddWorkspace={() => setWorkspaceModalOpen(true)}
+              splitEnabled={activeSplit}
+              onToggleSplitView={() => handleToggleSplitView('horizontal')}
+              onOpenCommandPalette={() => setCommandPaletteOpen(true)}
             />
           )}
 
@@ -1705,7 +2524,10 @@ export const App: React.FC = () => {
               onTabPin={handleTabPin}
               onTabMute={handleTabMute}
               onTabReorder={handleTabReorder}
+              onTabContextMenu={(id, e) => setTabContextMenu({ tabId: id, x: e.clientX, y: e.clientY })}
               onNewTab={handleNewTab}
+              language={config.advanced.language || 'ru'}
+              onRefreshProfiles={refreshProfiles}
             />
           )}
 
@@ -1715,11 +2537,156 @@ export const App: React.FC = () => {
               loading={Boolean(isWebTab && activeTab?.loading)}
               style={config.theme.loading_style || 'progress'}
             />
+            {activeSplit && splitLayout && (
+              <div className="split-pane-toolbar">
+                {splitLayout.paneIds.map((pid, idx) => {
+                  const pt = tabs.find(t => t.id === pid);
+                  return (
+                    <button
+                      key={pid}
+                      type="button"
+                      className={clsx('split-pane-chip', activeTabId === pid && 'active')}
+                      onClick={() => handleTabClick(pid)}
+                    >
+                      <span className="split-pane-index">{idx + 1}</span>
+                      <span className="truncate">{pt?.title || 'Вкладка'}</span>
+                    </button>
+                  );
+                })}
+                <div className="split-pane-actions">
+                  <button
+                    type="button"
+                    className="split-action-btn"
+                    onClick={() =>
+                      setSplitLayout(prev =>
+                        prev ? { ...prev, paneIds: [prev.paneIds[1], prev.paneIds[0]] } : null
+                      )
+                    }
+                    title="Поменять панели местами"
+                  >
+                    <i className="fa-solid fa-arrows-left-right" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="split-action-btn"
+                    onClick={() =>
+                      setSplitLayout(prev =>
+                        prev
+                          ? {
+                              ...prev,
+                              orientation: prev.orientation === 'horizontal' ? 'vertical' : 'horizontal',
+                            }
+                          : null
+                      )
+                    }
+                    title="Переключить горизонтально / вертикально"
+                  >
+                    <i className="fa-solid fa-table-columns" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="split-action-btn danger"
+                    onClick={() => setSplitLayout(null)}
+                    title="Выйти из Split View"
+                  >
+                    <i className="fa-solid fa-xmark" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            )}
+            <FindBar
+              open={findState.open}
+              query={findState.query}
+              activeMatch={findState.activeMatch}
+              totalMatches={findState.totalMatches}
+              onQueryChange={handleFindQueryChange}
+              onNext={() => handleFindStep(true)}
+              onPrev={() => handleFindStep(false)}
+              onClose={handleCloseFindBar}
+            />
             <div
               ref={viewportRef}
-              className={clsx('webview-viewport', !isWebTab && 'is-newtab')}
+              className={clsx(
+                'webview-viewport',
+                !isWebTab && 'is-newtab',
+                activeSplit && 'is-split',
+                activeSplit && splitLayout?.orientation === 'vertical' && 'is-split-vertical'
+              )}
             >
-              {!isWebTab && (
+              {readerArticle && (
+                <ReaderView
+                  article={readerArticle}
+                  onClose={() => setReaderArticle(null)}
+                />
+              )}
+              {!readerArticle && activeSplit && splitLayout && (
+                <>
+                  {splitLayout.paneIds.map((pid, idx) => {
+                    const pt = tabs.find(t => t.id === pid);
+                    const paneInternal = !pt || pt.url.startsWith('about:') || pt.url.startsWith('browser:');
+                    const pct = idx === 0 ? splitLayout.ratio * 100 : (1 - splitLayout.ratio) * 100;
+                    const styleObj: React.CSSProperties =
+                      splitLayout.orientation === 'horizontal'
+                        ? {
+                            position: 'absolute',
+                            top: 0,
+                            bottom: 0,
+                            left: idx === 0 ? 0 : `calc(${splitLayout.ratio * 100}% + 4px)`,
+                            width: `calc(${pct}% - 4px)`,
+                          }
+                        : {
+                            position: 'absolute',
+                            left: 0,
+                            right: 0,
+                            top: idx === 0 ? 0 : `calc(${splitLayout.ratio * 100}% + 4px)`,
+                            height: `calc(${pct}% - 4px)`,
+                          };
+                    return paneInternal ? (
+                      <div
+                        key={pid}
+                        className="split-pane-newtab"
+                        style={styleObj}
+                        onMouseDown={() => setActiveTabId(pid)}
+                      >
+                        <NewTabPage
+                          config={config}
+                          bookmarks={bookmarks}
+                          onNavigate={url => {
+                            setActiveTabId(pid);
+                            handleNavigate(url, pid);
+                          }}
+                          onAddBookmark={handleAddBookmark}
+                          onOpenCustomize={() => openSettingsSection('appearance')}
+                          onOpenSidebarPanel={openSidebarPanel}
+                          onOpenSettings={() => openSettingsSection('general')}
+                          visionMode={isVisionMode}
+                          onToggleVisionMode={handleToggleVisionMode}
+                        />
+                      </div>
+                    ) : null;
+                  })}
+                  <div
+                    className={clsx(
+                      'split-resizer-handle',
+                      splitLayout.orientation === 'vertical' ? 'is-vertical' : 'is-horizontal',
+                      splitDragging && 'is-dragging'
+                    )}
+                    style={
+                      splitLayout.orientation === 'horizontal'
+                        ? { left: `calc(${splitLayout.ratio * 100}% - 4px)` }
+                        : { top: `calc(${splitLayout.ratio * 100}% - 4px)` }
+                    }
+                    onPointerDown={handleSplitterPointerDown}
+                    title="Перетащите для изменения пропорций"
+                  />
+                  {splitDragging && (
+                    <div className="split-resize-badge">
+                      {Math.round(splitLayout.ratio * 100)}% / {Math.round((1 - splitLayout.ratio) * 100)}%
+                    </div>
+                  )}
+                </>
+              )}
+              {!readerArticle && !activeSplit && !isWebTab && (
                 <NewTabPage
                   config={config}
                   bookmarks={bookmarks}
@@ -1732,7 +2699,7 @@ export const App: React.FC = () => {
                   onToggleVisionMode={handleToggleVisionMode}
                 />
               )}
-              {isWebTab && activeTab?.loading && (
+              {!readerArticle && isWebTab && activeTab?.loading && (
                 <div className="native-loading-pill">
                   <span className="tab-spinner-ring" aria-hidden="true" />
                   <span>Загрузка {activeTab.title}...</span>
@@ -1770,6 +2737,7 @@ export const App: React.FC = () => {
               onTabPin={handleTabPin}
               onTabMute={handleTabMute}
               onTabReorder={handleTabReorder}
+              onTabContextMenu={(id, e) => setTabContextMenu({ tabId: id, x: e.clientX, y: e.clientY })}
               onNewTab={handleNewTab}
               verticalTabs
             />

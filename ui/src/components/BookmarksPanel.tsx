@@ -18,6 +18,7 @@ import {
   FolderPlus,
 } from 'lucide-react';
 import clsx from 'clsx';
+import { pickDisplayFavicon, usePrivacyFavicons } from '../utils/favicon';
 
 interface BookmarkItem {
   id: string;
@@ -87,15 +88,10 @@ export const BookmarksPanel: React.FC<BookmarksPanelProps> = ({
     setEditingBookmark(null);
   };
 
-  const getFavicon = (bookmark: BookmarkItem) => {
-    if (bookmark.favicon) return bookmark.favicon;
-    try {
-      const url = new URL(bookmark.url);
-      return `https://www.google.com/s2/favicons?domain=${url.host}&sz=16`;
-    } catch {
-      return null;
-    }
-  };
+  const faviconMap = usePrivacyFavicons(bookmarks.map(b => b.url));
+
+  const getFavicon = (bookmark: BookmarkItem) =>
+    pickDisplayFavicon(bookmark.url, bookmark.favicon, faviconMap, 16);
 
   const renderBookmark = (bookmark: BookmarkItem, depth = 0) => {
     const isFolder = bookmark.type === 'folder';

@@ -154,8 +154,7 @@ impl ProfileManager {
 
     /// Get profiles base directory
     fn profiles_base_dir(config: &Config) -> CrateResult<PathBuf> {
-        let dirs = directories::ProjectDirs::from("dev", "browser", "browser")
-            .context("Failed to get project directories")?;
+        let dirs = crate::config::avello_project_dirs()?;
         let base = dirs.data_dir().join(&config.profile.profile_dir);
         std::fs::create_dir_all(&base)?;
         Ok(base)
@@ -236,12 +235,23 @@ impl ProfileManager {
         Ok(arc_profile)
     }
 
-    /// Save profile to disk
+    /// Save profile to disk and refresh in-memory cache
     pub async fn save_profile(&self, profile: &Profile) -> CrateResult<()> {
         let profile_json = profile.path.join("profile.json");
         let content = serde_json::to_string_pretty(profile)?;
         fs::write(&profile_json, content).await?;
+        self.profiles
+            .write()
+            .insert(profile.id.clone(), Arc::new(profile.clone()));
         Ok(())
+    }
+
+    /// Update profile settings in cache and persist to disk
+    pub async fn update_profile_settings(&self, id: &str, settings: ProfileSettings) -> CrateResult<Arc<Profile>> {
+        let mut updated = (*self.get_profile(id)?).clone();
+        updated.settings = settings;
+        self.save_profile(&updated).await?;
+        self.get_profile(id)
     }
 
     /// Get active profile
@@ -332,15 +342,24 @@ impl ProfileManager {
         Ok(())
     }
 
-    /// Get storage quota for profile
+    /// Get storage quota for profile (recursive across WebView2 data directories)
     pub async fn storage_quota(&self, profile_id: &str) -> CrateResult<StorageQuota> {
         let profile = self.get_profile(profile_id)?;
         let mut total_size = 0u64;
+        let mut dirs = vec![profile.path.clone()];
 
-        let mut entries = fs::read_dir(&profile.path).await?;
-        while let Some(entry) = entries.next_entry().await? {
-            if let Ok(metadata) = entry.metadata().await {
-                total_size += metadata.len();
+        while let Some(dir) = dirs.pop() {
+            let Ok(mut entries) = fs::read_dir(&dir).await else {
+                continue;
+            };
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                if let Ok(meta) = entry.metadata().await {
+                    if meta.is_dir() {
+                        dirs.push(entry.path());
+                    } else {
+                        total_size += meta.len();
+                    }
+                }
             }
         }
 
@@ -377,6 +396,15 @@ mod tests {
     async fn test_profile_creation() {
         let temp_dir = TempDir::new().unwrap();
         let config = Arc::new(Config::default());
-        // Would need to modify config to use temp dir
+        let manager = Arc::new(ProfileManager {
+            base_dir: temp_dir.path().to_path_buf(),
+            active_profile_id: RwLock::new("default".to_string()),
+            profiles: RwLock::new(HashMap::new()),
+            config,
+        });
+        manager.ensure_default_profile().await.unwrap();
+        let created = manager.create_profile("Work").await.unwrap();
+        assert_eq!(created.name, "Work");
+        assert!(manager.get_profile(&created.id).is_ok());
     }
 }

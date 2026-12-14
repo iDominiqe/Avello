@@ -1,0 +1,73 @@
+export type UiLanguage = 'ru' | 'en';
+
+const DICT = {
+  ru: {
+    newTab: 'Новая вкладка',
+    tabs: 'Вкладки',
+    bookmarks: 'Закладки',
+    history: 'История',
+    downloads: 'Загрузки',
+    profiles: 'Профили',
+    extensions: 'Скрипты',
+    settings: 'Настройки',
+    closePanel: 'Закрыть панель',
+    incognito: 'Инкогнито',
+    splitView: 'Split View',
+    readerMode: 'Режим чтения',
+    commandPalette: 'Палитра команд',
+    noDownloads: 'Загрузок пока нет',
+    noDownloadsSub: 'Файлы, скачанные с сайтов, появятся здесь',
+    clearCompleted: 'Очистить завершённые',
+    showInFolder: 'Показать в папке',
+    addProfile: 'Добавить профиль',
+    activeProfile: 'Активный',
+    switchProfile: 'Переключить',
+    deleteProfile: 'Удалить',
+    addUserscript: 'Добавить скрипт',
+    userscriptsTitle: 'Пользовательские скрипты (Userscripts)',
+    userscriptsEmpty: 'Нет активных скриптов',
+    userscriptsEmptySub: 'Добавьте JS-скрипт для кастомизации сайтов (как Tampermonkey)',
+    saveScript: 'Сохранить скрипт',
+    cancel: 'Отмена',
+    languageLabel: 'Язык интерфейса',
+    languageDesc: 'Выберите основной язык интерфейса Avello',
+  },
+  en: {
+    newTab: 'New Tab',
+    tabs: 'Tabs',
+    bookmarks: 'Bookmarks',
+    history: 'History',
+    downloads: 'Downloads',
+    profiles: 'Profiles',
+    extensions: 'Userscripts',
+    settings: 'Settings',
+    closePanel: 'Close panel',
+    incognito: 'Incognito',
+    splitView: 'Split View',
+    readerMode: 'Reader Mode',
+    commandPalette: 'Command Palette',
+    noDownloads: 'No downloads yet',
+    noDownloadsSub: 'Files downloaded from websites will appear here',
+    clearCompleted: 'Clear completed',
+    showInFolder: 'Show in folder',
+    addProfile: 'Add Profile',
+    activeProfile: 'Active',
+    switchProfile: 'Switch',
+    deleteProfile: 'Delete',
+    addUserscript: 'Add Script',
+    userscriptsTitle: 'Userscripts (Custom JS)',
+    userscriptsEmpty: 'No userscripts yet',
+    userscriptsEmptySub: 'Add custom JavaScript snippets for websites (Tampermonkey-style)',
+    saveScript: 'Save Script',
+    cancel: 'Cancel',
+    languageLabel: 'Interface Language',
+    languageDesc: 'Choose primary language for the Avello UI',
+  },
+} as const;
+
+export type TranslationKey = keyof typeof DICT.ru;
+
+export function tr(lang: string | undefined, key: TranslationKey): string {
+  const bucket = lang === 'en' ? DICT.en : DICT.ru;
+  return bucket[key] || DICT.ru[key];
+}

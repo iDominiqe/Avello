@@ -109,6 +109,7 @@ pub struct ExecutionResult {
 }
 
 /// Sandbox executor
+#[derive(Debug)]
 pub struct SandboxExecutor {
     config: SandboxConfig,
 }
@@ -292,6 +293,7 @@ impl SandboxExecutor {
 
     /// Apply Unix resource limits
     #[cfg(unix)]
+    #[allow(unsafe_code)]
     fn apply_unix_limits(&self, cmd: &mut TokioCommand) {
         use std::os::unix::process::CommandExt;
 
@@ -337,6 +339,7 @@ impl SandboxExecutor {
 }
 
 /// Git operations helper (common use case)
+#[derive(Debug)]
 pub struct GitSandbox {
     executor: SandboxExecutor,
 }

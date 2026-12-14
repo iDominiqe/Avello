@@ -16,6 +16,8 @@ import {
   History,
   Bookmark,
   Palette,
+  Columns,
+  Search,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { AddressBar } from './AddressBar';
@@ -62,6 +64,9 @@ interface MenuBarProps {
   onToggleAdblock?: () => void;
   visionMode?: boolean;
   onToggleVisionMode?: () => void;
+  splitEnabled?: boolean;
+  onToggleSplitView?: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
 export const MenuBar: React.FC<MenuBarProps> = ({
@@ -87,6 +92,9 @@ export const MenuBar: React.FC<MenuBarProps> = ({
   onToggleAdblock,
   visionMode = false,
   onToggleVisionMode,
+  splitEnabled = false,
+  onToggleSplitView,
+  onOpenCommandPalette,
 }) => {
   return (
     <div className="menu-bar">
@@ -138,11 +146,32 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             bookmarks={bookmarks}
             history={history}
             onDropdownOpenChange={onDropdownOpenChange}
+            onReloadTab={onReload}
           />
         </div>
       </div>
 
       <div className="menu-bar-right">
+        {onOpenCommandPalette && (
+          <button
+            className="toolbar-btn"
+            onClick={onOpenCommandPalette}
+            title="Палитра команд (Ctrl+K)"
+            aria-label="Command palette"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+        )}
+        {onToggleSplitView && (
+          <button
+            className={clsx('toolbar-btn', splitEnabled && 'active')}
+            onClick={onToggleSplitView}
+            title="Разделение экрана / Split View"
+            aria-label="Toggle Split View"
+          >
+            <Columns className="w-4 h-4" />
+          </button>
+        )}
         <button
           className={clsx('toolbar-btn toolbar-btn-adblock', adblockEnabled && 'is-enabled')}
           onClick={onToggleAdblock}

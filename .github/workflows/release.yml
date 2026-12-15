@@ -59,8 +59,10 @@ jobs:
         shell: pwsh
         run: |
           ./installer/Package-Windows.ps1 -OutputDirectory release-artifacts
+          ./installer/Build-SetupExe.ps1 -OutputPath release-artifacts/AvelloSetup.exe
+          $setupHash = (Get-FileHash -LiteralPath release-artifacts/AvelloSetup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$setupHash  AvelloSetup.exe" | Add-Content -LiteralPath release-artifacts/SHA256SUMS.txt -Encoding ascii
           Copy-Item "installer/AvelloSetup.ps1" release-artifacts/
-          Copy-Item "installer/Install-Avello.bat" release-artifacts/
           Get-ChildItem release-artifacts | Select-Object Name, Length
 
       - name: Create GitHub Release
@@ -73,6 +75,5 @@ jobs:
             release-artifacts/*.zip
             release-artifacts/SHA256SUMS.txt
             release-artifacts/AvelloSetup.ps1
-            release-artifacts/Install-Avello.bat
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -147,6 +147,12 @@ npm --prefix ui run tauri -- build --bundles nsis
 
 The installer is generated in `target/release/bundle/nsis/`. Run `./installer/Package-Windows.ps1` in PowerShell after a successful build to collect the installer, standalone ZIP and SHA-256 manifest in `dist/Avello-<version>/`. Use `-OutputDirectory` for another build of the same version.
 
+To rebuild the lightweight cloud installer ([`installer/AvelloSetup.exe`](installer/AvelloSetup.exe)) that checks local drivers, WebView2, and VC++ x64 dependencies before downloading the latest release from GitHub:
+
+```powershell
+./installer/Build-SetupExe.ps1
+```
+
 ## 🔧 Configuration
 
 ### Config File Location

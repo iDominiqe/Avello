@@ -35,11 +35,13 @@ $script:ScriptDir      = Split-Path -Parent $PSCommandPath
 $script:InstallDone    = $false
 $script:InstalledExe   = $null
 $script:DepsState      = @{
-    OsOk       = $false
-    WebView2Ok = $false
-    VcRedistOk = $false
-    GpuOk      = $false
-    DiskOk     = $false
+    OsOk        = $false
+    WebView2Ok  = $false
+    VcRedistOk  = $false
+    DriversOk   = $false
+    DriversWarn = $false
+    GpuOk       = $false
+    DiskOk      = $false
 }
 
 function Invoke-UiPump {
@@ -81,14 +83,82 @@ function Get-VcRedistInfo {
     return $null
 }
 
-function Get-GpuSummary {
+function Get-LocalDriversStatus {
+    $driversOk = $true
+    $driversWarn = $false
+    $notes = New-Object System.Collections.Generic.List[string]
+    $sysDir = [Environment]::SystemDirectory
+    $hasDx11 = (Test-Path (Join-Path $sysDir 'd3d11.dll')) -and (Test-Path (Join-Path $sysDir 'dxgi.dll'))
+
     try {
         $gpus = @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop | Where-Object { $_.Name })
-        if ($gpus.Count -gt 0) {
-            return ($gpus[0].Name.Trim())
+        $realGpu = $null
+        $fallbackGpu = $null
+        foreach ($g in $gpus) {
+            $name = $g.Name.Trim()
+            if (-not $fallbackGpu) { $fallbackGpu = $g }
+            $isBasic = ($name -match 'Microsoft Basic|Базовый видеоадаптер')
+            if (-not $isBasic) {
+                $realGpu = $g
+                break
+            }
         }
-    } catch { }
-    return 'Standard Display Adapter'
+
+        if ($realGpu) {
+            $gName = $realGpu.Name.Trim()
+            $gVer = [string]$realGpu.DriverVersion
+            $errCode = if ($null -ne $realGpu.ConfigManagerErrorCode) { [int]$realGpu.ConfigManagerErrorCode } else { 0 }
+            if ($errCode -ne 0) {
+                $driversWarn = $true
+                $notes.Add("$gName (код устройства $errCode)")
+            } elseif (-not [string]::IsNullOrWhiteSpace($gVer)) {
+                $notes.Add("$gName (v$gVer)")
+            } else {
+                $notes.Add($gName)
+            }
+        } elseif ($fallbackGpu) {
+            $driversWarn = $true
+            $notes.Add("$($fallbackGpu.Name.Trim()) (рекомендуется драйвер GPU)")
+        } else {
+            $driversWarn = $true
+            $notes.Add('Нет GPU драйвера')
+        }
+
+        $sounds = @(Get-CimInstance -ClassName Win32_SoundDevice -ErrorAction SilentlyContinue)
+        if ($sounds.Count -gt 0) {
+            $audioOk = 0
+            $audioBroken = 0
+            foreach ($s in $sounds) {
+                $err = if ($null -ne $s.ConfigManagerErrorCode) { [int]$s.ConfigManagerErrorCode } else { 0 }
+                if ($err -eq 0) { $audioOk++ } else { $audioBroken++ }
+            }
+            if ($audioBroken -gt 0 -and $audioOk -eq 0) {
+                $driversWarn = $true
+                $notes.Add('проблема аудиодрайвера')
+            }
+        }
+    } catch {
+        $notes.Add('Display Adapter')
+    }
+
+    if (-not $hasDx11) {
+        $driversOk = $false
+        $notes.Add('отсутствует DirectX 11 (d3d11.dll)')
+    } else {
+        $notes.Add('DirectX 11 / DXGI OK')
+    }
+
+    $summary = if ($notes.Count -gt 0) { $notes[0] } else { 'Display Adapter' }
+    return @{
+        Ok      = $driversOk
+        Warn    = $driversWarn
+        Summary = $summary
+        Detail  = ($notes -join ' • ')
+    }
+}
+
+function Get-GpuSummary {
+    return (Get-LocalDriversStatus).Summary
 }
 
 function Get-FreeDiskGb {
@@ -403,7 +473,7 @@ function Download-FileWithProgress {
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <StackPanel>
-                                <TextBlock Text="Аппаратное ускорение GPU и место на диске" Foreground="#F1F5F9" FontSize="13" FontWeight="SemiBold"/>
+                                <TextBlock Text="Локальные драйверы (GPU / DirectX / Audio) и диск" Foreground="#F1F5F9" FontSize="13" FontWeight="SemiBold"/>
                                 <TextBlock x:Name="TxtHwDetail" Text="Анализ видеокарты и накопителя..." Foreground="#94A3B8" FontSize="11.5"/>
                             </StackPanel>
                             <Border x:Name="BadgeHw" Grid.Column="1" CornerRadius="10" Padding="10,4" VerticalAlignment="Center" Background="#223B82F6">
@@ -569,17 +639,25 @@ function Run-DependencyChecks {
         Set-Badge $BadgeVc $TxtVcBadge 'Будет установлен' 'warn'
     }
 
-    # 4. GPU & Disk
-    $gpu = Get-GpuSummary
+    # 4. Local Drivers (GPU, DirectX 11, Audio) & Disk
+    $drv = Get-LocalDriversStatus
     $freeGb = Get-FreeDiskGb
-    $TxtHwDetail.Text = "$gpu • Свободно $freeGb ГБ"
-    if ($freeGb -ge 0.3) {
-        $script:DepsState.GpuOk  = $true
-        $script:DepsState.DiskOk = $true
-        Set-Badge $BadgeHw $TxtHwBadge 'Отлично' 'ok'
-    } else {
+    $script:DepsState.DriversOk   = [bool]$drv.Ok
+    $script:DepsState.DriversWarn = [bool]$drv.Warn
+    $script:DepsState.GpuOk       = [bool]$drv.Ok
+    $TxtHwDetail.Text = "$($drv.Detail) • Свободно $freeGb ГБ"
+    if ($freeGb -lt 0.3) {
         $script:DepsState.DiskOk = $false
         Set-Badge $BadgeHw $TxtHwBadge 'Мало места' 'err'
+    } elseif (-not $drv.Ok) {
+        $script:DepsState.DiskOk = $true
+        Set-Badge $BadgeHw $TxtHwBadge 'Нужен драйвер' 'err'
+    } elseif ($drv.Warn) {
+        $script:DepsState.DiskOk = $true
+        Set-Badge $BadgeHw $TxtHwBadge 'Внимание' 'warn'
+    } else {
+        $script:DepsState.DiskOk = $true
+        Set-Badge $BadgeHw $TxtHwBadge 'Отлично' 'ok'
     }
 
     # Source preview
@@ -597,8 +675,10 @@ function Run-DependencyChecks {
     if (-not $script:DepsState.WebView2Ok) { $missingCount++ }
     if (-not $script:DepsState.VcRedistOk) { $missingCount++ }
 
-    if ($missingCount -eq 0) {
-        Set-Status 'Все системные компоненты готовы — можно устанавливать Avello' 0
+    if ($missingCount -eq 0 -and $script:DepsState.DriversOk -and (-not $script:DepsState.DriversWarn)) {
+        Set-Status 'Все системные компоненты и драйверы готовы — можно устанавливать Avello' 0
+    } elseif ($missingCount -eq 0) {
+        Set-Status "Компоненты готовы, обратите внимание на драйверы ($($drv.Summary))" 0
     } else {
         Set-Status "Найдено недостающих компонентов: $missingCount (установятся автоматически)" 0
     }

@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import clsx from 'clsx';
 import { AddressBar } from './AddressBar';
+import { ExtensionsToolbarMenu } from './ExtensionsPopover';
 
 interface Tab {
   id: string;
@@ -67,6 +68,9 @@ interface MenuBarProps {
   splitEnabled?: boolean;
   onToggleSplitView?: () => void;
   onOpenCommandPalette?: () => void;
+  extensionsRefreshSignal?: number;
+  onExtensionsMenuOpenChange?: (open: boolean) => void;
+  onOpenExtensionsSubTab?: (subTab?: 'installed' | 'cws') => void;
 }
 
 export const MenuBar: React.FC<MenuBarProps> = ({
@@ -95,6 +99,9 @@ export const MenuBar: React.FC<MenuBarProps> = ({
   splitEnabled = false,
   onToggleSplitView,
   onOpenCommandPalette,
+  extensionsRefreshSignal = 0,
+  onExtensionsMenuOpenChange,
+  onOpenExtensionsSubTab,
 }) => {
   return (
     <div className="menu-bar">
@@ -209,14 +216,18 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         >
           <Palette className="w-5 h-5" />
         </button>
-        <button
-          className="toolbar-btn"
-          onClick={() => onSettings('extensions')}
-          title="Расширения и плагины"
-          aria-label="Extensions"
-        >
-          <i className="fa-solid fa-puzzle-piece" aria-hidden="true" />
-        </button>
+        <ExtensionsToolbarMenu
+          activeTabId={activeTab?.id}
+          isWebTab={Boolean(activeTab && !activeTab.url.startsWith('about:') && !activeTab.url.startsWith('browser:'))}
+          refreshSignal={extensionsRefreshSignal}
+          variant="classic"
+          onOpenChange={onExtensionsMenuOpenChange}
+          onNavigateUrl={onNavigate}
+          onOpenExtensionsSettings={sub => {
+            if (onOpenExtensionsSubTab) onOpenExtensionsSubTab(sub);
+            else onSettings('extensions');
+          }}
+        />
         <button
           className={clsx('toolbar-btn', sidebarOpen && sidebarPanel === 'bookmarks' && 'active')}
           onClick={() => onOpenSidebarPanel('bookmarks')}

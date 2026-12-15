@@ -46,6 +46,8 @@ pub async fn update_config(
         state.adblock.set_trackers_enabled(config.privacy.block_trackers);
     } else if key == "privacy.adblock_custom_rules" {
         state.adblock.set_custom_rules(&config.privacy.adblock_custom_rules);
+    } else if key == "startup.launch_on_login" {
+        let _ = crate::sync_windows_autostart(config.startup.launch_on_login);
     }
     config.save().await.map_err(|e| e.to_string())?;
     Ok(())
@@ -70,6 +72,9 @@ pub async fn update_config_batch(
     state.adblock.set_trackers_enabled(next.privacy.block_trackers);
     if changes.contains_key("privacy.adblock_custom_rules") {
         state.adblock.set_custom_rules(&next.privacy.adblock_custom_rules);
+    }
+    if changes.contains_key("startup.launch_on_login") {
+        let _ = crate::sync_windows_autostart(next.startup.launch_on_login);
     }
     next.save().await.map_err(|e|e.to_string())
 }
@@ -646,6 +651,9 @@ pub async fn navigate_tab(
     let app_for_dl = state.app_handle.clone();
     let userscripts_for_load = Arc::clone(&state.userscripts);
     let extensions_for_load = Arc::clone(&state.extensions);
+    let vault_for_load = Arc::clone(&state.vault);
+    let cfg_for_load = Arc::clone(&state.config);
+    let app_for_autofill = state.app_handle.clone();
 
     let mut builder = tauri::webview::WebviewBuilder::new(
         format!("tab-{}", tab_id),
@@ -734,6 +742,20 @@ pub async fn navigate_tab(
         if !loading {
             if let Some(plugin_js) = (!is_incognito).then(|| extensions_for_load.matching_plugin_js_for_url(&page_url)).flatten() {
                 let _ = wv.eval(&plugin_js);
+            }
+            if !is_incognito && cfg_for_load.read().privacy.autofill_passwords {
+                let creds = vault_for_load.credentials_for_url(&page_url);
+                let _ = app_for_autofill.emit(
+                    "site-credentials-available",
+                    serde_json::json!({
+                        "tab_id": tab_id_load,
+                        "count": creds.len(),
+                        "url": page_url,
+                    }),
+                );
+                if let Some(autofill_js) = crate::vault::build_autofill_script(&creds, None) {
+                    let _ = wv.eval(&autofill_js);
+                }
             }
             if let Some(m) = muted_for_load.get(&tab_id_load) {
                 if *m.value() {
@@ -1113,7 +1135,7 @@ pub async fn clear_all_browsing_data(
     Ok(())
 }
 
-/// Export user configuration, consent status, and outgoing request audit log as JSON
+/// Export user configuration, passwords, extensions, consent status, and outgoing request audit log as JSON
 #[tauri::command]
 pub async fn export_privacy_bundle(
     state: State<'_, AppState<tauri::Wry>>,
@@ -1121,10 +1143,14 @@ pub async fn export_privacy_bundle(
     let config = state.config.read().clone();
     let audit = state.telemetry.export_audit_log();
     let bundle = serde_json::json!({
+        "format": "avello-backup-v1",
         "browser": "Avello",
         "version": env!("CARGO_PKG_VERSION"),
         "exported_at": audit.exported_at,
         "config": config,
+        "passwords": state.vault.list(),
+        "userscripts": state.userscripts.list(),
+        "extensions": state.extensions.list(),
         "audit_log": audit,
     });
     serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())
@@ -1837,14 +1863,200 @@ pub async fn import_full_avello_backup(
         }
     }
 
+    let mut extensions_added = 0usize;
+    if let Some(ext_val) = val.get("extensions") {
+        if let Ok(exts) = serde_json::from_value::<Vec<crate::extensions::BrowserExtensionRecord>>(ext_val.clone()) {
+            for ext in exts {
+                if ext.kind == "avello_plugin" {
+                    if let Ok(rec) = state.extensions.install_builtin(&ext.id).await {
+                        if !ext.enabled {
+                            let _ = state.extensions.toggle(&rec.id, false).await;
+                        }
+                        extensions_added += 1;
+                    }
+                } else if let Some(cws_id) = ext.source.strip_prefix("cws:") {
+                    if state.extensions.get(&ext.id).is_none() {
+                        if let Ok(rec) = state.extensions.install_from_chrome_web_store(cws_id).await {
+                            if !ext.enabled {
+                                let _ = state.extensions.toggle(&rec.id, false).await;
+                            }
+                            extensions_added += 1;
+                        }
+                    }
+                } else if !ext.install_path.is_empty() && std::path::Path::new(&ext.install_path).is_dir() && state.extensions.get(&ext.id).is_none() {
+                    if let Ok(rec) = state.extensions.install_from_folder(std::path::Path::new(&ext.install_path), &ext.source).await {
+                        sync_extension_to_open_tabs(&state, &rec);
+                        extensions_added += 1;
+                    }
+                }
+            }
+        }
+    }
+
     Ok(serde_json::json!({
         "passwords_added": passwords_added,
         "userscripts_added": userscripts_added,
+        "extensions_added": extensions_added,
         "bookmarks": val.get("bookmarks").cloned().unwrap_or(serde_json::Value::Null),
         "history": val.get("history").cloned().unwrap_or(serde_json::Value::Null),
         "speed_dial": val.get("speed_dial").cloned().unwrap_or(serde_json::Value::Null),
         "workspaces": val.get("workspaces").cloned().unwrap_or(serde_json::Value::Null),
     }))
+}
+
+/// Return non-secret saved login summaries for a website URL so toolbar autofill picker can display accounts.
+#[tauri::command]
+pub async fn get_credentials_summary_for_url(
+    state: State<'_, AppState<tauri::Wry>>,
+    url: String,
+) -> CommandResult<Vec<serde_json::Value>> {
+    let entries = state.vault.credentials_for_url(&url);
+    Ok(entries
+        .into_iter()
+        .map(|e| {
+            serde_json::json!({
+                "id": e.id,
+                "name": e.name,
+                "username": e.username,
+                "origin_url": e.origin_url,
+            })
+        })
+        .collect())
+}
+
+/// Immediately autofill a saved vault credential onto the target tab page.
+#[tauri::command]
+pub async fn trigger_tab_autofill(
+    state: State<'_, AppState<tauri::Wry>>,
+    tab_id: String,
+    url: String,
+    index: Option<usize>,
+) -> CommandResult<usize> {
+    let creds = state.vault.credentials_for_url(&url);
+    if creds.is_empty() {
+        return Ok(0);
+    }
+    let idx = index.unwrap_or(0).min(creds.len() - 1);
+    let script = crate::vault::build_autofill_script(&creds, Some(idx))
+        .ok_or_else(|| "Failed to build autofill script".to_string())?;
+    if let Some(wv) = state.tab_webviews.get(&tab_id) {
+        wv.eval(&script).map_err(|e| e.to_string())?;
+        return Ok(1);
+    }
+    Ok(0)
+}
+
+/// Search or browse Chrome Web Store directly using Avello's built-in SSR parser.
+#[tauri::command]
+pub async fn browse_chrome_web_store(
+    state: State<'_, AppState<tauri::Wry>>,
+    query: Option<String>,
+    category: Option<String>,
+) -> CommandResult<Vec<crate::extensions::ChromeStoreItem>> {
+    state
+        .extensions
+        .browse_chrome_web_store(query.as_deref(), category.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Download a `.crx` extension directly from Google Chrome Web Store and activate it in WebView2.
+#[tauri::command]
+pub async fn install_chrome_web_store_extension(
+    state: State<'_, AppState<tauri::Wry>>,
+    id_or_url: String,
+) -> CommandResult<crate::extensions::BrowserExtensionRecord> {
+    let rec = state
+        .extensions
+        .install_from_chrome_web_store(&id_or_url)
+        .await
+        .map_err(|e| e.to_string())?;
+    sync_extension_to_open_tabs(&state, &rec);
+    Ok(rec)
+}
+
+/// Resolve an installed Chromium extension's `chrome-extension://<id>/<page>` URL (popup or options).
+#[tauri::command]
+pub async fn get_extension_page_url(
+    state: State<'_, AppState<tauri::Wry>>,
+    id: String,
+    kind: String,
+) -> CommandResult<Option<String>> {
+    let Some(ext) = state.extensions.get(&id) else {
+        return Ok(None);
+    };
+    let page = if kind == "popup" {
+        ext.popup_page.clone().or(ext.options_page.clone())
+    } else {
+        ext.options_page.clone().or(ext.popup_page.clone())
+    };
+    let Some(rel_page) = page else {
+        return Ok(None);
+    };
+    let Some(wv2_id) = ext.webview2_id else {
+        return Ok(None);
+    };
+    let clean = rel_page.trim_start_matches('/');
+    Ok(Some(format!("chrome-extension://{}/{}", wv2_id, clean)))
+}
+
+/// Execute an installed `avello_plugin` immediately inside the active tab webview.
+#[tauri::command]
+pub async fn run_avello_plugin_on_tab(
+    state: State<'_, AppState<tauri::Wry>>,
+    extension_id: String,
+    tab_id: String,
+) -> CommandResult<bool> {
+    let Some(script) = state.extensions.build_plugin_script_by_id(&extension_id) else {
+        return Ok(false);
+    };
+    if let Some(wv) = state.tab_webviews.get(&tab_id) {
+        wv.eval(&script).map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Hide the main browser window cleanly into the Windows System Tray for instant reopen.
+#[tauri::command]
+pub async fn hide_to_background(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<()> {
+    if let Some(win) = state.app_handle.get_window("main") {
+        let _ = win.hide();
+        for entry in state.tab_webviews.iter() {
+            let _ = entry.value().hide();
+        }
+        state.tab_view_cache.iter_mut().for_each(|mut c| {
+            c.value_mut().visible = false;
+        });
+    }
+    Ok(())
+}
+
+/// Toggle launching Avello minimized in background tray at Windows startup.
+#[tauri::command]
+pub async fn set_windows_background_autostart(
+    state: State<'_, AppState<tauri::Wry>>,
+    enabled: bool,
+) -> CommandResult<()> {
+    crate::sync_windows_autostart(enabled).map_err(|e| e.to_string())?;
+    let cfg = {
+        let mut c = state.config.write();
+        c.startup.launch_on_login = enabled;
+        c.clone()
+    };
+    cfg.save().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Exit Avello completely (terminating background tray process too).
+#[tauri::command]
+pub async fn exit_avello_completely(
+    app_handle: tauri::AppHandle<tauri::Wry>,
+) -> CommandResult<()> {
+    crate::request_full_exit(&app_handle);
+    Ok(())
 }
 
 /// Register all commands with Tauri
@@ -1924,6 +2136,15 @@ pub fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
             import_bookmarks_html_text,
             export_full_avello_backup,
             import_full_avello_backup,
+            get_credentials_summary_for_url,
+            trigger_tab_autofill,
+            browse_chrome_web_store,
+            install_chrome_web_store_extension,
+            get_extension_page_url,
+            run_avello_plugin_on_tab,
+            hide_to_background,
+            set_windows_background_autostart,
+            exit_avello_completely,
             list_profiles,
             create_profile,
             delete_profile,

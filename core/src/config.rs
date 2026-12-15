@@ -558,6 +558,10 @@ pub struct PrivacyConfig {
     /// Custom EasyList / Adblock Plus rules
     #[serde(default)]
     pub adblock_custom_rules: Vec<String>,
+
+    /// Website password autofill from DPAPI vault
+    #[serde(default = "default_true")]
+    pub autofill_passwords: bool,
 }
 
 fn default_doh_provider() -> String {
@@ -591,6 +595,14 @@ pub struct StartupConfig {
     /// Start fullscreen
     #[serde(default)]
     pub fullscreen: bool,
+
+    /// Keep lightweight background tray process alive for instant startup
+    #[serde(default = "default_true")]
+    pub background_mode: bool,
+
+    /// Auto-start minimized in background tray at Windows login
+    #[serde(default)]
+    pub launch_on_login: bool,
 }
 
 fn default_startup_behavior() -> StartupBehavior {
@@ -957,6 +969,7 @@ impl Default for PrivacyConfig {
             adblock_enabled: true,
             adblock_whitelist: vec![],
             adblock_custom_rules: vec![],
+            autofill_passwords: true,
         }
     }
 }
@@ -970,6 +983,8 @@ impl Default for StartupConfig {
             devtools: false,
             maximized: false,
             fullscreen: false,
+            background_mode: true,
+            launch_on_login: false,
         }
     }
 }
@@ -1066,11 +1081,14 @@ impl Config {
             .set_default("privacy.doh_provider", "https://cloudflare-dns.com/dns-query")?
             .set_default("privacy.clear_on_exit", false)?
             .set_default("privacy.adblock_enabled", true)?
+            .set_default("privacy.autofill_passwords", true)?
             .set_default("startup.behavior", "restore")?
             .set_default("startup.homepage", "https://start.duckduckgo.com")?
             .set_default("startup.devtools", false)?
             .set_default("startup.maximized", false)?
             .set_default("startup.fullscreen", false)?
+            .set_default("startup.background_mode", true)?
+            .set_default("startup.launch_on_login", false)?
             .set_default("advanced.hardware_acceleration", true)?
             .set_default("advanced.webrtc_enabled", true)?
             .set_default("advanced.webrtc_ip_policy", "default")?
@@ -1221,10 +1239,13 @@ impl Config {
             "privacy.adblock_enabled" => serde_json::to_value(self.privacy.adblock_enabled)?,
             "privacy.adblock_whitelist" => serde_json::to_value(&self.privacy.adblock_whitelist)?,
             "privacy.adblock_custom_rules" => serde_json::to_value(&self.privacy.adblock_custom_rules)?,
+            "privacy.autofill_passwords" => serde_json::to_value(self.privacy.autofill_passwords)?,
             "startup.behavior" => serde_json::to_value(self.startup.behavior)?,
             "startup.homepage" => serde_json::to_value(&self.startup.homepage)?,
             "startup.startup_tabs" => serde_json::to_value(&self.startup.startup_tabs)?,
             "startup.devtools" => serde_json::to_value(self.startup.devtools)?,
+            "startup.background_mode" => serde_json::to_value(self.startup.background_mode)?,
+            "startup.launch_on_login" => serde_json::to_value(self.startup.launch_on_login)?,
             "advanced.hardware_acceleration" => serde_json::to_value(self.advanced.hardware_acceleration)?,
             "advanced.webrtc_enabled" => serde_json::to_value(self.advanced.webrtc_enabled)?,
             "advanced.webrtc_ip_policy" => serde_json::to_value(self.advanced.webrtc_ip_policy)?,
@@ -1298,10 +1319,13 @@ impl Config {
             "privacy.adblock_enabled" => self.privacy.adblock_enabled = serde_json::from_value(value)?,
             "privacy.adblock_whitelist" => self.privacy.adblock_whitelist = serde_json::from_value(value)?,
             "privacy.adblock_custom_rules" => self.privacy.adblock_custom_rules = serde_json::from_value(value)?,
+            "privacy.autofill_passwords" => self.privacy.autofill_passwords = serde_json::from_value(value)?,
             "startup.behavior" => self.startup.behavior = serde_json::from_value(value)?,
             "startup.homepage" => self.startup.homepage = serde_json::from_value(value)?,
             "startup.startup_tabs" => self.startup.startup_tabs = serde_json::from_value(value)?,
             "startup.devtools" => self.startup.devtools = serde_json::from_value(value)?,
+            "startup.background_mode" => self.startup.background_mode = serde_json::from_value(value)?,
+            "startup.launch_on_login" => self.startup.launch_on_login = serde_json::from_value(value)?,
             "advanced.hardware_acceleration" => self.advanced.hardware_acceleration = serde_json::from_value(value)?,
             "advanced.webrtc_enabled" => self.advanced.webrtc_enabled = serde_json::from_value(value)?,
             "advanced.webrtc_ip_policy" => self.advanced.webrtc_ip_policy = serde_json::from_value(value)?,

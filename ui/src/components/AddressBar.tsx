@@ -22,8 +22,10 @@ import {
   BookOpen,
   Shield,
   ShieldCheck,
+  KeyRound,
 } from 'lucide-react';
 import clsx from 'clsx';
+import { SiteCredentialSummary } from '../types/browser';
 
 interface Tab {
   id: string;
@@ -97,34 +99,45 @@ export const AddressBar: React.FC<AddressBarProps> = ({
   const [selectedIndex, setSelectedIndex] = useState(-1);
   const [shieldsOpen, setShieldsOpen] = useState(false);
   const [shieldsInfo, setShieldsInfo] = useState<SiteShieldsSnapshot | null>(null);
+  const [autofillOpen, setAutofillOpen] = useState(false);
+  const [siteCreds, setSiteCreds] = useState<SiteCredentialSummary[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const suggestionsRef = useRef<HTMLDivElement>(null);
   const shieldsRef = useRef<HTMLDivElement>(null);
 
-  // Sync input with tab URL
+  // Sync input with tab URL and fetch matching vault credential summaries
   useEffect(() => {
     if (tab && !focused) {
       const isNewTab = tab.url === 'about:newtab' || tab.url === 'about:blank';
       setInputValue(isNewTab ? '' : tab.url);
     }
     setShieldsOpen(false);
+    setAutofillOpen(false);
+    if (tab?.url && (tab.url.startsWith('https://') || tab.url.startsWith('http://'))) {
+      invoke<SiteCredentialSummary[]>('get_credentials_summary_for_url', { url: tab.url })
+        .then(setSiteCreds)
+        .catch(() => setSiteCreds([]));
+    } else {
+      setSiteCreds([]);
+    }
   }, [tab, focused]);
 
   // Notify parent when dropdown or popover visibility changes so native webview doesn't overlap it
   useEffect(() => {
-    onDropdownOpenChange?.((focused && suggestions.length > 0) || shieldsOpen);
-  }, [focused, suggestions.length, shieldsOpen, onDropdownOpenChange]);
+    onDropdownOpenChange?.((focused && suggestions.length > 0) || shieldsOpen || autofillOpen);
+  }, [focused, suggestions.length, shieldsOpen, autofillOpen, onDropdownOpenChange]);
 
   useEffect(() => {
-    if (!shieldsOpen) return;
+    if (!shieldsOpen && !autofillOpen) return;
     const handleOutside = (e: MouseEvent) => {
       if (shieldsRef.current && !shieldsRef.current.contains(e.target as Node)) {
         setShieldsOpen(false);
+        setAutofillOpen(false);
       }
     };
     window.addEventListener('mousedown', handleOutside);
     return () => window.removeEventListener('mousedown', handleOutside);
-  }, [shieldsOpen]);
+  }, [shieldsOpen, autofillOpen]);
 
   // Generate suggestions based on input
   useEffect(() => {
@@ -347,6 +360,23 @@ export const AddressBar: React.FC<AddressBarProps> = ({
           </div>
         )}
 
+        {/* Site Saved Passwords Autofill Trigger */}
+        {!isInternal && siteCreds.length > 0 && (
+          <button
+            type="button"
+            className="address-bar-autofill-btn"
+            onClick={() => {
+              setShieldsOpen(false);
+              setAutofillOpen(v => !v);
+            }}
+            title={`Автозаполнение Avello Vault (логинов: ${siteCreds.length})`}
+            aria-label="Password autofill"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>{siteCreds.length}</span>
+          </button>
+        )}
+
         {/* Reader Mode Button */}
         {!isInternal && onToggleReaderMode && (
           <button
@@ -428,6 +458,39 @@ export const AddressBar: React.FC<AddressBarProps> = ({
               {suggestion.type === 'url' && (
                 <ExternalLink className="w-4 h-4 text-muted ml-auto" />
               )}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Site Password Autofill Popover */}
+      {autofillOpen && tab && siteCreds.length > 0 && (
+        <div className="autofill-popover" role="dialog" aria-label="Автозаполнение паролей">
+          <div className="privacy-section-header" style={{ marginBottom: 4 }}>
+            <span className="vision-card-title" style={{ fontSize: '0.82rem' }}>
+              <KeyRound className="w-3.5 h-3.5 text-success" />
+              <span>Автозаполнение ({siteCreds.length})</span>
+            </span>
+          </div>
+          {siteCreds.map((cred, idx) => (
+            <button
+              key={cred.id}
+              type="button"
+              className="autofill-cred-row"
+              onClick={async () => {
+                await invoke('trigger_tab_autofill', {
+                  tabId: tab.id,
+                  url: tab.url,
+                  index: idx,
+                }).catch(() => {});
+                setAutofillOpen(false);
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div className="text-sm font-semibold truncate">{cred.username || '(без логина)'}</div>
+                <div className="text-xs text-muted truncate">{cred.name || cred.origin_url}</div>
+              </div>
+              <span className="vision-tag-pill is-accent">Вставить</span>
             </button>
           ))}
         </div>

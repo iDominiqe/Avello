@@ -88,6 +88,7 @@ export interface PrivacyConfig {
   clear_on_exit_types: string[];
   adblock_enabled?: boolean;
   adblock_whitelist?: string[];
+  autofill_passwords?: boolean;
 }
 
 export interface StartupConfig {
@@ -97,6 +98,8 @@ export interface StartupConfig {
   devtools: boolean;
   maximized: boolean;
   fullscreen: boolean;
+  background_mode?: boolean;
+  launch_on_login?: boolean;
 }
 
 export interface ProxyConfig {
@@ -531,6 +534,30 @@ export interface SavedPasswordEntry {
   source_browser: string;
   created_at: number;
   updated_at: number;
+}
+
+export interface ChromeStoreItem {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  icon_url: string;
+  banner_url: string;
+  rating: number;
+  rating_count: number;
+  users_label: string;
+  category: string;
+  store_url: string;
+  author_url: string;
+  installed: boolean;
+  enabled: boolean;
+}
+
+export interface SiteCredentialSummary {
+  id: string;
+  name: string;
+  username: string;
+  origin_url: string;
 }
 
 // ============================================================================

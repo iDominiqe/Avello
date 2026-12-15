@@ -5,7 +5,7 @@
 // ============================================================================
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { switchProfile } from '../hooks/useLibrary';
+import { switchProfile, speedDialKey } from '../hooks/useLibrary';
 import { PerformanceMonitor } from './PerformanceMonitor';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
@@ -27,6 +27,8 @@ import {
   AlertTriangle,
   Puzzle,
   ArrowLeftRight,
+  Power,
+  EyeOff,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { ThemeEditor } from './ThemeEditor';
@@ -84,6 +86,9 @@ interface SettingsModalProps {
     speed_dial?: unknown;
     workspaces?: Workspace[] | null;
   }) => void;
+  onNavigateUrl?: (url: string) => void;
+  onExtensionsUpdated?: () => void;
+  initialExtensionsSubTab?: 'installed' | 'cws' | 'catalog' | 'browsers' | 'userscripts';
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -102,6 +107,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onImportBookmarks = () => 0,
   onImportHistory = () => 0,
   onRestoreBackup,
+  onNavigateUrl,
+  onExtensionsUpdated,
+  initialExtensionsSubTab = 'installed',
 }) => {
   const [activeSection, setActiveSection] = useState(initialSection);
   const [extCount, setExtCount] = useState(0);
@@ -196,36 +204,70 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleExportConfig = async () => {
     try {
-      const configJson = JSON.stringify(config, null, 2);
-      const blob = new Blob([configJson], { type: 'application/json' });
+      let speedDial: unknown = [];
+      try {
+        const raw = localStorage.getItem(speedDialKey());
+        if (raw) speedDial = JSON.parse(raw);
+      } catch {
+        speedDial = [];
+      }
+      const backupJson = await invoke<string>('export_full_avello_backup', {
+        bookmarks,
+        history,
+        speedDial,
+        workspaces,
+      });
+      const blob = new Blob([backupJson], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `avello-config-${Date.now()}.json`;
+      a.download = `avello-data-passwords-${Date.now()}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      showToast('Конфигурация экспортирована');
+      showToast('Данные, настройки и пароли экспортированы');
     } catch (e) {
-      console.error('Failed to export config:', e);
+      console.error('Failed to export backup:', e);
     }
   };
 
   const handleImportConfig = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
+    event.target.value = '';
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
       try {
-        const importedConfig = JSON.parse(e.target?.result as string);
-        Object.entries(importedConfig).forEach(([section, values]) => {
-          Object.entries(values as Record<string, any>).forEach(([key, value]) => {
-            updateConfig(`${section}.${key}`, value);
+        const raw = String(e.target?.result || '');
+        const parsed = JSON.parse(raw);
+        if (parsed && (parsed.format === 'avello-backup-v1' || parsed.passwords || parsed.config)) {
+          const res = await invoke<{
+            passwords_added: number;
+            userscripts_added: number;
+            extensions_added?: number;
+            bookmarks?: BookmarkItem[] | null;
+            history?: HistoryEntry[] | null;
+            speed_dial?: unknown;
+            workspaces?: Workspace[] | null;
+          }>('import_full_avello_backup', { jsonText: raw });
+          onRestoreBackup?.(res);
+          refreshCounts();
+          onExtensionsUpdated?.();
+          await onReloadConfig?.();
+          showToast(`Восстановлено (паролей +${res.passwords_added})`);
+        } else if (parsed && typeof parsed === 'object') {
+          Object.entries(parsed).forEach(([section, values]) => {
+            if (values && typeof values === 'object') {
+              Object.entries(values as Record<string, any>).forEach(([key, value]) => {
+                updateConfig(`${section}.${key}`, value);
+              });
+            }
           });
-        });
-        showToast('Конфигурация применена');
+          showToast('Конфигурация применена');
+        }
       } catch (err) {
-        console.error('Failed to import config:', err);
+        console.error('Failed to import config/backup:', err);
+        showToast('Не удалось импортировать файл');
       }
     };
     reader.readAsText(file);
@@ -286,12 +328,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="button"
                 className="vision-sidebar-mini-btn"
                 onClick={handleExportConfig}
-                title="Экспорт настроек"
+                title="Экспорт всех данных, паролей и настроек"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Экспорт</span>
               </button>
-              <label className="vision-sidebar-mini-btn" title="Импорт настроек">
+              <label className="vision-sidebar-mini-btn" title="Импорт данных, паролей и настроек (.json)">
                 <Upload className="w-3.5 h-3.5" />
                 <span>Импорт</span>
                 <input type="file" accept=".json" onChange={handleImportConfig} style={{ display: 'none' }} />
@@ -322,10 +364,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {activeSection === 'layout' && (
               <LayoutSettings config={config} updateConfig={updateConfig} onNotify={showToast} />
             )}
-            {activeSection === 'privacy' && <PrivacySettings />}
+            {activeSection === 'privacy' && (
+              <PrivacySettings
+                autofillPasswords={config.privacy.autofill_passwords ?? true}
+                onToggleAutofill={val => {
+                  updateConfig('privacy.autofill_passwords', val);
+                  showToast(val ? 'Автозаполнение паролей включено' : 'Автозаполнение паролей выключено');
+                }}
+                onPasswordsRestored={refreshCounts}
+                onRestoreBackup={onRestoreBackup}
+                onReloadConfig={onReloadConfig}
+                onNotify={showToast}
+              />
+            )}
             {activeSection === 'extensions' && (
               <ExtensionsPanel
-                onCountChanged={setExtCount}
+                initialSubTab={initialExtensionsSubTab}
+                onCountChanged={count => {
+                  setExtCount(count);
+                  onExtensionsUpdated?.();
+                }}
+                onNavigateUrl={url => {
+                  onNavigateUrl?.(url);
+                  onClose();
+                }}
                 onNotify={showToast}
               />
             )}
@@ -481,6 +543,77 @@ const GeneralSettings: React.FC<{
               <option value="ru">Русский</option>
               <option value="en">English</option>
             </select>
+          </div>
+        </div>
+      </div>
+
+      <div className="vision-glass-card">
+        <h4 className="vision-card-title">Быстрый запуск и работа в фоне</h4>
+        <p className="vision-hero-subtitle" style={{ marginTop: 4 }}>
+          Удерживает лёгкий процесс Avello в системном трее Windows, чтобы браузер открывался мгновенно.
+        </p>
+        <div className="settings-group" style={{ marginTop: 10 }}>
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Быстрое открытие (работа в фоне)</span>
+              <span className="settings-row-description">
+                При закрытии окна Avello сворачивается в трей вместо полного завершения
+              </span>
+            </div>
+            <div className="settings-row-control">
+              <label className="vision-switch">
+                <input
+                  type="checkbox"
+                  checked={config.startup.background_mode ?? true}
+                  onChange={e => setAndNotify('startup.background_mode', e.target.checked)}
+                />
+                <span className="vision-switch-track" />
+              </label>
+            </div>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Автозапуск в фоне при входе в Windows</span>
+              <span className="settings-row-description">
+                Тихий предзапуск в трее при старте системы без открытия окна
+              </span>
+            </div>
+            <div className="settings-row-control">
+              <label className="vision-switch">
+                <input
+                  type="checkbox"
+                  checked={config.startup.launch_on_login ?? false}
+                  onChange={e => {
+                    const checked = e.target.checked;
+                    updateConfig('startup.launch_on_login', checked);
+                    invoke('set_windows_background_autostart', { enabled: checked }).catch(() => {});
+                    onNotify?.(checked ? 'Фоновый автозапуск Windows включён' : 'Автозапуск Windows выключен');
+                  }}
+                />
+                <span className="vision-switch-track" />
+              </label>
+            </div>
+          </div>
+
+          <div className="vision-hero-actions" style={{ paddingTop: 8 }}>
+            <button
+              type="button"
+              className="vision-pill-btn"
+              onClick={() => invoke('hide_to_background').catch(() => {})}
+            >
+              <EyeOff className="w-4 h-4" />
+              <span>Свернуть в фон</span>
+            </button>
+            <button
+              type="button"
+              className="vision-pill-btn"
+              style={{ color: '#fca5a5', borderColor: 'rgba(239, 68, 68, 0.32)' }}
+              onClick={() => invoke('exit_avello_completely').catch(() => {})}
+            >
+              <Power className="w-4 h-4" />
+              <span>Выгрузить полностью</span>
+            </button>
           </div>
         </div>
       </div>
@@ -1223,6 +1356,21 @@ const PerformanceSettings: React.FC<{
               <option value="4">4 потока</option>
               <option value="8">8 потоков</option>
             </select>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Быстрое открытие браузера (фоновый предзапуск)</span>
+              <span className="settings-row-description">Держит тёплый процесс WebView2 в трее для мгновенного старта</span>
+            </div>
+            <label className="vision-switch">
+              <input
+                type="checkbox"
+                checked={config.startup.background_mode ?? true}
+                onChange={e => updateConfig('startup.background_mode', e.target.checked)}
+              />
+              <span className="vision-switch-track" />
+            </label>
           </div>
 
           <div className="settings-row">

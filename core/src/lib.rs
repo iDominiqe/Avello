@@ -34,10 +34,84 @@ pub mod win_interop;
 /// Type alias for crate-level Result
 pub type Result<T> = anyhow::Result<T>;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Listener, Manager, Runtime};
 use tracing::{debug, error, info};
+
+/// Set to `true` only when the user explicitly requests full exit from Tray / Settings.
+pub static FORCE_EXIT_APP: AtomicBool = AtomicBool::new(false);
+
+/// Synchronize Windows Login Registry Run key (`HKCU\...\Run\Avello`) for instant background launch.
+pub fn sync_windows_autostart(enabled: bool) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if enabled {
+            let exe = std::env::current_exe()?;
+            let cmd_val = format!("\"{}\" --background", exe.display());
+            let status = std::process::Command::new("reg")
+                .args(["add", run_key, "/v", "Avello", "/t", "REG_SZ", "/d", &cmd_val, "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()?;
+            if !status.success() {
+                return Err(anyhow::anyhow!("Не удалось обновить автозапуск Windows (reg exit {:?})", status.code()));
+            }
+        } else {
+            let _ = std::process::Command::new("reg")
+                .args(["delete", run_key, "/v", "Avello", "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
+    }
+    Ok(())
+}
+
+/// Request complete shutdown of Avello (bypassing background tray hide).
+pub fn request_full_exit<R: Runtime>(app_handle: &tauri::AppHandle<R>) {
+    FORCE_EXIT_APP.store(true, Ordering::SeqCst);
+    cleanup_on_full_exit(app_handle);
+    app_handle.exit(0);
+}
+
+fn cleanup_on_full_exit<R: Runtime>(app_handle: &tauri::AppHandle<R>) {
+    let clear_on_exit = app_handle
+        .try_state::<AppState<R>>()
+        .map(|s| s.config.read().privacy.clear_on_exit)
+        .unwrap_or(false);
+    if clear_on_exit {
+        if let Some(state) = app_handle.try_state::<AppState<R>>() {
+            for entry in state.tab_webviews.iter() {
+                let _ = entry.value().clear_all_browsing_data();
+            }
+            if let Ok(profile) = state.active_profile() {
+                let path = session::profile_session_path(&profile);
+                let _ = std::fs::remove_file(path);
+                let _ = library::write(&profile.path.join("avello.sqlite"), "history", &[], &[]);
+            }
+            let fav = Arc::clone(&state.favicons);
+            tauri::async_runtime::spawn(async move { fav.clear().await; });
+        }
+    }
+}
+
+fn restore_main_window<R: Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(window) = app.get_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        let _ = app.emit("avello-window-restored", true);
+    }
+}
 
 use chromium_fallback::EngineRuntimeStatus;
 use config::{Config, PerformanceMode};
@@ -279,6 +353,7 @@ fn read_preboot_flags() -> (PerformanceMode, bool, u32, u32, bool, String) {
 /// Run the Tauri browser application with the given context
 pub fn run(context: tauri::Context<tauri::Wry>) -> tauri::Result<()> {
     let self_test = std::env::args_os().any(|arg| arg == "--self-test");
+    let start_background = !self_test && std::env::args_os().any(|arg| arg == "--background");
     if self_test {
         let dir = std::env::temp_dir().join(format!("avello-check-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).expect("Cannot create isolated profile");
@@ -322,11 +397,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) -> tauri::Result<()> {
         .plugin(tauri_plugin_updater::Builder::new().build());
     let builder = if self_test { builder } else {
         builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            restore_main_window(app);
         }))
         .plugin(
             tauri_plugin_window_state::Builder::new()
@@ -375,7 +446,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) -> tauri::Result<()> {
                 .min_inner_size(800.0, 600.0)
                 .background_color(tauri::window::Color(9, 13, 22, 255))
                 .decorations(false)
-                .visible(!self_test)
+                .visible(!self_test && !start_background)
                 .resizable(true);
             if let Some(icon) = app_handle.default_window_icon().cloned() {
                 win_builder = win_builder.icon(icon)?;
@@ -404,6 +475,11 @@ pub fn run(context: tauri::Context<tauri::Wry>) -> tauri::Result<()> {
 
             setup_window_handlers(&main_window, app_handle.clone());
             if !self_test {
+                if let Err(err) = setup_system_tray(&app_handle) {
+                    debug!("System tray setup skipped: {}", err);
+                }
+            }
+            if !self_test && !start_background {
                 let _ = main_window.unminimize();
                 let _ = main_window.show();
                 let _ = main_window.set_focus();
@@ -508,29 +584,79 @@ fn setup_window_handlers<R: Runtime>(window: &tauri::Window<R>, app_handle: taur
                     }),
                 );
             }
-            tauri::WindowEvent::CloseRequested { .. } => {
-                let clear_on_exit = app_handle
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                if FORCE_EXIT_APP.load(Ordering::SeqCst) {
+                    cleanup_on_full_exit(&app_handle);
+                    return;
+                }
+                let bg_mode = app_handle
                     .try_state::<AppState<R>>()
-                    .map(|s| s.config.read().privacy.clear_on_exit)
-                    .unwrap_or(false);
-                if clear_on_exit {
+                    .map(|s| s.config.read().startup.background_mode)
+                    .unwrap_or(true);
+                if bg_mode && !config::TEST_ROOT.get().is_some() {
+                    api.prevent_close();
+                    let _ = window_clone.hide();
                     if let Some(state) = app_handle.try_state::<AppState<R>>() {
                         for entry in state.tab_webviews.iter() {
-                            let _ = entry.value().clear_all_browsing_data();
+                            let _ = entry.value().hide();
                         }
-                        if let Ok(profile) = state.active_profile() {
-                            let path = session::profile_session_path(&profile);
-                            let _ = std::fs::remove_file(path);
-                            let _ = library::write(&profile.path.join("avello.sqlite"), "history", &[], &[]);
-                        }
-                        let fav = Arc::clone(&state.favicons);
-                        tauri::async_runtime::spawn(async move { fav.clear().await; });
+                        state.tab_view_cache.iter_mut().for_each(|mut c| {
+                            c.value_mut().visible = false;
+                        });
                     }
+                    let _ = app_handle.emit("avello-entered-background", true);
+                } else {
+                    cleanup_on_full_exit(&app_handle);
                 }
             }
             _ => {}
         }
     });
+}
+
+/// Set up lightweight Windows System Tray icon & menu for instant background opening.
+fn setup_system_tray<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
+    let open_item = MenuItem::with_id(app, "tray_open", "Открыть Avello", true, None::<&str>)?;
+    let new_tab_item = MenuItem::with_id(app, "tray_new_tab", "Новая вкладка", true, None::<&str>)?;
+    let incognito_item = MenuItem::with_id(app, "tray_incognito", "Окно инкогнито", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "tray_quit", "Выйти полностью", true, None::<&str>)?;
+
+    let menu = Menu::with_items(app, &[&open_item, &new_tab_item, &incognito_item, &sep, &quit_item])?;
+
+    let mut tray_builder = TrayIconBuilder::with_id("avello-tray")
+        .menu(&menu)
+        .tooltip("Avello Browser — быстрый запуск")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "tray_open" => restore_main_window(app),
+            "tray_new_tab" => {
+                restore_main_window(app);
+                let _ = app.emit("tray-new-tab", true);
+            }
+            "tray_incognito" => {
+                restore_main_window(app);
+                let _ = app.emit("tray-incognito", true);
+            }
+            "tray_quit" => request_full_exit(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                restore_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        tray_builder = tray_builder.icon(icon);
+    }
+    let _tray = tray_builder.build(app)?;
+    Ok(())
 }
 
 /// Handle window events

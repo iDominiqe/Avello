@@ -25,6 +25,7 @@ const SettingsModal = React.lazy(() => import('./components/SettingsModal').then
 import { PageLoadIndicator } from './components/PageLoadIndicator';
 import { AddressBar } from './components/AddressBar';
 import { VisionDock } from './components/VisionDock';
+import { ExtensionsToolbarMenu } from './components/ExtensionsPopover';
 import { AvelloLogo } from './components/AvelloLogo';
 import { CommandPalette, CommandPaletteAction } from './components/CommandPalette';
 import { FindBar } from './components/FindBar';
@@ -455,6 +456,9 @@ export const App: React.FC = () => {
   const [visionDockExpanded, setVisionDockExpanded] = useState(false);
   const [visionDockHovered, setVisionDockHovered] = useState(false);
   const [visionMenuOpen, setVisionMenuOpen] = useState(false);
+  const [extensionsPopoverOpen, setExtensionsPopoverOpen] = useState(false);
+  const [extensionsSubTab, setExtensionsSubTab] = useState<'installed' | 'cws'>('installed');
+  const [extRefreshSignal, setExtRefreshSignal] = useState(0);
   const [adblockStats, setAdblockStats] = useState<{ enabled: boolean; blocked_count: number }>({
     enabled: true,
     blocked_count: 0,
@@ -587,6 +591,7 @@ export const App: React.FC = () => {
     settingsOpen ||
     addressDropdownOpen ||
     visionMenuOpen ||
+    extensionsPopoverOpen ||
     commandPaletteOpen ||
     readerArticle !== null ||
     tabContextMenu !== null ||
@@ -736,12 +741,17 @@ export const App: React.FC = () => {
       setIsMaximized(Boolean(event.payload));
       handleDomResize();
     });
+    const stopRestore = listen<boolean>('avello-window-restored', () => {
+      lastViewportSigRef.current = '';
+      onResize.current();
+    });
 
     return () => {
       ro.disconnect();
       window.removeEventListener('resize', handleDomResize);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       void stop.then(unlisten => unlisten());
+      void stopRestore.then(unlisten => unlisten());
     };
   }, [ready]);
 
@@ -1058,7 +1068,7 @@ export const App: React.FC = () => {
         y: rect.y,
         width: rect.width,
         height: rect.height,
-        visible: !settingsOpen && !addressDropdownOpen && !visionMenuOpen,
+        visible: !settingsOpen && !addressDropdownOpen && !visionMenuOpen && !extensionsPopoverOpen,
         zoom,
         incognito: target.incognito,
         keepVisibleTabIds: getKeepVisibleTabIds(),
@@ -1068,7 +1078,7 @@ export const App: React.FC = () => {
         prev.map(t => (t.id === id ? { ...t, lastAccessedAt: now } : t))
       );
     }
-  }, [tabs, computePaneRect, getViewportRect, getKeepVisibleTabIds, settingsOpen, addressDropdownOpen, visionMenuOpen, zoom]);
+  }, [tabs, computePaneRect, getViewportRect, getKeepVisibleTabIds, settingsOpen, addressDropdownOpen, visionMenuOpen, extensionsPopoverOpen, zoom]);
 
   const handleToggleMaximize = useCallback(async () => {
     const win = getCurrentWindow();
@@ -1368,10 +1378,64 @@ export const App: React.FC = () => {
     setActiveTabId(newTabId);
   }, [windowState, tabs.length, activeWorkspaceId]);
 
-  const openSettingsSection = useCallback((section = 'general') => {
+  const openSettingsSection = useCallback((section = 'general', extTab: 'installed' | 'cws' = 'installed') => {
+    setExtensionsSubTab(extTab);
     setSettingsSection(section);
     setSettingsOpen(true);
   }, []);
+
+  const openUrlInNewTab = useCallback((targetUrl: string) => {
+    const newTabId = crypto.randomUUID();
+    let title = 'Расширение';
+    try {
+      title = new URL(targetUrl).hostname || 'Расширение';
+    } catch {
+      title = targetUrl;
+    }
+    setTabs(prev => [
+      ...prev,
+      {
+        id: newTabId,
+        windowId: windowState?.id || 'main',
+        url: targetUrl,
+        title,
+        loading: true,
+        pinned: false,
+        muted: false,
+        incognito: false,
+        workspaceId: activeWorkspaceId,
+        lastAccessedAt: Date.now(),
+        index: prev.length,
+      },
+    ]);
+    setActiveTabId(newTabId);
+    const rect = getViewportRect();
+    invoke('navigate_tab', {
+      tabId: newTabId,
+      url: targetUrl,
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+      visible: true,
+      zoom,
+      incognito: false,
+      keepVisibleTabIds: getKeepVisibleTabIds(),
+    }).catch(err => console.warn('openUrlInNewTab failed:', err));
+  }, [windowState, activeWorkspaceId, getViewportRect, zoom, getKeepVisibleTabIds]);
+
+  useEffect(() => {
+    const u1 = listen('tray-new-tab', () => {
+      void handleNewTab();
+    });
+    const u2 = listen('tray-incognito', () => {
+      void handleIncognito();
+    });
+    return () => {
+      void u1.then(fn => fn());
+      void u2.then(fn => fn());
+    };
+  }, [handleNewTab, handleIncognito]);
 
   const openSidebarPanel = useCallback((panel: string) => {
     setSidebarOpen(prev => {
@@ -2063,6 +2127,9 @@ export const App: React.FC = () => {
         onImportBookmarks={handleImportBookmarks}
         onImportHistory={handleImportHistory}
         onRestoreBackup={handleRestoreBackup}
+        onNavigateUrl={openUrlInNewTab}
+        onExtensionsUpdated={() => setExtRefreshSignal(s => s + 1)}
+        initialExtensionsSubTab={extensionsSubTab}
       />
       </React.Suspense>}
 
@@ -2387,6 +2454,16 @@ export const App: React.FC = () => {
               </div>
             </div>
 
+            <ExtensionsToolbarMenu
+              activeTabId={activeTabId}
+              isWebTab={isWebTab}
+              refreshSignal={extRefreshSignal}
+              variant="vision"
+              onOpenChange={setExtensionsPopoverOpen}
+              onNavigateUrl={openUrlInNewTab}
+              onOpenExtensionsSettings={sub => openSettingsSection('extensions', sub || 'installed')}
+            />
+
             {config.layout.window_controls === 'right' && windowControlsNode}
           </header>
         )}
@@ -2441,6 +2518,9 @@ export const App: React.FC = () => {
             splitEnabled={activeSplit}
             onToggleSplitView={() => handleToggleSplitView('horizontal')}
             onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+            extensionsRefreshSignal={extRefreshSignal}
+            onExtensionsMenuOpenChange={setExtensionsPopoverOpen}
+            onOpenExtensionsSubTab={sub => openSettingsSection('extensions', sub || 'installed')}
           />
         )}
 

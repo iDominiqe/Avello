@@ -1,7 +1,8 @@
 // ============================================================================
 // Extensions & Plugins Panel Component
-// Native WebView2 Chromium extensions (.zip/.crx/unpacked), browser extension
-// importer, curated 1-click Avello plugins, and custom JS userscripts.
+// Includes Installed Extensions (with Open Popup/Settings), Google Chrome Web Store
+// Live Parser + CRX3 Installer in VisionOS style, Avello Plugins, Browser Importer,
+// and Custom Userscripts.
 // ============================================================================
 
 import React, { useCallback, useEffect, useState } from 'react';
@@ -19,27 +20,46 @@ import {
   CheckCircle2,
   Shield,
   Edit2,
+  Store,
+  Search,
+  Star,
+  ExternalLink,
+  SlidersHorizontal,
+  Play,
 } from 'lucide-react';
 import clsx from 'clsx';
 import {
   BrowserExtensionRecord,
   BuiltinPluginCatalogEntry,
+  ChromeStoreItem,
   DiscoveredBrowserExtension,
   Userscript,
 } from '../types/browser';
 
 interface ExtensionsPanelProps {
+  initialSubTab?: ExtensionsSubTab;
   onCountChanged?: (count: number) => void;
+  onNavigateUrl?: (url: string) => void;
   onNotify?: (message: string) => void;
 }
 
-type ExtensionsSubTab = 'installed' | 'catalog' | 'browsers' | 'userscripts';
+export type ExtensionsSubTab = 'installed' | 'cws' | 'catalog' | 'browsers' | 'userscripts';
+
+const CWS_CATEGORIES = [
+  { id: 'popular', label: 'Популярные' },
+  { id: 'privacy', label: 'Приватность' },
+  { id: 'productivity', label: 'Продуктивность' },
+  { id: 'developer', label: 'Разработка' },
+  { id: 'accessibility', label: 'Темы и удобство' },
+];
 
 export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
+  initialSubTab = 'installed',
   onCountChanged,
+  onNavigateUrl,
   onNotify,
 }) => {
-  const [subTab, setSubTab] = useState<ExtensionsSubTab>('installed');
+  const [subTab, setSubTab] = useState<ExtensionsSubTab>(initialSubTab);
   const [extensions, setExtensions] = useState<BrowserExtensionRecord[]>([]);
   const [catalog, setCatalog] = useState<BuiltinPluginCatalogEntry[]>([]);
   const [externalExts, setExternalExts] = useState<DiscoveredBrowserExtension[]>([]);
@@ -48,12 +68,23 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Google Chrome Web Store live parser state
+  const [cwsQuery, setCwsQuery] = useState('');
+  const [cwsCategory, setCwsCategory] = useState('popular');
+  const [cwsItems, setCwsItems] = useState<ChromeStoreItem[]>([]);
+  const [cwsLoading, setCwsLoading] = useState(false);
+  const [cwsLoadedOnce, setCwsLoadedOnce] = useState(false);
+
   // Userscript editor state
   const [addingScript, setAddingScript] = useState(false);
   const [editingScript, setEditingScript] = useState<Userscript | null>(null);
   const [scriptName, setScriptName] = useState('');
   const [scriptMatches, setScriptMatches] = useState('*://*/*');
   const [scriptCode, setScriptCode] = useState('');
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -75,6 +106,32 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
     refreshAll();
   }, [refreshAll]);
 
+  const loadChromeStore = useCallback(
+    async (queryOverride?: string, catOverride?: string) => {
+      setCwsLoading(true);
+      setErrorMsg(null);
+      try {
+        const items = await invoke<ChromeStoreItem[]>('browse_chrome_web_store', {
+          query: (queryOverride ?? cwsQuery).trim() || null,
+          category: catOverride ?? cwsCategory,
+        });
+        setCwsItems(items);
+        setCwsLoadedOnce(true);
+      } catch (e: any) {
+        setErrorMsg(String(e || 'Не удалось загрузить каталог Chrome Web Store'));
+      } finally {
+        setCwsLoading(false);
+      }
+    },
+    [cwsQuery, cwsCategory]
+  );
+
+  useEffect(() => {
+    if (subTab === 'cws' && !cwsLoadedOnce) {
+      void loadChromeStore('', cwsCategory);
+    }
+  }, [subTab, cwsLoadedOnce, cwsCategory, loadChromeStore]);
+
   const scanExternal = useCallback(async () => {
     setScanningExternal(true);
     setErrorMsg(null);
@@ -90,9 +147,52 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
 
   useEffect(() => {
     if (subTab === 'browsers' && externalExts.length === 0) {
-      scanExternal();
+      void scanExternal();
     }
   }, [subTab, externalExts.length, scanExternal]);
+
+  const handleInstallCws = async (idOrUrl: string, displayName?: string) => {
+    setBusyId(`cws:${idOrUrl}`);
+    setErrorMsg(null);
+    try {
+      const rec = await invoke<BrowserExtensionRecord>('install_chrome_web_store_extension', {
+        idOrUrl,
+      });
+      await refreshAll();
+      setCwsItems(prev =>
+        prev.map(it =>
+          it.id === idOrUrl || `cws:${it.id}` === rec.source
+            ? { ...it, installed: true, enabled: true }
+            : it
+        )
+      );
+      onNotify?.(`Установлено из Chrome Web Store: «${displayName || rec.name}»`);
+    } catch (e: any) {
+      setErrorMsg(String(e || 'Не удалось скачать и установить расширение из Chrome Web Store'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleOpenExtPage = async (ext: BrowserExtensionRecord, kind: 'options' | 'popup') => {
+    setErrorMsg(null);
+    try {
+      const url = await invoke<string | null>('get_extension_page_url', { id: ext.id, kind });
+      if (url && onNavigateUrl) {
+        onNavigateUrl(url);
+        return;
+      }
+      if (!ext.webview2_id) {
+        setErrorMsg(
+          'Расширение ещё инициализируется в WebView2 — откройте любой сайт или перезагрузите вкладку, затем откройте страницу настроек через кнопку 🧩.'
+        );
+      } else {
+        setErrorMsg('У этого расширения нет отдельной HTML-страницы настроек или popup.');
+      }
+    } catch (e: any) {
+      setErrorMsg(String(e));
+    }
+  };
 
   const handlePickFolder = async () => {
     setErrorMsg(null);
@@ -223,9 +323,9 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
     <div className="settings-section vision-panel-flow">
       <div className="vision-section-hero">
         <div>
-          <h3 className="vision-hero-title">Плагины и расширения</h3>
+          <h3 className="vision-hero-title">Магазин и расширения</h3>
           <p className="vision-hero-subtitle">
-            Нативная интеграция расширений Chromium / WebView2 (.crx, .zip, папки), импорт из Chrome/Edge/Opera и встроенные плагины Avello.
+            Прямой парсер-магазин Google Chrome Web Store, плагины Avello, загрузка .crx / .zip и импорт из других браузеров.
           </p>
         </div>
         <div className="vision-hero-actions">
@@ -255,9 +355,10 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
       <div className="vision-segmented-bar" role="tablist">
         {[
           { id: 'installed' as const, label: `Установленные (${extensions.length})`, icon: <Puzzle className="w-4 h-4" /> },
-          { id: 'catalog' as const, label: 'Магазин Avello', icon: <Sparkles className="w-4 h-4" /> },
-          { id: 'browsers' as const, label: 'Из других браузеров', icon: <Download className="w-4 h-4" /> },
-          { id: 'userscripts' as const, label: `Userscripts (${userscripts.length})`, icon: <Code2 className="w-4 h-4" /> },
+          { id: 'cws' as const, label: 'Chrome Web Store', icon: <Store className="w-4 h-4" /> },
+          { id: 'catalog' as const, label: 'Плагины Avello', icon: <Sparkles className="w-4 h-4" /> },
+          { id: 'browsers' as const, label: 'Из браузеров', icon: <Download className="w-4 h-4" /> },
+          { id: 'userscripts' as const, label: `Скрипты (${userscripts.length})`, icon: <Code2 className="w-4 h-4" /> },
         ].map(tab => (
           <button
             key={tab.id}
@@ -286,64 +387,237 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
               <Puzzle className="w-10 h-10 text-muted" />
               <h4>Нет установленных расширений</h4>
               <p>
-                Выберите распакованную папку с <code>manifest.json</code>, загрузите <code>.zip</code> / <code>.crx</code> пакет или откройте вкладку «Магазин Avello» и «Из других браузеров».
+                Откройте вкладку «Chrome Web Store», чтобы найти и установить любое расширение Google, либо загрузите `.crx` / `.zip` или папку.
               </p>
+              <button
+                type="button"
+                className="vision-pill-btn is-primary"
+                onClick={() => setSubTab('cws')}
+              >
+                <Store className="w-4 h-4" />
+                <span>Открыть Chrome Web Store</span>
+              </button>
             </div>
           ) : (
-            extensions.map(ext => (
-              <div key={ext.id} className={clsx('vision-ext-card', ext.enabled && 'is-enabled')}>
-                <div className="vision-ext-head">
-                  <div className="vision-ext-icon">
-                    {ext.icon_data_url ? (
-                      <img src={ext.icon_data_url} alt={ext.name} />
-                    ) : (
-                      <Puzzle className="w-5 h-5" />
-                    )}
-                  </div>
-                  <div className="vision-ext-meta">
-                    <div className="vision-ext-title-row">
-                      <span className="vision-ext-name">{ext.name}</span>
-                      <span className="vision-tag-pill">v{ext.version}</span>
-                      <span className="vision-tag-pill is-accent">
-                        {ext.kind === 'chromium_extension' ? `MV${ext.manifest_version} WebView2` : 'Avello Plugin'}
-                      </span>
+            extensions.map(ext => {
+              const hasUiPage = Boolean(ext.options_page || ext.popup_page);
+              return (
+                <div key={ext.id} className={clsx('vision-ext-card', ext.enabled && 'is-enabled')}>
+                  <div className="vision-ext-head">
+                    <div className="vision-ext-icon">
+                      {ext.icon_data_url ? (
+                        <img src={ext.icon_data_url} alt={ext.name} />
+                      ) : (
+                        <Puzzle className="w-5 h-5" />
+                      )}
                     </div>
-                    <p className="vision-ext-desc">
-                      {ext.description || 'Расширение браузера'}
-                    </p>
+                    <div className="vision-ext-meta">
+                      <div className="vision-ext-title-row">
+                        <span className="vision-ext-name">{ext.name}</span>
+                        <span className="vision-tag-pill">v{ext.version}</span>
+                        <span className="vision-tag-pill is-accent">
+                          {ext.kind === 'chromium_extension' ? `MV${ext.manifest_version} WebView2` : 'Avello Plugin'}
+                        </span>
+                      </div>
+                      <p className="vision-ext-desc">
+                        {ext.description || 'Расширение браузера'}
+                      </p>
+                    </div>
+                    <label className="vision-switch" title={ext.enabled ? 'Отключить' : 'Включить'}>
+                      <input
+                        type="checkbox"
+                        checked={ext.enabled}
+                        disabled={busyId === ext.id}
+                        onChange={e => handleToggleExtension(ext.id, e.target.checked)}
+                      />
+                      <span className="vision-switch-track" />
+                    </label>
                   </div>
-                  <label className="vision-switch" title={ext.enabled ? 'Отключить' : 'Включить'}>
-                    <input
-                      type="checkbox"
-                      checked={ext.enabled}
-                      disabled={busyId === ext.id}
-                      onChange={e => handleToggleExtension(ext.id, e.target.checked)}
-                    />
-                    <span className="vision-switch-track" />
-                  </label>
-                </div>
 
-                <div className="vision-ext-footer">
-                  <div className="vision-ext-perms">
-                    <span className="vision-source-badge">Источник: {ext.source}</span>
-                    {ext.permissions.slice(0, 3).map(p => (
-                      <span key={p} className="vision-perm-chip">
-                        <Shield className="w-3 h-3" /> {p}
-                      </span>
-                    ))}
+                  <div className="vision-ext-footer">
+                    <div className="vision-ext-perms">
+                      <span className="vision-source-badge">Источник: {ext.source}</span>
+                      {ext.permissions.slice(0, 3).map(p => (
+                        <span key={p} className="vision-perm-chip">
+                          <Shield className="w-3 h-3" /> {p}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {ext.kind === 'chromium_extension' && hasUiPage && (
+                        <>
+                          {ext.popup_page && (
+                            <button
+                              type="button"
+                              className="vision-pill-btn"
+                              onClick={() => handleOpenExtPage(ext, 'popup')}
+                              title="Открыть интерфейс расширения"
+                            >
+                              <Play className="w-3.5 h-3.5" />
+                              <span>Открыть</span>
+                            </button>
+                          )}
+                          {ext.options_page && (
+                            <button
+                              type="button"
+                              className="vision-pill-btn"
+                              onClick={() => handleOpenExtPage(ext, 'options')}
+                              title="Открыть страницу настроек расширения"
+                            >
+                              <SlidersHorizontal className="w-3.5 h-3.5" />
+                              <span>Настройки</span>
+                            </button>
+                          )}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="vision-icon-danger-btn"
+                        disabled={busyId === ext.id}
+                        onClick={() => handleRemoveExtension(ext.id)}
+                        title="Удалить расширение"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    className="vision-icon-danger-btn"
-                    disabled={busyId === ext.id}
-                    onClick={() => handleRemoveExtension(ext.id)}
-                    title="Удалить расширение"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
                 </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {subTab === 'cws' && (
+        <div className="vision-panel-flow">
+          <div className="vision-glass-card vision-panel-flow">
+            <form
+              className="vision-cws-bar"
+              onSubmit={e => {
+                e.preventDefault();
+                void loadChromeStore(cwsQuery, cwsCategory);
+              }}
+            >
+              <div className="filter-search-wrapper flex-1" style={{ minWidth: 220 }}>
+                <Search className="filter-search-icon" />
+                <input
+                  type="text"
+                  className="input filter-search-input"
+                  value={cwsQuery}
+                  onChange={e => setCwsQuery(e.target.value)}
+                  placeholder="Поиск в Google Chrome Web Store (напр. Dark Reader, uBlock, переводчик или ссылка/ID)..."
+                />
               </div>
-            ))
+              <button
+                type="submit"
+                className="vision-pill-btn is-primary"
+                disabled={cwsLoading}
+              >
+                <RefreshCw className={clsx('w-4 h-4', cwsLoading && 'fa-spin')} />
+                <span>{cwsLoading ? 'Поиск...' : 'Найти в Google Store'}</span>
+              </button>
+            </form>
+
+            <div className="vision-import-checks">
+              {CWS_CATEGORIES.map(cat => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  className={clsx('vision-segment-pill', !cwsQuery && cwsCategory === cat.id && 'active')}
+                  onClick={() => {
+                    setCwsQuery('');
+                    setCwsCategory(cat.id);
+                    void loadChromeStore('', cat.id);
+                  }}
+                >
+                  <span>{cat.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {cwsLoading && cwsItems.length === 0 ? (
+            <div className="vision-empty-card">
+              <RefreshCw className="w-8 h-8 text-accent fa-spin" />
+              <h4>Загрузка каталога Google Chrome Web Store...</h4>
+              <p>Парсим актуальные карточки расширений и версии CRX3 напрямую в стиле VisionOS.</p>
+            </div>
+          ) : cwsItems.length === 0 ? (
+            <div className="vision-empty-card">
+              <Store className="w-10 h-10 text-muted" />
+              <h4>По вашему запросу ничего не найдено</h4>
+              <p>Попробуйте другой запрос или вставьте прямую ссылку вида `https://chromewebstore.google.com/detail/...`.</p>
+            </div>
+          ) : (
+            <div className="vision-cws-grid">
+              {cwsItems.map(item => {
+                const isBusy = busyId === `cws:${item.id}`;
+                return (
+                  <div key={item.id} className={clsx('vision-cws-card', item.installed && 'is-installed')}>
+                    <div className="vision-ext-head">
+                      <div className="vision-ext-icon">
+                        {item.icon_url ? (
+                          <img src={item.icon_url} alt={item.name} />
+                        ) : (
+                          <Puzzle className="w-5 h-5" />
+                        )}
+                      </div>
+                      <div className="vision-ext-meta">
+                        <div className="vision-ext-title-row">
+                          <span className="vision-ext-name">{item.name}</span>
+                        </div>
+                        <div className="vision-ext-title-row" style={{ marginTop: 3 }}>
+                          {item.rating > 0 && (
+                            <span className="vision-cws-stars">
+                              <Star className="w-3 h-3 fill-current" /> {item.rating.toFixed(1)}
+                            </span>
+                          )}
+                          <span className="vision-tag-pill is-accent">{item.category}</span>
+                          {item.version !== 'Latest' && (
+                            <span className="vision-tag-pill">v{item.version}</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <p className="vision-ext-desc" style={{ flex: 1 }}>
+                      {item.description || 'Расширение из каталога Google Chrome Web Store'}
+                    </p>
+
+                    <div className="vision-ext-footer">
+                      <span className="vision-source-badge">{item.users_label}</span>
+                      <div className="flex items-center gap-2">
+                        {onNavigateUrl && (
+                          <button
+                            type="button"
+                            className="vision-pill-btn"
+                            title="Открыть страницу в Google Store"
+                            onClick={() => onNavigateUrl(item.store_url)}
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {item.installed ? (
+                          <span className="vision-installed-chip">
+                            <CheckCircle2 className="w-4 h-4" /> Установлено
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="vision-pill-btn is-primary"
+                            disabled={isBusy}
+                            onClick={() => handleInstallCws(item.id, item.name)}
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>{isBusy ? 'Скачивание...' : 'Установить'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       )}
@@ -418,7 +692,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
               <div className="vision-empty-card">
                 <Download className="w-10 h-10 text-muted" />
                 <h4>В других браузерах расширения не найдены</h4>
-                <p>Вы можете установить любое распакованное расширение вручную через кнопку «Папка с manifest.json» или загрузить .zip / .crx файл.</p>
+                <p>Вы можете установить любое расширение из Chrome Web Store, `.zip` / `.crx` или папки с `manifest.json`.</p>
               </div>
             ) : (
               externalExts.map(ext => {

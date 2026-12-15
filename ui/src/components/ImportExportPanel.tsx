@@ -270,6 +270,7 @@ export const ImportExportPanel: React.FC<ImportExportPanelProps> = ({
       const res = await invoke<{
         passwords_added: number;
         userscripts_added: number;
+        extensions_added?: number;
         bookmarks?: BookmarkItem[] | null;
         history?: HistoryEntry[] | null;
         speed_dial?: unknown;
@@ -278,11 +279,12 @@ export const ImportExportPanel: React.FC<ImportExportPanelProps> = ({
 
       onRestoreBackup?.(res);
       await refreshVault();
+      onExtensionsChanged?.();
       await onReloadConfig?.();
       setStatusBanner(
-        `Бэкап восстановлен: паролей +${res.passwords_added}, скриптов +${res.userscripts_added}`
+        `Бэкап восстановлен: паролей +${res.passwords_added}, расширений +${res.extensions_added ?? 0}, скриптов +${res.userscripts_added}`
       );
-      onNotify?.('Бэкап Avello восстановлен');
+      onNotify?.(`Бэкап восстановлен (паролей +${res.passwords_added})`);
     } catch (err: any) {
       setErrorMsg(String(err || 'Ошибка восстановления бэкапа'));
     }
@@ -707,7 +709,7 @@ export const ImportExportPanel: React.FC<ImportExportPanelProps> = ({
               <div className="vision-ext-meta">
                 <span className="vision-ext-name">Полный бэкап всех данных Avello (.json)</span>
                 <p className="vision-ext-desc">
-                  Настройки, темы, пароли, закладки, история ({history.length}), пространства, быстрый доступ и скрипты.
+                  Настройки, темы, пароли ({passwords.length}), закладки ({bookmarks.length}), история ({history.length}), пространства, расширения и скрипты.
                 </p>
               </div>
               <div className="flex gap-2">

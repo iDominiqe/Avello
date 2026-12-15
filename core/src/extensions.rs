@@ -127,6 +127,39 @@ pub struct DiscoveredBrowserExtension {
     pub permissions: Vec<String>,
 }
 
+/// A parsed Google Chrome Web Store extension entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChromeStoreItem {
+    /// 32-character Chrome Web Store extension ID.
+    pub id: String,
+    /// Localized extension title.
+    pub name: String,
+    /// Localized short description.
+    pub description: String,
+    /// Manifest version string if present in catalog metadata.
+    pub version: String,
+    /// Store icon URL.
+    pub icon_url: String,
+    /// Optional promotional thumbnail URL.
+    pub banner_url: String,
+    /// Average store rating (0.0..5.0).
+    pub rating: f64,
+    /// Number of user ratings.
+    pub rating_count: u64,
+    /// Human-readable user count label.
+    pub users_label: String,
+    /// Localized store category name.
+    pub category: String,
+    /// Direct Chrome Web Store page URL.
+    pub store_url: String,
+    /// Developer / homepage URL when available.
+    pub author_url: String,
+    /// Whether already installed in Avello.
+    pub installed: bool,
+    /// Whether currently enabled in Avello.
+    pub enabled: bool,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -402,6 +435,15 @@ impl ExtensionManager {
 
     /// Install an extension from a `.zip` or `.crx` archive file.
     pub async fn install_from_archive(&self, archive_path: &Path) -> CrateResult<BrowserExtensionRecord> {
+        self.install_from_archive_with_source(archive_path, "archive").await
+    }
+
+    /// Install an extension from a `.zip` or `.crx` archive file with an explicit source tag.
+    pub async fn install_from_archive_with_source(
+        &self,
+        archive_path: &Path,
+        source: &str,
+    ) -> CrateResult<BrowserExtensionRecord> {
         if !archive_path.is_file() {
             return Err(anyhow!("Archive file not found: {}", archive_path.display()));
         }
@@ -451,9 +493,123 @@ impl ExtensionManager {
             }
         };
 
-        let result = self.install_from_folder(&manifest_root, "archive").await;
+        let result = self.install_from_folder(&manifest_root, source).await;
         let _ = std::fs::remove_dir_all(&temp_dir);
         result
+    }
+
+    /// Build immediate JS/CSS runner payload for a single installed `avello_plugin`.
+    pub fn build_plugin_script_by_id(&self, id: &str) -> Option<String> {
+        let entry = self.extensions.get(id)?;
+        let ext = entry.value();
+        if ext.kind != "avello_plugin" {
+            return None;
+        }
+        format_plugin_snippet(ext)
+    }
+
+    /// Search or browse Chrome Web Store directly and mark already-installed items.
+    pub async fn browse_chrome_web_store(
+        &self,
+        query: Option<&str>,
+        category: Option<&str>,
+    ) -> CrateResult<Vec<ChromeStoreItem>> {
+        let q = query.unwrap_or("").trim();
+        let url = if !q.is_empty() {
+            if let Some(ext_id) = extract_chrome_extension_id(q) {
+                format!("https://chromewebstore.google.com/detail/{}?hl=ru", ext_id)
+            } else {
+                let encoded = url::form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>();
+                format!("https://chromewebstore.google.com/search/{}?hl=ru", encoded)
+            }
+        } else {
+            match category.unwrap_or("popular") {
+                "privacy" => "https://chromewebstore.google.com/category/ext/12-privacy?hl=ru".to_string(),
+                "productivity" => "https://chromewebstore.google.com/category/ext/7-productivity?hl=ru".to_string(),
+                "developer" => "https://chromewebstore.google.com/category/ext/11-web-development?hl=ru".to_string(),
+                "accessibility" => "https://chromewebstore.google.com/search/dark%20reader?hl=ru".to_string(),
+                _ => "https://chromewebstore.google.com/category/extensions?hl=ru".to_string(),
+            }
+        };
+
+        let client = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .timeout(std::time::Duration::from_secs(18))
+            .build()?;
+
+        let html = client
+            .get(&url)
+            .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
+            .send()
+            .await
+            .context("Не удалось подключиться к Chrome Web Store")?
+            .error_for_status()
+            .context("Chrome Web Store вернул ошибку HTTP")?
+            .text()
+            .await?;
+
+        let mut items = parse_cws_af_init_items(&html);
+        if items.is_empty() {
+            items = parse_cws_fallback_links(&html);
+        }
+
+        let installed_list = self.list();
+        for item in &mut items {
+            let source_tag = format!("cws:{}", item.id);
+            if let Some(rec) = installed_list.iter().find(|r| {
+                r.source == source_tag || (!item.name.is_empty() && r.name.eq_ignore_ascii_case(&item.name))
+            }) {
+                item.installed = true;
+                item.enabled = rec.enabled;
+            }
+        }
+        items.truncate(36);
+        Ok(items)
+    }
+
+    /// Download a `.crx` package directly from Google Chrome Web Store and install it into Avello.
+    pub async fn install_from_chrome_web_store(&self, id_or_url: &str) -> CrateResult<BrowserExtensionRecord> {
+        let ext_id = extract_chrome_extension_id(id_or_url)
+            .ok_or_else(|| anyhow!("Укажите корректный ID или ссылку Chrome Web Store"))?;
+
+        let crx_url = format!(
+            "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=131.0.6778.205&acceptformat=crx2,crx3&x=id%3D{}%26installsource%3Dondemand%26uc",
+            ext_id
+        );
+
+        let client = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .timeout(std::time::Duration::from_secs(45))
+            .build()?;
+
+        let resp = client
+            .get(&crx_url)
+            .send()
+            .await
+            .context("Не удалось скачать расширение из Google Chrome Web Store")?;
+
+        if !resp.status().is_success() {
+            return Err(anyhow!(
+                "Google Chrome Web Store отклонил загрузку ({}) — расширение может быть недоступно как CRX",
+                resp.status()
+            ));
+        }
+
+        let bytes = resp.bytes().await?;
+        if bytes.is_empty() || extract_zip_slice(&bytes).is_none() {
+            return Err(anyhow!(
+                "Получен некорректный пакет расширения ({} байт)",
+                bytes.len()
+            ));
+        }
+
+        let tmp = std::env::temp_dir().join(format!("avello-cws-{}-{}.crx", ext_id, uuid::Uuid::new_v4()));
+        fs::write(&tmp, &bytes).await?;
+        let res = self
+            .install_from_archive_with_source(&tmp, &format!("cws:{}", ext_id))
+            .await;
+        let _ = fs::remove_file(&tmp).await;
+        res
     }
 
     /// Enable or disable an extension/plugin by ID.
@@ -498,33 +654,7 @@ impl ExtensionManager {
                     && ext.kind == "avello_plugin"
                     && ext.matches.iter().any(|pat| url_matches_pattern(url, pat))
             })
-            .filter_map(|e| {
-                let ext = e.value();
-                let mut parts = Vec::new();
-                if let Some(ref css) = ext.plugin_css {
-                    if !css.trim().is_empty() {
-                        let css_json = serde_json::to_string(css).ok()?;
-                        let style_id = format!("avello-plugin-css-{}", ext.id);
-                        parts.push(format!(
-                            "if (!document.getElementById('{style_id}')) {{ const st = document.createElement('style'); st.id = '{style_id}'; st.textContent = {css_json}; (document.head || document.documentElement).appendChild(st); }}"
-                        ));
-                    }
-                }
-                if let Some(ref js) = ext.plugin_js {
-                    if !js.trim().is_empty() {
-                        parts.push(js.clone());
-                    }
-                }
-                if parts.is_empty() {
-                    None
-                } else {
-                    Some(format!(
-                        "try {{\n{}\n}} catch (err) {{ console.error('[Avello Plugin: {}]', err); }}",
-                        parts.join("\n"),
-                        ext.name.replace('\'', "")
-                    ))
-                }
-            })
+            .filter_map(|e| format_plugin_snippet(e.value()))
             .collect();
 
         if chunks.is_empty() {
@@ -760,12 +890,230 @@ fn load_best_icon(ext_dir: &Path, manifest: &serde_json::Value) -> Option<String
     Some(format!("data:{};base64,{}", mime, b64))
 }
 
+fn format_plugin_snippet(ext: &BrowserExtensionRecord) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(ref css) = ext.plugin_css {
+        if !css.trim().is_empty() {
+            let css_json = serde_json::to_string(css).ok()?;
+            let style_id = format!("avello-plugin-css-{}", ext.id);
+            parts.push(format!(
+                "if (!document.getElementById('{style_id}')) {{ const st = document.createElement('style'); st.id = '{style_id}'; st.textContent = {css_json}; (document.head || document.documentElement).appendChild(st); }}"
+            ));
+        }
+    }
+    if let Some(ref js) = ext.plugin_js {
+        if !js.trim().is_empty() {
+            parts.push(js.clone());
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "try {{\n{}\n}} catch (err) {{ console.error('[Avello Plugin: {}]', err); }}",
+            parts.join("\n"),
+            ext.name.replace('\'', "")
+        ))
+    }
+}
+
+fn is_chrome_ext_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'a'..=b'p'))
+}
+
+/// Extract a 32-character Chrome Web Store extension ID (`a`..`p`) from raw ID or URL.
+pub fn extract_chrome_extension_id(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if is_chrome_ext_id(trimmed) {
+        return Some(trimmed.to_string());
+    }
+    for segment in trimmed.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if is_chrome_ext_id(segment) {
+            return Some(segment.to_string());
+        }
+    }
+    None
+}
+
+/// Parse Chrome Web Store SSR `AF_initDataCallback` payload into structured items.
+pub fn parse_cws_af_init_items(html: &str) -> Vec<ChromeStoreItem> {
+    let mut items = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for key in ["key: 'ds:1'", "key: 'ds:0'"] {
+        let Some(pos) = html.find(key) else { continue };
+        let after_key = &html[pos..];
+        let Some(data_rel) = after_key.find("data:") else { continue };
+        let after_data = &after_key[data_rel + 5..];
+        let Some(end_rel) = after_data.find(", sideChannel:") else { continue };
+        let json_slice = after_data[..end_rel].trim();
+        let Ok(root) = serde_json::from_str::<serde_json::Value>(json_slice) else {
+            continue;
+        };
+        collect_cws_tuples(&root, &mut seen, &mut items);
+    }
+
+    items
+}
+
+fn collect_cws_tuples(
+    val: &serde_json::Value,
+    seen: &mut std::collections::HashSet<String>,
+    out: &mut Vec<ChromeStoreItem>,
+) {
+    let Some(arr) = val.as_array() else { return };
+    // Check if this array looks like a CWS catalog item tuple: [id32, iconUrl, title, rating, ...]
+    if arr.len() >= 7 {
+        if let (Some(id), Some(name)) = (arr[0].as_str(), arr[2].as_str()) {
+            if is_chrome_ext_id(id) && !name.trim().is_empty() && seen.insert(id.to_string()) {
+                let raw_icon = arr[1].as_str().unwrap_or("");
+                let icon_url = if raw_icon.starts_with("http") && !raw_icon.contains('=') {
+                    format!("{}=s128", raw_icon)
+                } else {
+                    raw_icon.to_string()
+                };
+                let rating = arr.get(3).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let rating_count = arr.get(4).and_then(|v| v.as_u64()).unwrap_or(0);
+                let banner_url = arr.get(5).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let description = arr.get(6).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let author_url = arr.get(7).and_then(|v| v.as_str()).unwrap_or("").to_string();
+
+                let raw_cat = arr
+                    .iter()
+                    .filter_map(|v| v.as_array())
+                    .find_map(|sub| sub.first().and_then(|s| s.as_str()))
+                    .unwrap_or("");
+                let category = map_cws_category(raw_cat);
+
+                let users_num = arr
+                    .iter()
+                    .skip(8)
+                    .filter_map(|v| v.as_u64())
+                    .find(|&n| n >= 100)
+                    .unwrap_or(0);
+                let users_label = format_cws_users(users_num, rating_count);
+
+                let version = arr
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .find(|s| s.contains("\"manifest_version\"") && s.contains("\"version\""))
+                    .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
+                    .and_then(|m| m.get("version").and_then(|v| v.as_str()).map(str::to_string))
+                    .unwrap_or_else(|| "Latest".to_string());
+
+                out.push(ChromeStoreItem {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    description,
+                    version,
+                    icon_url,
+                    banner_url,
+                    rating: (rating * 10.0).round() / 10.0,
+                    rating_count,
+                    users_label,
+                    category,
+                    store_url: format!("https://chromewebstore.google.com/detail/{}", id),
+                    author_url,
+                    installed: false,
+                    enabled: false,
+                });
+                return;
+            }
+        }
+    }
+    for child in arr {
+        collect_cws_tuples(child, seen, out);
+    }
+}
+
+fn parse_cws_fallback_links(html: &str) -> Vec<ChromeStoreItem> {
+    let mut items = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut rest = html;
+    while let Some(pos) = rest.find("./detail/") {
+        rest = &rest[pos + 9..];
+        let end = rest.find('"').unwrap_or_else(|| rest.len().min(140));
+        let path_part = &rest[..end];
+        let parts: Vec<&str> = path_part.split('/').collect();
+        if let Some(&maybe_id) = parts.last() {
+            let clean_id = maybe_id.split('?').next().unwrap_or(maybe_id);
+            if is_chrome_ext_id(clean_id) && seen.insert(clean_id.to_string()) {
+                let slug = if parts.len() >= 2 { parts[parts.len() - 2] } else { clean_id };
+                let title = slug.replace('-', " ");
+                items.push(ChromeStoreItem {
+                    id: clean_id.to_string(),
+                    name: if title.is_empty() { clean_id.to_string() } else { title },
+                    description: "Расширение из Chrome Web Store".to_string(),
+                    version: "Latest".to_string(),
+                    icon_url: String::new(),
+                    banner_url: String::new(),
+                    rating: 0.0,
+                    rating_count: 0,
+                    users_label: "Chrome Web Store".to_string(),
+                    category: "Chrome Store".to_string(),
+                    store_url: format!("https://chromewebstore.google.com/detail/{}", clean_id),
+                    author_url: String::new(),
+                    installed: false,
+                    enabled: false,
+                });
+            }
+        }
+    }
+    items
+}
+
+fn map_cws_category(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("privacy") || lower.contains("security") {
+        "Приватность".to_string()
+    } else if lower.contains("accessibility") {
+        "Доступность".to_string()
+    } else if lower.contains("developer") || lower.contains("web-development") {
+        "Разработка".to_string()
+    } else if lower.contains("workflow") || lower.contains("productivity") || lower.contains("tools") {
+        "Продуктивность".to_string()
+    } else if lower.contains("shopping") {
+        "Покупки".to_string()
+    } else {
+        "Chrome Store".to_string()
+    }
+}
+
+fn format_cws_users(users: u64, rating_count: u64) -> String {
+    if users >= 1_000_000 {
+        format!("{:.1}M+ пользователей", users as f64 / 1_000_000.0)
+    } else if users >= 1_000 {
+        format!("{}K+ пользователей", users / 1_000)
+    } else if users > 0 {
+        format!("{}+ пользователей", users)
+    } else if rating_count > 0 {
+        format!("{} оценок", rating_count)
+    } else {
+        "Chrome Web Store".to_string()
+    }
+}
+
 fn extract_zip_slice(bytes: &[u8]) -> Option<&[u8]> {
     if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
         return Some(bytes);
     }
     // CRX2 / CRX3 packages embed a standard ZIP stream starting at `PK\x03\x04`.
-    if bytes.starts_with(b"Cr24") {
+    if bytes.starts_with(b"Cr24") && bytes.len() >= 12 {
+        let ver = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        if ver == 3 {
+            let hdr_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+            let zip_start = 12usize.saturating_add(hdr_len);
+            if zip_start + 4 <= bytes.len() && bytes[zip_start..].starts_with(b"PK\x03\x04") {
+                return Some(&bytes[zip_start..]);
+            }
+        } else if ver == 2 && bytes.len() >= 16 {
+            let pk_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+            let sig_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+            let zip_start = 16usize.saturating_add(pk_len).saturating_add(sig_len);
+            if zip_start + 4 <= bytes.len() && bytes[zip_start..].starts_with(b"PK\x03\x04") {
+                return Some(&bytes[zip_start..]);
+            }
+        }
         if let Some(pos) = bytes.windows(4).position(|w| w == b"PK\x03\x04") {
             return Some(&bytes[pos..]);
         }
@@ -925,5 +1273,20 @@ mod tests {
         assert_eq!(parsed.name, "Sample Vision Addon");
         assert_eq!(parsed.version, "2.1.0");
         assert_eq!(parsed.permissions, vec!["storage"]);
+    }
+
+    #[test]
+    fn test_cws_id_and_af_init_parser() {
+        assert_eq!(
+            extract_chrome_extension_id("https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh?hl=ru"),
+            Some("eimadpbcbfnmbkopoojfekhnkhdbieeh".to_string())
+        );
+        let sample_html = r#"<script>AF_initDataCallback({key: 'ds:1', hash: '2', data:[[[["eimadpbcbfnmbkopoojfekhnkhdbieeh","https://lh3.googleusercontent.com/icon","Dark Reader",4.7,12000,"https://lh3.googleusercontent.com/banner","Тёмная тема","https://darkreader.org/",1,1,null,["make_chrome_yours/accessibility",null,20],1,1,5000000,"{\"manifest_version\":3,\"version\":\"4.9.10\"}"]]]], sideChannel: {}});</script>"#;
+        let parsed = parse_cws_af_init_items(sample_html);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "Dark Reader");
+        assert_eq!(parsed[0].version, "4.9.10");
+        assert_eq!(parsed[0].category, "Доступность");
+        assert_eq!(parsed[0].icon_url, "https://lh3.googleusercontent.com/icon=s128");
     }
 }

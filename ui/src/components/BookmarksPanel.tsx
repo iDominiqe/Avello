@@ -247,13 +247,13 @@ export const BookmarksPanel: React.FC<BookmarksPanelProps> = ({
       <div className="bookmarks-header">
         <div className="bookmarks-title">
           <Bookmark className="w-4 h-4" />
-          <span>Bookmarks</span>
+          <span>Закладки</span>
         </div>
         <div className="bookmarks-actions">
-          <button className="bookmarks-action-btn" title="Add bookmark" onClick={() => {
+          <button className="bookmarks-action-btn" title="Добавить закладку" onClick={() => {
             const newBookmark: BookmarkItem = {
               id: crypto.randomUUID(),
-              title: 'New Bookmark',
+              title: 'Новая закладка',
               url: 'https://example.com',
               created_at: Date.now(),
               order: bookmarks.length,
@@ -263,10 +263,10 @@ export const BookmarksPanel: React.FC<BookmarksPanelProps> = ({
           }}>
             <Plus className="w-4 h-4" />
           </button>
-          <button className="bookmarks-action-btn" title="New folder" onClick={() => {
+          <button className="bookmarks-action-btn" title="Новая папка" onClick={() => {
             const newFolder: BookmarkItem = {
               id: crypto.randomUUID(),
-              title: 'New Folder',
+              title: 'Новая папка',
               url: '',
               created_at: Date.now(),
               order: bookmarks.length,
@@ -307,7 +307,7 @@ export const BookmarksPanel: React.FC<BookmarksPanelProps> = ({
             setContextMenu(null);
           }}>
             <Trash2 className="w-4 h-4" />
-            Delete
+            Удалить
           </button>
           <button onClick={() => {
             const bookmark = bookmarks.find(b => b.id === contextMenu.id);
@@ -317,7 +317,7 @@ export const BookmarksPanel: React.FC<BookmarksPanelProps> = ({
             setContextMenu(null);
           }}>
             <ExternalLink className="w-4 h-4" />
-            Copy URL
+            Копировать ссылку
           </button>
         </div>
       )}
@@ -325,12 +325,12 @@ export const BookmarksPanel: React.FC<BookmarksPanelProps> = ({
       {editingBookmark && (
         <div className="bookmark-edit-modal">
           <div className="bookmark-edit-content">
-            <h3>Edit Bookmark</h3>
+            <h3>Редактировать закладку</h3>
             <input
               type="text"
               value={editTitle}
               onChange={e => setEditTitle(e.target.value)}
-              placeholder="Title"
+              placeholder="Название"
               className="input"
             />
             <input
@@ -342,10 +342,10 @@ export const BookmarksPanel: React.FC<BookmarksPanelProps> = ({
             />
             <div className="bookmark-edit-actions">
               <button className="btn btn-primary" onClick={() => handleSaveEdit(editingBookmark)}>
-                Save
+                Сохранить
               </button>
               <button className="btn btn-secondary" onClick={() => setEditingBookmark(null)}>
-                Cancel
+                Отмена
               </button>
             </div>
           </div>

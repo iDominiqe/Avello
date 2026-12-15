@@ -17,9 +17,12 @@ export interface LayoutConfig {
   show_bookmarks_bar: boolean;
   zen_mode: boolean;
   toolbar_items: string[];
+  dock_items: string[];
+  dock_position: 'left' | 'right' | 'top' | 'bottom' | 'hidden';
   sidebar_width: number;
   tab_bar_height: number;
   window_controls: WindowControlsPosition;
+  sidebar_overlay?: boolean;
 }
 
 export interface CustomTheme {
@@ -129,6 +132,11 @@ export interface AdvancedConfig {
   raster_threads?: number;
   smooth_scrolling?: boolean;
   auto_update?: boolean;
+  hardware_video_decode?: boolean;
+  adaptive_animations?: boolean;
+  battery_saver_auto?: boolean;
+  battery_saver_threshold?: number;
+  game_boost_auto?: boolean;
   language?: 'ru' | 'en';
 }
 
@@ -577,7 +585,35 @@ export interface Tab {
   sleeping?: boolean;
   lastAccessedAt?: number;
   workspaceId?: string;
+  groupId?: string;
   index: number;
+}
+
+export interface TabGroup {
+  id: string;
+  title: string;
+  color: string;
+  workspace_id: string;
+  collapsed?: boolean;
+}
+
+export interface PowerStatus {
+  has_battery: boolean;
+  on_battery: boolean;
+  battery_percent: number;
+  windows_battery_saver: boolean;
+}
+
+export interface TaskManagerRow {
+  id: string;
+  tab_id: string | null;
+  title: string;
+  detail: string;
+  kind: 'core' | 'gpu' | 'utility' | 'extension' | 'browser' | 'tab' | string;
+  pid: number;
+  memory_mb: number;
+  cpu_percent: number;
+  status: string;
 }
 
 export interface WindowState {
@@ -623,6 +659,7 @@ export interface PersistedTab {
   pinned: boolean;
   muted: boolean;
   workspace_id: string;
+  group_id?: string | null;
   index: number;
 }
 
@@ -639,6 +676,7 @@ export interface SessionData {
   active_workspace_id: string;
   workspaces: Workspace[];
   tabs: PersistedTab[];
+  groups?: TabGroup[];
   split?: PersistedSplit | null;
   saved_at: number;
 }

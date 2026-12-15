@@ -124,6 +124,18 @@ pub struct ConfigChange {
     pub new_value: serde_json::Value,
 }
 
+/// Placement of the navigation dock.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DockPosition {
+    #[default]
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Hidden,
+}
+
 /// Layout configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -144,6 +156,14 @@ pub struct LayoutConfig {
     #[serde(default = "default_toolbar_items")]
     pub toolbar_items: Vec<String>,
 
+    /// Visible Vision navigation actions in display order.
+    #[serde(default = "default_dock_items")]
+    pub dock_items: Vec<String>,
+
+    /// Navigation dock location in Vision mode
+    #[serde(default)]
+    pub dock_position: DockPosition,
+
     /// Sidebar width (for vertical tabs)
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: u32,
@@ -155,6 +175,10 @@ pub struct LayoutConfig {
     /// Window control position
     #[serde(default = "default_window_controls")]
     pub window_controls: WindowControlsPosition,
+
+    /// Render the sidebar as a floating overlay without resizing active web pages
+    #[serde(default = "default_true")]
+    pub sidebar_overlay: bool,
 }
 
 fn default_tab_position() -> TabPosition {
@@ -163,6 +187,11 @@ fn default_tab_position() -> TabPosition {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_dock_items() -> Vec<String> {
+    ["home", "tabs", "bookmarks", "history", "adblock", "style", "extensions", "split", "search"]
+        .into_iter().map(String::from).collect()
 }
 
 fn default_toolbar_items() -> Vec<String> {
@@ -709,9 +738,33 @@ pub struct AdvancedConfig {
     #[serde(default = "default_true")]
     pub auto_update: bool,
 
+    /// Optimize hardware video decoding (Zero-Copy / DirectComposition overlays)
+    #[serde(default = "default_true")]
+    pub hardware_video_decode: bool,
+
+    /// Dynamically disable non-essential UI animations under high CPU/RAM pressure
+    #[serde(default = "default_true")]
+    pub adaptive_animations: bool,
+
+    /// Automatically engage low-power mode when laptop battery drops below threshold
+    #[serde(default = "default_true")]
+    pub battery_saver_auto: bool,
+
+    /// Battery percentage threshold to enable auto battery saver (5..=90)
+    #[serde(default = "default_battery_threshold")]
+    pub battery_saver_threshold: u32,
+
+    /// Automatically boost resources (suspend idle tabs, pause FX) when fullscreen games launch
+    #[serde(default = "default_true")]
+    pub game_boost_auto: bool,
+
     /// Active UI language ("ru" or "en")
     #[serde(default = "default_language")]
     pub language: String,
+}
+
+fn default_battery_threshold() -> u32 {
+    25
 }
 
 fn default_language() -> String {
@@ -739,7 +792,7 @@ impl Default for PerformanceMode {
 impl PerformanceMode {
     /// Return Chromium / WebView2 browser CLI flags for this performance profile
     pub fn browser_args(&self, hardware_accel: bool) -> String {
-        self.browser_args_tuned(hardware_accel, 4096, 4, true)
+        self.browser_args_tuned_with_video(hardware_accel, 4096, 4, true, true)
     }
 
     /// Return tuned Chromium / WebView2 browser CLI flags with custom RAM limit, raster threads, and smooth scroll
@@ -750,14 +803,38 @@ impl PerformanceMode {
         raster_threads: u32,
         smooth_scrolling: bool,
     ) -> String {
+        self.browser_args_tuned_with_video(
+            hardware_accel,
+            memory_limit_mb,
+            raster_threads,
+            smooth_scrolling,
+            true,
+        )
+    }
+
+    /// Return tuned Chromium / WebView2 browser CLI flags including hardware video optimization.
+    pub fn browser_args_tuned_with_video(
+        &self,
+        hardware_accel: bool,
+        memory_limit_mb: u32,
+        raster_threads: u32,
+        smooth_scrolling: bool,
+        hardware_video_decode: bool,
+    ) -> String {
         if !hardware_accel {
-            return "--disable-gpu --disable-gpu-compositing".to_string();
+            return "--disable-gpu --disable-gpu-compositing --disable-accelerated-video-decode"
+                .to_string();
         }
         let threads = raster_threads.clamp(1, 16);
         let smooth_flag = if smooth_scrolling {
             " --enable-smooth-scrolling"
         } else {
             ""
+        };
+        let video_flag = if hardware_video_decode {
+            " --enable-zero-copy --enable-hardware-overlays=single-fullscreen,single-on-top,underlay"
+        } else {
+            " --disable-accelerated-video-decode"
         };
         match self {
             PerformanceMode::Maximum => {
@@ -767,7 +844,7 @@ impl PerformanceMode {
                     String::new()
                 };
                 format!(
-                    "--enable-gpu-rasterization --enable-accelerated-2d-canvas --enable-quic --num-raster-threads={threads} --enable-features=FluentOverlayScrollbar,ParallelDownloading,BackForwardCache{smooth_flag}{js_mem}"
+                    "--enable-gpu-rasterization --enable-accelerated-2d-canvas --enable-quic --num-raster-threads={threads} --enable-features=FluentOverlayScrollbar,ParallelDownloading,BackForwardCache{smooth_flag}{video_flag}{js_mem}"
                 )
             }
             PerformanceMode::Optimal => {
@@ -777,12 +854,12 @@ impl PerformanceMode {
                     String::new()
                 };
                 format!(
-                    "--enable-gpu-rasterization --enable-accelerated-2d-canvas --num-raster-threads={threads} --enable-features=FluentOverlayScrollbar,ParallelDownloading,msAggressiveCacheTrimming{smooth_flag}{js_mem}"
+                    "--enable-gpu-rasterization --enable-accelerated-2d-canvas --num-raster-threads={threads} --enable-features=FluentOverlayScrollbar,ParallelDownloading,msAggressiveCacheTrimming{smooth_flag}{video_flag}{js_mem}"
                 )
             }
             PerformanceMode::Eco => {
                 format!(
-                    r#"--force-low-power-gpu --enable-low-end-device-mode --process-per-site --num-raster-threads=2 --enable-features=FluentOverlayScrollbar,msAggressiveCacheTrimming --disable-features=BackForwardCache --js-flags="--max-old-space-size=1024"{smooth_flag}"#
+                    r#"--force-low-power-gpu --enable-low-end-device-mode --process-per-site --num-raster-threads=2 --enable-features=FluentOverlayScrollbar,msAggressiveCacheTrimming --disable-features=BackForwardCache --js-flags="--max-old-space-size=1024"{smooth_flag}{video_flag}"#
                 )
             }
         }
@@ -902,9 +979,12 @@ impl Default for LayoutConfig {
             show_bookmarks_bar: true,
             zen_mode: false,
             toolbar_items: default_toolbar_items(),
+            dock_items: default_dock_items(),
+            dock_position: DockPosition::Left,
             sidebar_width: default_sidebar_width(),
             tab_bar_height: default_tab_bar_height(),
             window_controls: WindowControlsPosition::default(),
+            sidebar_overlay: true,
         }
     }
 }
@@ -1011,6 +1091,11 @@ impl Default for AdvancedConfig {
             raster_threads: default_raster_threads(),
             smooth_scrolling: true,
             auto_update: true,
+            hardware_video_decode: true,
+            adaptive_animations: true,
+            battery_saver_auto: true,
+            battery_saver_threshold: default_battery_threshold(),
+            game_boost_auto: true,
             language: default_language(),
         }
     }
@@ -1040,9 +1125,12 @@ impl Config {
             .set_default("layout.show_bookmarks_bar", true)?
             .set_default("layout.zen_mode", false)?
             .set_default("layout.toolbar_items", default_toolbar_items())?
+            .set_default("layout.dock_items", default_dock_items())?
+            .set_default("layout.dock_position", "left")?
             .set_default("layout.sidebar_width", 280)?
             .set_default("layout.tab_bar_height", 36)?
             .set_default("layout.window_controls", "right")?
+            .set_default("layout.sidebar_overlay", true)?
             .set_default("theme.mode", "custom")?
             .set_default("theme.accent_hex", "#a855f7")?
             .set_default("theme.border_radius_px", 12)?
@@ -1106,6 +1194,11 @@ impl Config {
             .set_default("advanced.raster_threads", 4)?
             .set_default("advanced.smooth_scrolling", true)?
             .set_default("advanced.auto_update", true)?
+            .set_default("advanced.hardware_video_decode", true)?
+            .set_default("advanced.adaptive_animations", true)?
+            .set_default("advanced.battery_saver_auto", true)?
+            .set_default("advanced.battery_saver_threshold", 25)?
+            .set_default("advanced.game_boost_auto", true)?
             .set_default("advanced.language", "ru")?;
 
         // Load from file if exists
@@ -1196,9 +1289,12 @@ impl Config {
             "layout.show_bookmarks_bar" => serde_json::to_value(self.layout.show_bookmarks_bar)?,
             "layout.zen_mode" => serde_json::to_value(self.layout.zen_mode)?,
             "layout.toolbar_items" => serde_json::to_value(&self.layout.toolbar_items)?,
+            "layout.dock_items" => serde_json::to_value(&self.layout.dock_items)?,
+            "layout.dock_position" => serde_json::to_value(self.layout.dock_position)?,
             "layout.sidebar_width" => serde_json::to_value(self.layout.sidebar_width)?,
             "layout.tab_bar_height" => serde_json::to_value(self.layout.tab_bar_height)?,
             "layout.window_controls" => serde_json::to_value(self.layout.window_controls)?,
+            "layout.sidebar_overlay" => serde_json::to_value(self.layout.sidebar_overlay)?,
             "theme.mode" => serde_json::to_value(self.theme.mode)?,
             "theme.accent_hex" => serde_json::to_value(&self.theme.accent_hex)?,
             "theme.border_radius_px" => serde_json::to_value(self.theme.border_radius_px)?,
@@ -1263,6 +1359,11 @@ impl Config {
             "advanced.raster_threads" => serde_json::to_value(self.advanced.raster_threads)?,
             "advanced.smooth_scrolling" => serde_json::to_value(self.advanced.smooth_scrolling)?,
             "advanced.auto_update" => serde_json::to_value(self.advanced.auto_update)?,
+            "advanced.hardware_video_decode" => serde_json::to_value(self.advanced.hardware_video_decode)?,
+            "advanced.adaptive_animations" => serde_json::to_value(self.advanced.adaptive_animations)?,
+            "advanced.battery_saver_auto" => serde_json::to_value(self.advanced.battery_saver_auto)?,
+            "advanced.battery_saver_threshold" => serde_json::to_value(self.advanced.battery_saver_threshold)?,
+            "advanced.game_boost_auto" => serde_json::to_value(self.advanced.game_boost_auto)?,
             "advanced.language" => serde_json::to_value(&self.advanced.language)?,
             _ => return Err(anyhow::anyhow!("Unknown config key: {}", key)),
         };
@@ -1276,9 +1377,12 @@ impl Config {
             "layout.show_bookmarks_bar" => self.layout.show_bookmarks_bar = serde_json::from_value(value)?,
             "layout.zen_mode" => self.layout.zen_mode = serde_json::from_value(value)?,
             "layout.toolbar_items" => self.layout.toolbar_items = serde_json::from_value(value)?,
+            "layout.dock_items" => self.layout.dock_items = serde_json::from_value(value)?,
+            "layout.dock_position" => self.layout.dock_position = serde_json::from_value(value)?,
             "layout.sidebar_width" => self.layout.sidebar_width = serde_json::from_value(value)?,
             "layout.tab_bar_height" => self.layout.tab_bar_height = serde_json::from_value(value)?,
             "layout.window_controls" => self.layout.window_controls = serde_json::from_value(value)?,
+            "layout.sidebar_overlay" => self.layout.sidebar_overlay = serde_json::from_value(value)?,
             "theme.mode" => self.theme.mode = serde_json::from_value(value)?,
             "theme.accent_hex" => self.theme.accent_hex = serde_json::from_value(value)?,
             "theme.border_radius_px" => self.theme.border_radius_px = serde_json::from_value(value)?,
@@ -1343,6 +1447,11 @@ impl Config {
             "advanced.raster_threads" => self.advanced.raster_threads = serde_json::from_value(value)?,
             "advanced.smooth_scrolling" => self.advanced.smooth_scrolling = serde_json::from_value(value)?,
             "advanced.auto_update" => self.advanced.auto_update = serde_json::from_value(value)?,
+            "advanced.hardware_video_decode" => self.advanced.hardware_video_decode = serde_json::from_value(value)?,
+            "advanced.adaptive_animations" => self.advanced.adaptive_animations = serde_json::from_value(value)?,
+            "advanced.battery_saver_auto" => self.advanced.battery_saver_auto = serde_json::from_value(value)?,
+            "advanced.battery_saver_threshold" => self.advanced.battery_saver_threshold = serde_json::from_value(value)?,
+            "advanced.game_boost_auto" => self.advanced.game_boost_auto = serde_json::from_value(value)?,
             "advanced.language" => self.advanced.language = serde_json::from_value(value)?,
             _ => return Err(anyhow::anyhow!("Unknown config key: {}", key)),
         }
@@ -1538,11 +1647,12 @@ impl Config {
     /// Build full Chromium / WebView2 command-line flags combining performance tuning,
     /// DoH, WebRTC IP policy, WASM toggle, and proxy configuration.
     pub fn effective_browser_args(&self) -> String {
-        let mut args = self.advanced.performance_mode.browser_args_tuned(
+        let mut args = self.advanced.performance_mode.browser_args_tuned_with_video(
             self.advanced.hardware_acceleration,
             self.advanced.memory_limit_mb,
             self.advanced.raster_threads,
             self.advanced.smooth_scrolling,
+            self.advanced.hardware_video_decode,
         );
         let extra = build_privacy_browser_args(
             self.privacy.doh_enabled,
@@ -1713,5 +1823,9 @@ mod tests {
         assert!(args.contains("--dns-over-https-mode=secure"));
         assert!(args.contains("cloudflare-dns.com"));
         assert!(args.contains("disable_non_proxied_udp"));
+        assert!(args.contains("--enable-zero-copy"));
+        cfg.advanced.hardware_video_decode = false;
+        let args_no_video = cfg.effective_browser_args();
+        assert!(args_no_video.contains("--disable-accelerated-video-decode"));
     }
 }

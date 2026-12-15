@@ -1,39 +1,52 @@
 // ============================================================================
-// New Tab Page Component
-// Beautiful new tab page with speed dial, search, and quick links
+// Customizable Avello VisionOS Start Page (Per-Space Dashboard, Live Wallpapers,
+// Video Backgrounds, Draggable Widgets, Weather, Calendar, Music & Notes)
 // ============================================================================
 
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import {
-  Star,
-  TrendingUp,
+  Search,
   Plus,
-  X,
-  Edit2,
+  Bookmark,
+  Shield,
+  Sliders,
   Trash2,
-  ExternalLink,
+  X,
+  Eye,
+  CloudSun,
+  Calendar as CalendarIcon,
+  Music,
+  CheckSquare,
+  GripVertical,
+  Play,
+  Pause,
+  SkipForward,
+  Volume2,
+  Sparkles,
+  Image as ImageIcon,
+  Video,
+  Check,
 } from 'lucide-react';
-import { AvelloLogo } from './AvelloLogo';
-import { pickDisplayFavicon, usePrivacyFavicons } from '../utils/favicon';
-import { speedDialKey } from '../hooks/useLibrary';
-
-interface BookmarkItem {
-  id: string;
-  title: string;
-  url: string;
-  favicon?: string;
-  folder_id?: string;
-  created_at: number;
-  order: number;
-  type: 'bookmark' | 'folder';
-  children?: BookmarkItem[];
-  expanded?: boolean;
-}
+import clsx from 'clsx';
+import { AppConfig as Config, BookmarkItem } from '../types/browser';
+import { pickDisplayFavicon } from '../utils/favicon';
+import { AudioState, BUILTIN_TRACKS, ambientAudio } from '../utils/ambientAudio';
+import {
+  SpaceStartPrefs,
+  SpeedDialLink,
+  WallpaperMode,
+  WIDGET_LABELS,
+  WidgetId,
+  defaultSpacePrefs,
+  loadSpacePrefs,
+  reorderWidgets,
+  saveSpacePrefs,
+} from '../utils/spacePrefs';
 
 interface NewTabPageProps {
-  config: any;
+  config: Config | null;
   bookmarks: BookmarkItem[];
-  privateTab?: boolean;
   onNavigate: (url: string) => void;
   onAddBookmark: (bookmark: BookmarkItem) => void;
   onOpenCustomize?: () => void;
@@ -41,344 +54,1183 @@ interface NewTabPageProps {
   onOpenSettings?: (section?: string) => void;
   visionMode?: boolean;
   onToggleVisionMode?: () => void;
+  privateTab?: boolean;
+  workspaceId?: string;
+  workspaceName?: string;
+  workspaceColor?: string;
+  profileId?: string;
+  adaptiveLowFx?: boolean;
+  onPeekUrl?: (url: string) => void;
 }
 
-interface SpeedDialSite {
-  id: string;
-  title: string;
-  url: string;
-  favicon?: string;
-  color?: string;
+interface WeatherData {
+  city: string;
+  country: string;
+  temp_c: number;
+  feels_like_c: number;
+  wind_kmh: number;
+  weather_code: number;
+  condition: string;
 }
 
-const DEFAULT_SPEED_DIAL: SpeedDialSite[] = [
-  { id: '1', title: 'Google', url: 'https://www.google.com', color: '#4285f4' },
-  { id: '2', title: 'YouTube', url: 'https://www.youtube.com', color: '#ef4444' },
-  { id: '3', title: 'Wikipedia', url: 'https://www.wikipedia.org', color: '#64748b' },
-  { id: '4', title: 'GitHub', url: 'https://github.com', color: '#334155' },
-  { id: '5', title: 'DuckDuckGo', url: 'https://duckduckgo.com', color: '#de5833' },
-  { id: '6', title: 'MDN Docs', url: 'https://developer.mozilla.org', color: '#0ea5e9' },
+const SEARCH_ENGINES: Record<string, string> = {
+  google: 'Google',
+  duckduckgo: 'DuckDuckGo',
+  yandex: 'Яндекс',
+  bing: 'Bing',
+  startpage: 'Startpage',
+};
+
+const QUICK_ICONS = [
+  'fa-solid fa-globe',
+  'fa-brands fa-github',
+  'fa-brands fa-youtube',
+  'fa-brands fa-telegram',
+  'fa-brands fa-steam',
+  'fa-brands fa-discord',
+  'fa-solid fa-gamepad',
+  'fa-solid fa-code',
+  'fa-solid fa-book',
+  'fa-solid fa-music',
+  'fa-solid fa-film',
+  'fa-solid fa-cart-shopping',
 ];
 
-function getGreeting(hour: number): string {
-  if (hour >= 5 && hour < 12) return 'Доброе утро';
-  if (hour >= 12 && hour < 18) return 'Добрый день';
-  if (hour >= 18 && hour < 23) return 'Добрый вечер';
-  return 'Доброй ночи';
-}
+const WEEKDAYS_RU = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+
+const LiveCanvasWallpaper: React.FC<{
+  mode: WallpaperMode;
+  accent: string;
+  paused: boolean;
+}> = ({ mode, accent, paused }) => {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (mode !== 'live-aurora' && mode !== 'live-cosmos' && mode !== 'live-grid') return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let rafId = 0;
+    let tick = 0;
+
+    const resize = () => {
+      const parent = canvas.parentElement;
+      if (!parent) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      canvas.width = Math.max(320, Math.floor(parent.clientWidth * dpr * 0.5));
+      canvas.height = Math.max(200, Math.floor(parent.clientHeight * dpr * 0.5));
+    };
+    resize();
+
+    const stars = Array.from({ length: 75 }, () => ({
+      x: Math.random(),
+      y: Math.random(),
+      r: 0.6 + Math.random() * 1.6,
+      s: 0.4 + Math.random() * 1.2,
+      p: Math.random() * Math.PI * 2,
+    }));
+
+    const drawFrame = () => {
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      if (mode === 'live-aurora') {
+        const bg = ctx.createLinearGradient(0, 0, w, h);
+        bg.addColorStop(0, '#070913');
+        bg.addColorStop(1, '#11162b');
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, w, h);
+
+        const orbs = [
+          { cx: 0.25 + Math.sin(tick * 0.008) * 0.14, cy: 0.28 + Math.cos(tick * 0.01) * 0.1, color: accent, rad: 0.48 },
+          { cx: 0.72 + Math.cos(tick * 0.009) * 0.12, cy: 0.35 + Math.sin(tick * 0.007) * 0.14, color: '#06b6d4', rad: 0.44 },
+          { cx: 0.5 + Math.sin(tick * 0.006) * 0.16, cy: 0.78, color: '#ec4899', rad: 0.42 },
+        ];
+        for (const orb of orbs) {
+          const gr = ctx.createRadialGradient(
+            orb.cx * w,
+            orb.cy * h,
+            0,
+            orb.cx * w,
+            orb.cy * h,
+            Math.max(w, h) * orb.rad
+          );
+          gr.addColorStop(0, `${orb.color}55`);
+          gr.addColorStop(1, 'transparent');
+          ctx.fillStyle = gr;
+          ctx.fillRect(0, 0, w, h);
+        }
+      } else if (mode === 'live-cosmos') {
+        const bg = ctx.createRadialGradient(w * 0.5, h * 0.3, 0, w * 0.5, h * 0.5, Math.max(w, h) * 0.75);
+        bg.addColorStop(0, '#13172e');
+        bg.addColorStop(1, '#04060d');
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, w, h);
+
+        for (const st of stars) {
+          const alpha = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(tick * 0.03 * st.s + st.p));
+          ctx.fillStyle = `rgba(255,255,255,${alpha.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(st.x * w, ((st.y + tick * 0.00018 * st.s) % 1) * h, st.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        ctx.fillStyle = '#070b14';
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = `${accent}2e`;
+        ctx.lineWidth = 1;
+        const step = 34;
+        const offset = (tick * 0.4) % step;
+        for (let x = 0; x < w; x += step) {
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, h);
+          ctx.stroke();
+        }
+        for (let y = offset; y < h; y += step) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(w, y);
+          ctx.stroke();
+        }
+      }
+
+      if (!paused) {
+        tick += 1;
+        rafId = requestAnimationFrame(drawFrame);
+      }
+    };
+
+    drawFrame();
+    const ro = new ResizeObserver(resize);
+    if (canvas.parentElement) ro.observe(canvas.parentElement);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
+  }, [mode, accent, paused]);
+
+  return <canvas ref={canvasRef} className="new-tab-live-canvas" aria-hidden="true" />;
+};
 
 export const NewTabPage: React.FC<NewTabPageProps> = ({
   config,
   bookmarks,
-  privateTab = false,
   onNavigate,
   onAddBookmark: _onAddBookmark,
   onOpenCustomize,
-  onOpenSidebarPanel,
+  onOpenSidebarPanel: _onOpenSidebarPanel,
   onOpenSettings,
-  visionMode = false,
-  onToggleVisionMode,
+  privateTab = false,
+  workspaceId = 'personal',
+  workspaceName = 'Основное',
+  workspaceColor,
+  profileId = 'default',
+  adaptiveLowFx = false,
+  onPeekUrl,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [now, setNow] = useState(() => new Date());
-  const [speedDialSites, setSpeedDialSites] = useState<SpeedDialSite[]>(() => {
-    try {
-      const saved = localStorage.getItem(speedDialKey());
-      return saved ? JSON.parse(saved) : DEFAULT_SPEED_DIAL;
-    } catch {
-      return DEFAULT_SPEED_DIAL;
-    }
-  });
-  const [editingSite, setEditingSite] = useState<string | null>(null);
-  const [editTitle, setEditTitle] = useState('');
-  const [editUrl, setEditUrl] = useState('');
-  const [editColor, setEditColor] = useState('#3b82f6');
+  const [prefs, setPrefs] = useState<SpaceStartPrefs>(() =>
+    loadSpacePrefs(workspaceId, profileId)
+  );
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+
+  // Speed dial modal
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [editingDialId, setEditingDialId] = useState<string | null>(null);
+  const [dialTitle, setDialTitle] = useState('');
+  const [dialUrl, setDialUrl] = useState('');
+  const [dialIconType, setDialIconType] = useState<SpeedDialLink['iconType']>('auto');
+  const [dialIconValue, setDialIconValue] = useState('');
+
+  // Weather widget
+  const [weather, setWeather] = useState<WeatherData | null>(null);
+  const [weatherErr, setWeatherErr] = useState('');
+  const [editingCity, setEditingCity] = useState(false);
+  const [cityInput, setCityInput] = useState(prefs.weatherCity);
+
+  // Todo / Notes / Calendar
+  const [newTodoText, setNewTodoText] = useState('');
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const [dayNoteInput, setDayNoteInput] = useState('');
+
+  // Music widget
+  const [audio, setAudio] = useState<AudioState>(() => ambientAudio.getState());
+  const [streamUrl, setStreamUrl] = useState('');
+
+  // Widget drag reorder (pointer-based so WebView2 never grabs OS drag)
+  const [dragWidget, setDragWidget] = useState<WidgetId | null>(null);
+  const [dropWidget, setDropWidget] = useState<WidgetId | null>(null);
+
+  useEffect(() => ambientAudio.subscribe(setAudio), []);
 
   useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 15000);
-    return () => clearInterval(timer);
+    const loaded = loadSpacePrefs(workspaceId, profileId);
+    setPrefs(loaded);
+    setCityInput(loaded.weatherCity);
+  }, [workspaceId, profileId]);
+
+  const updatePrefs = (updater: (prev: SpaceStartPrefs) => SpaceStartPrefs) => {
+    setPrefs(prev => {
+      const next = updater(prev);
+      saveSpacePrefs(workspaceId, next, profileId);
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 10000);
+    return () => window.clearInterval(timer);
   }, []);
 
+  // Load weather (cached in sessionStorage per city for 15 minutes)
   useEffect(() => {
+    if (!prefs.enabledWidgets.weather || privateTab) return;
+    const city = (prefs.weatherCity || 'Москва').trim();
+    const cacheKey = `avello_weather_cache:${city.toLowerCase()}`;
     try {
-      localStorage.setItem(speedDialKey(), JSON.stringify(speedDialSites));
+      const cachedRaw = sessionStorage.getItem(cacheKey);
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw) as { at: number; data: WeatherData };
+        if (Date.now() - cached.at < 15 * 60 * 1000) {
+          setWeather(cached.data);
+          setWeatherErr('');
+          return;
+        }
+      }
     } catch {
-      // ignore storage errors
+      // Ignore storage error
     }
-  }, [speedDialSites]);
 
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = searchQuery.trim();
-    if (!trimmed) return;
-    if (trimmed.includes('://') || (trimmed.includes('.') && !trimmed.includes(' '))) {
-      onNavigate(trimmed);
-      return;
-    }
-    const searchEngine = config.advanced.search_engine || 'google';
-    const searchUrls: Record<string, string> = {
-      duckduckgo: 'https://duckduckgo.com/?q=',
-      google: 'https://www.google.com/search?q=',
-      bing: 'https://www.bing.com/search?q=',
-      brave: 'https://search.brave.com/search?q=',
-      startpage: 'https://www.startpage.com/sp/search?query=',
+    let cancelled = false;
+    invoke<WeatherData>('fetch_weather', { city })
+      .then(data => {
+        if (cancelled) return;
+        setWeather(data);
+        setWeatherErr('');
+        try {
+          sessionStorage.setItem(cacheKey, JSON.stringify({ at: Date.now(), data }));
+        } catch {
+          // Ignore cache write errors
+        }
+      })
+      .catch(err => {
+        if (!cancelled) setWeatherErr(String(err));
+      });
+    return () => {
+      cancelled = true;
     };
-    const searchUrl = searchUrls[searchEngine] || searchUrls.google;
-    onNavigate(`${searchUrl}${encodeURIComponent(trimmed)}`);
-  };
+  }, [prefs.weatherCity, prefs.enabledWidgets.weather, privateTab]);
 
-  const faviconMap = usePrivacyFavicons([
-    ...speedDialSites.map(s => s.url),
-    ...bookmarks.slice(0, 6).map(b => b.url),
-  ], privateTab);
+  const activeAccent = prefs.accentOverride || workspaceColor || config?.theme.accent_hex || '#a855f7';
+  const lowFx =
+    adaptiveLowFx ||
+    config?.advanced.performance_mode === 'eco' ||
+    !config?.theme.animations ||
+    config?.theme.reduced_motion;
 
-  const getFavicon = (url: string) =>
-    pickDisplayFavicon(url, undefined, faviconMap, 64);
-
-  const handleEditSite = (site: SpeedDialSite) => {
-    setEditingSite(site.id);
-    setEditTitle(site.title);
-    setEditUrl(site.url);
-    setEditColor(site.color || '#3b82f6');
-  };
-
-  const handleSaveEdit = () => {
-    if (editingSite) {
-      const normalizedUrl =
-        editUrl.trim().includes('://') ? editUrl.trim() : `https://${editUrl.trim()}`;
-      setSpeedDialSites(prev =>
-        prev.map(site =>
-          site.id === editingSite
-            ? { ...site, title: editTitle.trim() || site.title, url: normalizedUrl, color: editColor }
-            : site
-        )
-      );
-      setEditingSite(null);
-    }
-  };
-
-  const handleDeleteSite = (id: string) => {
-    setSpeedDialSites(prev => prev.filter(site => site.id !== id));
-  };
-
-  const handleAddSite = () => {
-    const newSite: SpeedDialSite = {
-      id: crypto.randomUUID(),
-      title: 'Новый сайт',
-      url: 'https://example.com',
-      color: '#3b82f6',
-    };
-    setSpeedDialSites(prev => [...prev, newSite]);
-    handleEditSite(newSite);
-  };
-
-  const bgValue: string | undefined = config.theme.background_image;
-  const isGradient =
-    bgValue?.startsWith('linear-gradient') || bgValue?.startsWith('radial-gradient');
-  const timeStr = now.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-  const dateStr = now.toLocaleDateString('ru-RU', {
+  const formattedTime = now.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  const formattedDate = now.toLocaleDateString('ru-RU', {
     weekday: 'long',
     day: 'numeric',
     month: 'long',
   });
+  const greeting =
+    now.getHours() < 6
+      ? 'Доброй ночи'
+      : now.getHours() < 12
+      ? 'Доброе утро'
+      : now.getHours() < 18
+      ? 'Добрый день'
+      : 'Добрый вечер';
+
+  const engineName = SEARCH_ENGINES[config?.advanced.search_engine || 'google'] || 'Google';
+
+  const handleSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!searchQuery.trim()) return;
+    onNavigate(searchQuery.trim());
+    setSearchQuery('');
+  };
+
+  const handleSaveDial = () => {
+    if (!dialTitle.trim() || !dialUrl.trim()) return;
+    let url = dialUrl.trim();
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      url = 'https://' + url;
+    }
+    const item: SpeedDialLink = {
+      id: editingDialId || `sd-${Date.now()}`,
+      title: dialTitle.trim(),
+      url,
+      iconType: dialIconType,
+      iconValue: dialIconValue.trim() || undefined,
+      accentColor: activeAccent,
+    };
+    updatePrefs(prev => ({
+      ...prev,
+      speedDial: editingDialId
+        ? prev.speedDial.map(s => (s.id === editingDialId ? item : s))
+        : [...prev.speedDial, item],
+    }));
+    setEditingDialId(null);
+    setDialTitle('');
+    setDialUrl('');
+    setDialIconType('auto');
+    setDialIconValue('');
+    setShowAddModal(false);
+  };
+
+  const handlePickFileForWallpaper = (e: React.ChangeEvent<HTMLInputElement>, asVideo: boolean) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (asVideo) {
+      const objUrl = URL.createObjectURL(file);
+      updatePrefs(prev => ({
+        ...prev,
+        wallpaperMode: 'video',
+        wallpaperValue: objUrl,
+      }));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        updatePrefs(prev => ({
+          ...prev,
+          wallpaperMode: 'image',
+          wallpaperValue: reader.result as string,
+        }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handlePickDialIcon = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setDialIconType('image');
+        setDialIconValue(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const calendarGrid = useMemo(() => {
+    const year = now.getFullYear();
+    const month = now.getMonth();
+    const first = new Date(year, month, 1);
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const startOffset = (first.getDay() + 6) % 7; // Monday = 0
+    const cells: Array<{ day: number | null; key: string; today: boolean }> = [];
+    for (let i = 0; i < startOffset; i++) {
+      cells.push({ day: null, key: `pad-${i}`, today: false });
+    }
+    for (let d = 1; d <= daysInMonth; d++) {
+      const key = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      cells.push({ day: d, key, today: d === now.getDate() });
+    }
+    return {
+      monthLabel: now.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' }),
+      cells,
+    };
+  }, [now]);
+
+  const themeBg = config?.theme.background_image || config?.theme.custom_theme?.background_image;
+  const visibleWidgets = prefs.widgetOrder.filter(w => prefs.enabledWidgets[w]);
+
+  const startWidgetDrag = (e: React.PointerEvent, id: WidgetId) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button, input, textarea, select, a')) return;
+    const node = e.currentTarget as HTMLElement;
+    const pointer = e.pointerId;
+    const sx = e.clientX;
+    const sy = e.clientY;
+    let moved = false;
+    let hoverTarget: WidgetId | null = null;
+
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointer) return;
+      if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 10) return;
+      if (!moved) {
+        moved = true;
+        setDragWidget(id);
+      }
+      const under = document
+        .elementFromPoint(ev.clientX, ev.clientY)
+        ?.closest<HTMLElement>('[data-widget-id]');
+      const next = (under?.dataset.widgetId as WidgetId | undefined) || null;
+      hoverTarget = next;
+      setDropWidget(next);
+    };
+
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointer) return;
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      if (moved && hoverTarget && hoverTarget !== id) {
+        updatePrefs(prev => ({
+          ...prev,
+          widgetOrder: reorderWidgets(prev.widgetOrder, id, hoverTarget!),
+        }));
+      }
+      setDragWidget(null);
+      setDropWidget(null);
+    };
+
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    void node;
+  };
+
+  const renderDialIcon = (item: SpeedDialLink) => {
+    if (item.iconType === 'image' && item.iconValue) {
+      return <img src={item.iconValue} alt="" className="w-7 h-7 rounded-md object-cover" />;
+    }
+    if (item.iconType === 'emoji' && item.iconValue) {
+      return <span className="text-xl">{item.iconValue}</span>;
+    }
+    if (item.iconType === 'fa' && item.iconValue) {
+      return <i className={item.iconValue} style={{ color: item.accentColor || activeAccent }} aria-hidden="true" />;
+    }
+    const autoIcon = pickDisplayFavicon(item.url, undefined, undefined, 64);
+    if (autoIcon) {
+      return <img src={autoIcon} alt="" className="w-7 h-7 rounded-md" />;
+    }
+    return <span>{item.title.charAt(0).toUpperCase()}</span>;
+  };
+
+  const renderWidget = (id: WidgetId) => {
+    if (id === 'clock') {
+      return (
+        <div
+          key="clock"
+          data-widget-id="clock"
+          className={clsx(
+            'ntp-widget-card widget-clock',
+            dragWidget === 'clock' && 'is-dragging',
+            dropWidget === 'clock' && 'is-drop-target'
+          )}
+          onPointerDown={e => startWidgetDrag(e, 'clock')}
+        >
+          <div className="ntp-widget-drag-handle" title="Перетащите виджет">
+            <GripVertical className="w-3.5 h-3.5" />
+          </div>
+          <div className="ntp-clock-time">{formattedTime}</div>
+          <div className="ntp-clock-date">{formattedDate}</div>
+          <div className="ntp-clock-greet">
+            {greeting} · <span style={{ color: activeAccent }}>{workspaceName}</span>
+          </div>
+        </div>
+      );
+    }
+
+    if (id === 'weather') {
+      return (
+        <div
+          key="weather"
+          data-widget-id="weather"
+          className={clsx(
+            'ntp-widget-card widget-weather',
+            dragWidget === 'weather' && 'is-dragging',
+            dropWidget === 'weather' && 'is-drop-target'
+          )}
+          onPointerDown={e => startWidgetDrag(e, 'weather')}
+        >
+          <div className="ntp-widget-head">
+            <span className="ntp-widget-title">
+              <CloudSun className="w-4 h-4 text-accent" />
+              <span>Погода</span>
+            </span>
+            <button
+              type="button"
+              className="ntp-widget-mini-btn"
+              onClick={() => setEditingCity(v => !v)}
+              title="Изменить город"
+            >
+              {prefs.weatherCity || 'Москва'}
+            </button>
+          </div>
+          {editingCity ? (
+            <form
+              className="ntp-city-form"
+              onSubmit={e => {
+                e.preventDefault();
+                updatePrefs(prev => ({
+                  ...prev,
+                  weatherCity: cityInput.trim() || 'Москва',
+                }));
+                setEditingCity(false);
+              }}
+            >
+              <input
+                type="text"
+                className="input"
+                value={cityInput}
+                onChange={e => setCityInput(e.target.value)}
+                placeholder="Город..."
+              />
+              <button type="submit" className="vision-pill-btn sm primary">
+                <Check className="w-3.5 h-3.5" />
+              </button>
+            </form>
+          ) : weather ? (
+            <div className="ntp-weather-body">
+              <div className="ntp-weather-temp">{weather.temp_c}°C</div>
+              <div className="ntp-weather-meta">
+                <strong>{weather.condition}</strong>
+                <span>Ощущается {weather.feels_like_c}° · Ветер {weather.wind_kmh} км/ч</span>
+                <small>{weather.city}{weather.country ? `, ${weather.country}` : ''}</small>
+              </div>
+            </div>
+          ) : (
+            <div className="ntp-widget-muted">
+              {weatherErr || (privateTab ? 'Отключено в инкогнито' : 'Загрузка прогноза...')}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (id === 'calendar') {
+      return (
+        <div
+          key="calendar"
+          data-widget-id="calendar"
+          className={clsx(
+            'ntp-widget-card widget-calendar',
+            dragWidget === 'calendar' && 'is-dragging',
+            dropWidget === 'calendar' && 'is-drop-target'
+          )}
+          onPointerDown={e => startWidgetDrag(e, 'calendar')}
+        >
+          <div className="ntp-widget-head">
+            <span className="ntp-widget-title">
+              <CalendarIcon className="w-4 h-4 text-accent" />
+              <span className="capitalize">{calendarGrid.monthLabel}</span>
+            </span>
+          </div>
+          <div className="ntp-cal-grid">
+            {WEEKDAYS_RU.map(d => (
+              <span key={d} className="ntp-cal-weekday">{d}</span>
+            ))}
+            {calendarGrid.cells.map(c => {
+              const hasEvent = c.day !== null && Boolean(prefs.calendarEvents[c.key]);
+              return (
+                <button
+                  key={c.key}
+                  type="button"
+                  disabled={c.day === null}
+                  className={clsx(
+                    'ntp-cal-day',
+                    c.today && 'is-today',
+                    hasEvent && 'has-event',
+                    selectedDay === c.key && 'is-selected'
+                  )}
+                  onClick={() => {
+                    if (!c.day) return;
+                    setSelectedDay(c.key);
+                    setDayNoteInput(prefs.calendarEvents[c.key] || '');
+                  }}
+                  title={hasEvent ? prefs.calendarEvents[c.key] : undefined}
+                >
+                  {c.day ?? ''}
+                </button>
+              );
+            })}
+          </div>
+          {selectedDay && (
+            <form
+              className="ntp-city-form"
+              style={{ marginTop: 8 }}
+              onSubmit={e => {
+                e.preventDefault();
+                updatePrefs(prev => {
+                  const nextEvents = { ...prev.calendarEvents };
+                  if (dayNoteInput.trim()) nextEvents[selectedDay] = dayNoteInput.trim();
+                  else delete nextEvents[selectedDay];
+                  return { ...prev, calendarEvents: nextEvents };
+                });
+                setSelectedDay(null);
+              }}
+            >
+              <input
+                type="text"
+                className="input"
+                value={dayNoteInput}
+                onChange={e => setDayNoteInput(e.target.value)}
+                placeholder={`Событие на ${selectedDay.slice(8)}...`}
+              />
+              <button type="submit" className="vision-pill-btn sm primary">Ок</button>
+            </form>
+          )}
+        </div>
+      );
+    }
+
+    if (id === 'music') {
+      return (
+        <div
+          key="music"
+          data-widget-id="music"
+          className={clsx(
+            'ntp-widget-card widget-music',
+            dragWidget === 'music' && 'is-dragging',
+            dropWidget === 'music' && 'is-drop-target'
+          )}
+          onPointerDown={e => startWidgetDrag(e, 'music')}
+        >
+          <div className="ntp-widget-head">
+            <span className="ntp-widget-title">
+              <Music className="w-4 h-4 text-accent" />
+              <span>Музыка и фокус</span>
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                className="vision-pill-btn sm primary"
+                onClick={() => ambientAudio.toggle()}
+              >
+                {audio.playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                className="vision-pill-btn sm"
+                onClick={() => ambientAudio.nextTrack()}
+                title="Следующий трек"
+              >
+                <SkipForward className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+          <div className="ntp-music-now">
+            <strong>{audio.track.title}</strong>
+            <span>{audio.track.subtitle}</span>
+          </div>
+          <div className="ntp-music-chips">
+            {BUILTIN_TRACKS.map(t => (
+              <button
+                key={t.id}
+                type="button"
+                className={clsx('island-chip', audio.track.id === t.id && 'active')}
+                onClick={() => ambientAudio.selectTrack(t, true)}
+              >
+                {t.title}
+              </button>
+            ))}
+          </div>
+          <div className="ntp-music-controls">
+            <Volume2 className="w-3.5 h-3.5 text-muted" />
+            <input
+              type="range"
+              className="slider"
+              min={0}
+              max={1}
+              step={0.05}
+              value={audio.volume}
+              onChange={e => ambientAudio.setVolume(parseFloat(e.target.value))}
+            />
+          </div>
+          <form
+            className="ntp-city-form"
+            onSubmit={e => {
+              e.preventDefault();
+              if (streamUrl.trim()) {
+                ambientAudio.playCustomUrl(streamUrl.trim(), 'Свой поток');
+                setStreamUrl('');
+              }
+            }}
+          >
+            <input
+              type="text"
+              className="input"
+              value={streamUrl}
+              onChange={e => setStreamUrl(e.target.value)}
+              placeholder="URL аудиопотока (.mp3 / stream)..."
+            />
+          </form>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        key="notes"
+        data-widget-id="notes"
+        className={clsx(
+          'ntp-widget-card widget-notes',
+          dragWidget === 'notes' && 'is-dragging',
+          dropWidget === 'notes' && 'is-drop-target'
+        )}
+        onPointerDown={e => startWidgetDrag(e, 'notes')}
+      >
+        <div className="ntp-widget-head">
+          <span className="ntp-widget-title">
+            <CheckSquare className="w-4 h-4 text-accent" />
+            <span>Заметки и задачи</span>
+          </span>
+          <span className="ntp-widget-muted">
+            {prefs.todos.filter(t => t.done).length}/{prefs.todos.length}
+          </span>
+        </div>
+        <textarea
+          className="ntp-notes-area"
+          rows={2}
+          value={prefs.notes}
+          onChange={e => updatePrefs(prev => ({ ...prev, notes: e.target.value }))}
+          placeholder="Быстрая заметка для этого пространства..."
+        />
+        <div className="ntp-todos-list">
+          {prefs.todos.map(todo => (
+            <div key={todo.id} className={clsx('ntp-todo-row', todo.done && 'is-done')}>
+              <label className="ntp-todo-check">
+                <input
+                  type="checkbox"
+                  checked={todo.done}
+                  onChange={() =>
+                    updatePrefs(prev => ({
+                      ...prev,
+                      todos: prev.todos.map(t =>
+                        t.id === todo.id ? { ...t, done: !t.done } : t
+                      ),
+                    }))
+                  }
+                />
+                <span>{todo.text}</span>
+              </label>
+              <button
+                type="button"
+                className="ntp-todo-del"
+                onClick={() =>
+                  updatePrefs(prev => ({
+                    ...prev,
+                    todos: prev.todos.filter(t => t.id !== todo.id),
+                  }))
+                }
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+        <form
+          className="ntp-city-form"
+          onSubmit={e => {
+            e.preventDefault();
+            if (!newTodoText.trim()) return;
+            updatePrefs(prev => ({
+              ...prev,
+              todos: [...prev.todos, { id: `td-${Date.now()}`, text: newTodoText.trim(), done: false }],
+            }));
+            setNewTodoText('');
+          }}
+        >
+          <input
+            type="text"
+            className="input"
+            value={newTodoText}
+            onChange={e => setNewTodoText(e.target.value)}
+            placeholder="Новая задача..."
+          />
+          <button type="submit" className="vision-pill-btn sm primary">
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+        </form>
+      </div>
+    );
+  };
 
   return (
     <div className="new-tab-shell">
-      {/* Pinned Background (stays full-screen when content scrolls) */}
-      {bgValue && (
+      {/* Live Wallpaper / Video / Image Backdrop */}
+      {prefs.wallpaperMode === 'video' && prefs.wallpaperValue ? (
+        <video
+          className="new-tab-video-bg"
+          src={prefs.wallpaperValue}
+          autoPlay={!lowFx}
+          loop
+          muted
+          playsInline
+          style={{
+            filter: `blur(${prefs.wallpaperBlur}px) brightness(${Math.max(0.25, 1 - prefs.wallpaperDim / 100)})`,
+          }}
+        />
+      ) : prefs.wallpaperMode === 'live-aurora' ||
+        prefs.wallpaperMode === 'live-cosmos' ||
+        prefs.wallpaperMode === 'live-grid' ? (
         <div
           className="new-tab-background"
           style={{
-            backgroundImage: isGradient ? bgValue : `url("${bgValue}")`,
-            opacity: config.theme.background_opacity ?? 0.2,
-            filter: `blur(${config.theme.background_blur ?? 0}px)`,
+            filter: `blur(${prefs.wallpaperBlur}px) brightness(${Math.max(0.3, 1 - prefs.wallpaperDim / 100)})`,
           }}
+        >
+          <LiveCanvasWallpaper
+            mode={prefs.wallpaperMode}
+            accent={activeAccent}
+            paused={Boolean(lowFx)}
+          />
+        </div>
+      ) : (
+        <div
+          className="new-tab-background"
+          style={
+            prefs.wallpaperMode === 'image' && prefs.wallpaperValue
+              ? {
+                  backgroundImage: `url(${prefs.wallpaperValue})`,
+                  opacity: Math.max(0.25, 1 - prefs.wallpaperDim / 100),
+                  filter: `blur(${prefs.wallpaperBlur}px)`,
+                }
+              : themeBg
+              ? {
+                  backgroundImage: themeBg.startsWith('linear-gradient') || themeBg.startsWith('radial-gradient')
+                    ? themeBg
+                    : `url(${themeBg})`,
+                  opacity: config?.theme.background_opacity ?? 0.85,
+                  filter: `blur(${prefs.wallpaperBlur}px)`,
+                }
+              : undefined
+          }
         />
       )}
 
       <div className="new-tab-page">
-        <div className="new-tab-top-actions">
-          {onToggleVisionMode && (
+        {/* Top Space & Customization Bar */}
+        <div className="new-tab-topbar">
+          <div className="new-tab-space-pill">
+            <span className="workspace-dot" style={{ backgroundColor: activeAccent }} />
+            <span>Пространство: {workspaceName}</span>
+            {privateTab && <span className="ntp-private-chip">Инкогнито</span>}
+          </div>
+          <div className="new-tab-top-actions">
             <button
-              className="btn btn-secondary btn-sm ntp-customize-btn"
-              onClick={onToggleVisionMode}
+              type="button"
+              className={clsx('vision-pill-btn sm', customizeOpen && 'primary')}
+              onClick={() => setCustomizeOpen(o => !o)}
             >
-              <i className="fa-solid fa-glasses mr-1" aria-hidden="true" />
-              {visionMode ? 'Классический стиль' : 'Стиль Vision Pro'}
+              <Sliders className="w-3.5 h-3.5" />
+              <span>Настроить старт</span>
             </button>
-          )}
-          <button className="btn btn-secondary btn-sm ntp-customize-btn" onClick={onOpenCustomize}>
-            <i className="fa-solid fa-wand-magic-sparkles mr-1" aria-hidden="true" />
-            Настроить оформление
-          </button>
+            <button
+              type="button"
+              className="vision-pill-btn sm"
+              onClick={() => (onOpenSettings ? onOpenSettings('privacy') : onOpenCustomize?.())}
+              title="Щиты и приватность"
+            >
+              <Shield className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
-        <div className="new-tab-content">
-          {/* Avello Brand + Clock & Greeting */}
-          <div className="new-tab-header">
-            <div className="avello-hero-brand">
-              <AvelloLogo size={54} className="avello-hero-logo" />
-              <span className="avello-hero-wordmark">Avello</span>
+        {/* Space Customization Panel */}
+        {customizeOpen && (
+          <div className="ntp-customize-drawer">
+            <div className="ntp-cust-col">
+              <h4>Обои и видеофон ({workspaceName})</h4>
+              <div className="ntp-cust-chips">
+                {[
+                  { id: 'live-aurora', label: 'Aurora (Живые)' },
+                  { id: 'live-cosmos', label: 'Космос (Живые)' },
+                  { id: 'live-grid', label: 'Сетка (Живые)' },
+                  { id: 'theme', label: 'Из темы' },
+                ].map(m => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={clsx('island-chip', prefs.wallpaperMode === m.id && 'active')}
+                    onClick={() =>
+                      updatePrefs(prev => ({
+                        ...prev,
+                        wallpaperMode: m.id as WallpaperMode,
+                      }))
+                    }
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>{m.label}</span>
+                  </button>
+                ))}
+                <label className="island-chip cursor-pointer">
+                  <ImageIcon className="w-3 h-3" />
+                  <span>Фото</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={e => handlePickFileForWallpaper(e, false)}
+                  />
+                </label>
+                <label className="island-chip cursor-pointer">
+                  <Video className="w-3 h-3" />
+                  <span>Видео MP4/WebM</span>
+                  <input
+                    type="file"
+                    accept="video/mp4,video/webm"
+                    style={{ display: 'none' }}
+                    onChange={e => handlePickFileForWallpaper(e, true)}
+                  />
+                </label>
+              </div>
+              <div className="ntp-cust-sliders">
+                <label>
+                  <span>Размытие ({prefs.wallpaperBlur}px)</span>
+                  <input
+                    type="range"
+                    className="slider"
+                    min={0}
+                    max={24}
+                    value={prefs.wallpaperBlur}
+                    onChange={e =>
+                      updatePrefs(prev => ({ ...prev, wallpaperBlur: parseInt(e.target.value, 10) }))
+                    }
+                  />
+                </label>
+                <label>
+                  <span>Затемнение ({prefs.wallpaperDim}%)</span>
+                  <input
+                    type="range"
+                    className="slider"
+                    min={0}
+                    max={75}
+                    value={prefs.wallpaperDim}
+                    onChange={e =>
+                      updatePrefs(prev => ({ ...prev, wallpaperDim: parseInt(e.target.value, 10) }))
+                    }
+                  />
+                </label>
+              </div>
+              <div className="ntp-city-form">
+                <input
+                  type="text"
+                  className="input"
+                  placeholder="URL видео (.mp4/.webm) или изображения..."
+                  value={prefs.wallpaperMode === 'video' || prefs.wallpaperMode === 'image' ? prefs.wallpaperValue : ''}
+                  onChange={e => {
+                    const val = e.target.value;
+                    const isVid = /\.(mp4|webm|ogg)(\?|$)/i.test(val);
+                    updatePrefs(prev => ({
+                      ...prev,
+                      wallpaperMode: isVid ? 'video' : 'image',
+                      wallpaperValue: val,
+                    }));
+                  }}
+                />
+                <button
+                  type="button"
+                  className="vision-pill-btn sm"
+                  onClick={() => updatePrefs(() => defaultSpacePrefs(workspaceId))}
+                >
+                  Сброс
+                </button>
+              </div>
             </div>
-            <div className="new-tab-clock">{timeStr}</div>
-            <h1 className="new-tab-title">{getGreeting(now.getHours())}</h1>
-            <p className="new-tab-subtitle">{dateStr}</p>
-          </div>
 
-        {/* Search Bar */}
-        <form className="new-tab-search" onSubmit={handleSearch}>
-          <div className="search-input-wrapper">
-            <i className="fa-solid fa-magnifying-glass search-icon" aria-hidden="true" />
-            <input
-              type="text"
-              className="search-input"
-              placeholder="Поиск в интернете или введите адрес сайта..."
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              autoFocus
-            />
-            <button type="submit" className="search-submit" title="Найти">
-              <i className="fa-solid fa-arrow-right" aria-hidden="true" />
-            </button>
+            <div className="ntp-cust-col">
+              <h4>Виджеты (перетаскивайте на странице)</h4>
+              <div className="ntp-cust-chips">
+                {prefs.widgetOrder.map(wId => (
+                  <button
+                    key={wId}
+                    type="button"
+                    className={clsx('island-chip', prefs.enabledWidgets[wId] && 'active')}
+                    onClick={() =>
+                      updatePrefs(prev => ({
+                        ...prev,
+                        enabledWidgets: {
+                          ...prev.enabledWidgets,
+                          [wId]: !prev.enabledWidgets[wId],
+                        },
+                      }))
+                    }
+                  >
+                    <i className={WIDGET_LABELS[wId].icon} aria-hidden="true" />
+                    <span>{WIDGET_LABELS[wId].title}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
-        </form>
+        )}
 
-        {/* Speed Dial */}
-        <div className="speed-dial-section">
-          <div className="speed-dial-header">
-            <h2 className="speed-dial-title">
-              <Star className="w-5 h-5 text-accent" />
-              Быстрый доступ
-            </h2>
-            <button className="speed-dial-add" onClick={handleAddSite} title="Добавить сайт">
-              <Plus className="w-5 h-5" />
+        {/* Search Capsule */}
+        <div className="search-section ntp-search-compact">
+          <form onSubmit={handleSearch} className="search-form">
+            <div className="search-input-wrapper">
+              <Search className="search-icon" />
+              <input
+                type="text"
+                className="search-input"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder={`Поиск в ${engineName} или введите адрес (Alt+клик по ссылке — Peek)...`}
+              />
+              {searchQuery && (
+                <button type="submit" className="search-submit">
+                  Найти
+                </button>
+              )}
+            </div>
+          </form>
+        </div>
+
+        {/* Draggable VisionOS Widgets Dashboard */}
+        {visibleWidgets.length > 0 && (
+          <section className="ntp-widgets-grid" aria-label="Виджеты стартовой страницы">
+            {visibleWidgets.map(wId => renderWidget(wId))}
+          </section>
+        )}
+
+        {/* Speed Dial Section */}
+        <section className="speed-dial-section">
+          <div className="section-header">
+            <h2 className="section-title">Быстрые ссылки ({workspaceName})</h2>
+            <button
+              type="button"
+              className="section-action"
+              onClick={() => {
+                setEditingDialId(null);
+                setDialTitle('');
+                setDialUrl('');
+                setDialIconType('auto');
+                setDialIconValue('');
+                setShowAddModal(true);
+              }}
+            >
+              <Plus className="w-4 h-4" />
+              <span>Добавить сайт</span>
             </button>
           </div>
 
           <div className="speed-dial-grid">
-            {speedDialSites.map(site => {
-              let host = site.url;
-              try {
-                host = new URL(site.url).hostname;
-              } catch {
-                // keep raw
-              }
-              return (
-                <div key={site.id} className="speed-dial-item">
+            {prefs.speedDial.map(item => (
+              <div
+                key={item.id}
+                className="speed-dial-card"
+                onClick={e => {
+                  if (e.altKey && onPeekUrl) {
+                    e.preventDefault();
+                    onPeekUrl(item.url);
+                    return;
+                  }
+                  onNavigate(item.url);
+                }}
+              >
+                <div className="speed-dial-favicon">{renderDialIcon(item)}</div>
+                <div className="speed-dial-title">{item.title}</div>
+                <div className="speed-dial-hover-actions">
+                  {onPeekUrl && (
+                    <button
+                      type="button"
+                      className="speed-dial-mini"
+                      onClick={e => {
+                        e.stopPropagation();
+                        onPeekUrl(item.url);
+                      }}
+                      title="Быстрый просмотр (Avello Peek)"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   <button
-                    className="speed-dial-card"
-                    onClick={() => onNavigate(site.url)}
-                    style={{ borderColor: site.color }}
+                    type="button"
+                    className="speed-dial-mini"
+                    onClick={e => {
+                      e.stopPropagation();
+                      setEditingDialId(item.id);
+                      setDialTitle(item.title);
+                      setDialUrl(item.url);
+                      setDialIconType(item.iconType);
+                      setDialIconValue(item.iconValue || '');
+                      setShowAddModal(true);
+                    }}
+                    title="Изменить иконку/ссылку"
                   >
-                    <div className="speed-dial-favicon" style={{ backgroundColor: site.color }}>
-                      <img
-                        src={getFavicon(site.url) || 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect fill="%23666" width="64" height="64" rx="8"/></svg>'}
-                        alt={site.title}
-                        onError={e => {
-                          e.currentTarget.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect fill="%23666" width="64" height="64" rx="8"/></svg>';
-                        }}
-                      />
-                    </div>
-                    <div className="speed-dial-info">
-                      <div className="speed-dial-title">{site.title}</div>
-                      <div className="speed-dial-url">{host}</div>
-                    </div>
+                    <Sliders className="w-3.5 h-3.5" />
                   </button>
-                  <div className="speed-dial-actions">
-                    <button
-                      className="speed-dial-action"
-                      onClick={() => handleEditSite(site)}
-                      title="Изменить"
-                    >
-                      <Edit2 className="w-3 h-3" />
-                    </button>
-                    <button
-                      className="speed-dial-action"
-                      onClick={() => handleDeleteSite(site.id)}
-                      title="Удалить"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    className="speed-dial-mini danger"
+                    onClick={e => {
+                      e.stopPropagation();
+                      updatePrefs(prev => ({
+                        ...prev,
+                        speedDial: prev.speedDial.filter(s => s.id !== item.id),
+                      }));
+                    }}
+                    title="Удалить"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-              );
-            })}
-          </div>
-        </div>
+              </div>
+            ))}
 
-        {/* Quick Links */}
-        <div className="quick-links-section">
-          <h2 className="quick-links-title">
-            <TrendingUp className="w-5 h-5 text-accent" />
-            Панели браузера
-          </h2>
-          <div className="quick-links-grid">
-            <button className="quick-link-card" onClick={() => onOpenSidebarPanel?.('bookmarks')}>
-              <i className="fa-solid fa-bookmark text-accent fa-lg" aria-hidden="true" />
-              <span>Закладки</span>
-            </button>
-            <button className="quick-link-card" onClick={() => onOpenSidebarPanel?.('history')}>
-              <i className="fa-solid fa-clock-rotate-left text-accent fa-lg" aria-hidden="true" />
-              <span>История</span>
-            </button>
-            <button className="quick-link-card" onClick={() => onOpenSettings?.('extensions')}>
-              <i className="fa-solid fa-puzzle-piece text-accent fa-lg" aria-hidden="true" />
-              <span>Плагины</span>
-            </button>
-            <button className="quick-link-card" onClick={() => onOpenSettings?.('import_export')}>
-              <i className="fa-solid fa-key text-accent fa-lg" aria-hidden="true" />
-              <span>Импорт и пароли</span>
-            </button>
-            <button className="quick-link-card" onClick={onOpenCustomize}>
-              <i className="fa-solid fa-wand-magic-sparkles text-accent fa-lg" aria-hidden="true" />
-              <span>Темы VisionOS</span>
-            </button>
-            <button className="quick-link-card" onClick={() => onOpenSettings?.('appearance')}>
-              <i className="fa-solid fa-gear text-accent fa-lg" aria-hidden="true" />
-              <span>Настройки</span>
+            <button
+              type="button"
+              className="speed-dial-card add-card"
+              onClick={() => {
+                setEditingDialId(null);
+                setDialTitle('');
+                setDialUrl('');
+                setDialIconType('auto');
+                setDialIconValue('');
+                setShowAddModal(true);
+              }}
+            >
+              <Plus className="w-6 h-6" />
+              <span>Добавить</span>
             </button>
           </div>
-        </div>
+        </section>
 
-        {/* Recent Bookmarks */}
+        {/* Recent Bookmarks (with Alt+Click Peek support) */}
         {bookmarks.length > 0 && (
-          <div className="recent-bookmarks-section">
-            <h2 className="recent-bookmarks-title">
-              <i className="fa-solid fa-bookmark text-accent" aria-hidden="true" />
-              Закладки
-            </h2>
+          <section className="recent-bookmarks-section">
+            <h2 className="section-title">Недавние закладки</h2>
             <div className="recent-bookmarks-list">
-              {bookmarks.slice(0, 6).map(bookmark => (
-                <button
-                  key={bookmark.id}
-                  className="recent-bookmark-item"
-                  onClick={() => onNavigate(bookmark.url)}
-                >
-                  <img
-                    className="recent-bookmark-favicon"
-                    src={getFavicon(bookmark.url) || 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect fill="%23666" width="16" height="16" rx="2"/></svg>'}
-                    alt=""
-                  />
-                  <div className="recent-bookmark-info">
-                    <div className="recent-bookmark-title">{bookmark.title}</div>
-                    <div className="recent-bookmark-url">{bookmark.url}</div>
-                  </div>
-                  <ExternalLink className="w-4 h-4 text-muted" />
-                </button>
-              ))}
+              {bookmarks
+                .filter(b => b.type === 'bookmark')
+                .slice(0, 6)
+                .map(bm => (
+                  <button
+                    key={bm.id}
+                    type="button"
+                    className="recent-bookmark-item"
+                    onClick={e => {
+                      if (e.altKey && onPeekUrl) {
+                        onPeekUrl(bm.url);
+                      } else {
+                        onNavigate(bm.url);
+                      }
+                    }}
+                    title={`${bm.title} · Alt+клик для Avello Peek`}
+                  >
+                    <Bookmark className="w-4 h-4 text-accent" />
+                    <span className="truncate">{bm.title}</span>
+                  </button>
+                ))}
             </div>
-          </div>
+          </section>
         )}
       </div>
 
-      {/* Edit Site Modal */}
-      {editingSite && (
-        <div className="modal-overlay" onClick={() => setEditingSite(null)}>
+      {/* Add / Edit Speed Dial with Custom Icons Modal */}
+      {showAddModal && (
+        <div className="modal-backdrop" onClick={() => setShowAddModal(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
-              <h3 className="modal-title">Редактировать карточку</h3>
-              <button className="modal-close" onClick={() => setEditingSite(null)}>
-                <X className="w-5 h-5" />
+              <h3>{editingDialId ? 'Изменить быструю ссылку' : 'Добавить быструю ссылку'}</h3>
+              <button type="button" onClick={() => setShowAddModal(false)}>
+                <X className="w-4 h-4" />
               </button>
             </div>
             <div className="modal-content">
@@ -387,42 +1239,91 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
                 <input
                   type="text"
                   className="input"
-                  value={editTitle}
-                  onChange={e => setEditTitle(e.target.value)}
-                  placeholder="Название сайта"
+                  value={dialTitle}
+                  onChange={e => setDialTitle(e.target.value)}
+                  placeholder="Напр. GitHub"
                 />
               </div>
               <div className="form-group">
-                <label>URL</label>
+                <label>URL сайта</label>
                 <input
                   type="text"
                   className="input"
-                  value={editUrl}
-                  onChange={e => setEditUrl(e.target.value)}
-                  placeholder="https://example.com"
+                  value={dialUrl}
+                  onChange={e => setDialUrl(e.target.value)}
+                  placeholder="https://github.com"
                 />
               </div>
               <div className="form-group">
-                <label>Цвет акцента</label>
-                <input
-                  type="color"
-                  value={editColor}
-                  onChange={e => setEditColor(e.target.value)}
-                />
+                <label>Иконка карточки</label>
+                <div className="ntp-cust-chips" style={{ marginBottom: 8 }}>
+                  {[
+                    { id: 'auto', label: 'Авто (Favicon)' },
+                    { id: 'fa', label: 'Иконка' },
+                    { id: 'emoji', label: 'Эмодзи' },
+                    { id: 'image', label: 'Своя картинка' },
+                  ].map(t => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className={clsx('island-chip', dialIconType === t.id && 'active')}
+                      onClick={() => setDialIconType(t.id as SpeedDialLink['iconType'])}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                {dialIconType === 'fa' && (
+                  <div className="ntp-icon-grid">
+                    {QUICK_ICONS.map(ic => (
+                      <button
+                        key={ic}
+                        type="button"
+                        className={clsx('ntp-icon-pick', dialIconValue === ic && 'active')}
+                        onClick={() => setDialIconValue(ic)}
+                      >
+                        <i className={ic} aria-hidden="true" />
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {dialIconType === 'emoji' && (
+                  <input
+                    type="text"
+                    className="input"
+                    value={dialIconValue}
+                    onChange={e => setDialIconValue(e.target.value)}
+                    placeholder="🚀 или 🎮 или 📚"
+                  />
+                )}
+                {dialIconType === 'image' && (
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      className="input"
+                      value={dialIconValue}
+                      onChange={e => setDialIconValue(e.target.value)}
+                      placeholder="URL картинки или загрузите файл..."
+                    />
+                    <label className="btn btn-secondary btn-sm cursor-pointer">
+                      Файл
+                      <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePickDialIcon} />
+                    </label>
+                  </div>
+                )}
               </div>
             </div>
             <div className="modal-footer">
-              <button className="btn btn-secondary" onClick={() => setEditingSite(null)}>
+              <button type="button" className="btn btn-secondary" onClick={() => setShowAddModal(false)}>
                 Отмена
               </button>
-              <button className="btn btn-primary" onClick={handleSaveEdit}>
+              <button type="button" className="btn btn-primary" onClick={handleSaveDial}>
                 Сохранить
               </button>
             </div>
           </div>
         </div>
       )}
-      </div>
     </div>
   );
 };

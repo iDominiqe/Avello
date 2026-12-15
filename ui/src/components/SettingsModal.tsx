@@ -35,12 +35,15 @@ import { ThemeEditor } from './ThemeEditor';
 import { PrivacySettings } from './PrivacySettings';
 import { ExtensionsPanel } from './ExtensionsPanel';
 import { ImportExportPanel } from './ImportExportPanel';
+import { defaultDock, dockActions, DockId, moveDock, visibleDock } from '../utils/dock';
 import { AvelloLogo } from './AvelloLogo';
+import { TaskManagerModal } from './TaskManagerModal';
 import {
   BookmarkItem,
   HistoryEntry,
   ImportedBookmark,
   ImportedHistoryEntry,
+  Tab,
   Workspace,
 } from '../types/browser';
 
@@ -89,6 +92,12 @@ interface SettingsModalProps {
   onNavigateUrl?: (url: string) => void;
   onExtensionsUpdated?: () => void;
   initialExtensionsSubTab?: 'installed' | 'cws' | 'catalog' | 'browsers' | 'userscripts';
+  tabs?: Tab[];
+  activeTabId?: string | null;
+  boostActive?: boolean;
+  onSelectTab?: (tabId: string) => void;
+  onSleepTab?: (tabId: string) => Promise<void> | void;
+  onRunBoost?: () => Promise<{ freed_mb?: number; suspended_tabs?: number } | void>;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -110,6 +119,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onNavigateUrl,
   onExtensionsUpdated,
   initialExtensionsSubTab = 'installed',
+  tabs = [],
+  activeTabId = null,
+  boostActive = false,
+  onSelectTab,
+  onSleepTab,
+  onRunBoost,
 }) => {
   const [activeSection, setActiveSection] = useState(initialSection);
   const [extCount, setExtCount] = useState(0);
@@ -280,6 +295,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-title"
+      onKeyDownCapture={event => {
+        if (event.key === 'Escape') {
+          event.stopPropagation();
+          onClose();
+        }
+      }}
     >
       <div className="settings-modal vision-settings-window" onClick={e => e.stopPropagation()}>
         <button
@@ -299,11 +320,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <AvelloLogo size={24} />
               <div>
                 <h2 id="settings-title" className="vision-settings-brand-title">Avello</h2>
-                <span className="vision-settings-brand-sub">VisionOS Settings</span>
+                <span className="vision-settings-brand-sub">Настройки VisionOS</span>
               </div>
             </div>
 
-            <nav className="settings-nav vision-settings-nav" aria-label="Settings sections">
+            <nav className="settings-nav vision-settings-nav" aria-label="Разделы настроек">
               {sections.map(section => (
                 <button
                   key={section.id}
@@ -312,6 +333,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     'settings-nav-item vision-nav-item',
                     activeSection === section.id && 'active'
                   )}
+                  aria-current={activeSection === section.id ? 'page' : undefined}
                   onClick={() => setActiveSection(section.id)}
                 >
                   <span className="settings-nav-icon">{section.icon}</span>
@@ -350,7 +372,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </aside>
 
           {/* Right Spacious Glass Content Area */}
-          <div className="settings-content vision-settings-canvas">
+          <div key={activeSection} className="settings-content vision-settings-canvas">
             {activeSection === 'appearance' && (
               <ThemeEditor
                 config={config.theme}
@@ -414,7 +436,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
             )}
             {activeSection === 'performance' && (
-              <PerformanceSettings config={config} updateConfig={updateConfig} />
+              <PerformanceSettings
+                config={config}
+                updateConfig={updateConfig}
+                tabs={tabs}
+                activeTabId={activeTabId}
+                boostActive={boostActive}
+                onSelectTab={id => {
+                  onSelectTab?.(id);
+                  onClose();
+                }}
+                onSleepTab={onSleepTab}
+                onRunBoost={onRunBoost}
+              />
             )}
             {activeSection === 'advanced' && (
               <AdvancedSettings config={config} updateConfig={updateConfig} />
@@ -731,7 +765,7 @@ const GitHubUpdatesCard: React.FC<{
           <div className="update-card-header">
             <div className="update-card-meta">
               <span className="update-version-pill">
-                <i className="fa-brands fa-github" aria-hidden="true" /> Avello v{result?.current_version || '0.2.0'}
+                <i className="fa-brands fa-github" aria-hidden="true" /> Avello v{result?.current_version || '0.3.0'}
               </span>
               <span className="update-repo-label">iDominiqe/Avello</span>
             </div>
@@ -828,6 +862,23 @@ const LayoutSettings: React.FC<{
         <div className="settings-group">
           <div className="settings-row">
             <div className="settings-row-label">
+              <label className="settings-row-title" htmlFor="dock-position">Панель навигации VisionOS</label>
+              <span className="settings-row-description">Если скрыть панель, шестерёнка появится рядом с расширениями.</span>
+            </div>
+            <select id="dock-position" className="vision-glass-select settings-row-control"
+                value={config.layout.dock_position ?? 'left'}
+                onChange={e => updateConfig('layout.dock_position', e.target.value)}>
+                <option value="left">Слева</option>
+                <option value="right">Справа</option>
+                <option value="top">Сверху</option>
+                <option value="bottom">Снизу</option>
+                <option value="hidden">Скрыть</option>
+            </select>
+          </div>
+          <DockEditor items={config.layout.dock_items}
+            onChange={items => updateConfig('layout.dock_items', items)} />
+          <div className="settings-row">
+            <div className="settings-row-label">
               <span className="settings-row-title">Панель закладок</span>
               <span className="settings-row-description">Показывать полосу закладок под адресной строкой</span>
             </div>
@@ -851,6 +902,21 @@ const LayoutSettings: React.FC<{
                 type="checkbox"
                 checked={config.layout.zen_mode}
                 onChange={e => updateConfig('layout.zen_mode', e.target.checked)}
+              />
+              <span className="vision-switch-track" />
+            </label>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Боковая панель поверх сайта</span>
+              <span className="settings-row-description">Раскрытие закладок, истории и списка вкладок не сдвигает и не сжимает сайт</span>
+            </div>
+            <label className="vision-switch">
+              <input
+                type="checkbox"
+                checked={config.layout.sidebar_overlay ?? true}
+                onChange={e => updateConfig('layout.sidebar_overlay', e.target.checked)}
               />
               <span className="vision-switch-track" />
             </label>
@@ -1157,7 +1223,7 @@ const AdvancedSettings: React.FC<{ config: Config; updateConfig: (key: string, v
         </div>
         <div className="about-info">
           <h4 className="about-name">Avello Browser</h4>
-          <p className="about-version">Version 0.2.0 • VisionOS Spatial Edition</p>
+          <p className="about-version">Версия 0.3.0 • VisionOS Spatial Edition</p>
           <p className="about-description">
             Rust + Tauri 2 + Edge WebView2 • Native Extensions • DPAPI Password Vault
           </p>
@@ -1181,7 +1247,22 @@ interface EngineRuntimeStatus {
 const PerformanceSettings: React.FC<{
   config: Config;
   updateConfig: (key: string, value: any) => void;
-}> = ({ config, updateConfig }) => {
+  tabs?: Tab[];
+  activeTabId?: string | null;
+  boostActive?: boolean;
+  onSelectTab?: (tabId: string) => void;
+  onSleepTab?: (tabId: string) => Promise<void> | void;
+  onRunBoost?: () => Promise<{ freed_mb?: number; suspended_tabs?: number } | void>;
+}> = ({
+  config,
+  updateConfig,
+  tabs = [],
+  activeTabId = null,
+  boostActive = false,
+  onSelectTab,
+  onSleepTab,
+  onRunBoost,
+}) => {
   const [engineStatus, setEngineStatus] = useState<EngineRuntimeStatus | null>(null);
   const currentMode = config.advanced.performance_mode || 'optimal';
   const sleepEnabled = config.advanced.tab_sleeping_enabled ?? true;
@@ -1236,6 +1317,20 @@ const PerformanceSettings: React.FC<{
       </div>
 
       <PerformanceMonitor />
+
+      {onSelectTab && onSleepTab && onRunBoost && (
+        <div className="vision-glass-card">
+          <TaskManagerModal
+            embedded
+            tabs={tabs}
+            activeTabId={activeTabId}
+            boostActive={boostActive}
+            onSelectTab={onSelectTab}
+            onSleepTab={onSleepTab}
+            onRunBoost={onRunBoost}
+          />
+        </div>
+      )}
 
       <div className="perf-mode-grid">
         {modes.map(mode => (
@@ -1360,14 +1455,61 @@ const PerformanceSettings: React.FC<{
 
           <div className="settings-row">
             <div className="settings-row-label">
-              <span className="settings-row-title">Быстрое открытие браузера (фоновый предзапуск)</span>
-              <span className="settings-row-description">Держит тёплый процесс WebView2 в трее для мгновенного старта</span>
+              <span className="settings-row-title">Аппаратное видеоускорение (Zero-Copy / DComp)</span>
+              <span className="settings-row-description">Снижает нагрузку CPU при просмотре видео 1080p/4K (применится к новым вкладкам)</span>
             </div>
             <label className="vision-switch">
               <input
                 type="checkbox"
-                checked={config.startup.background_mode ?? true}
-                onChange={e => updateConfig('startup.background_mode', e.target.checked)}
+                checked={config.advanced.hardware_video_decode ?? true}
+                onChange={e => updateConfig('advanced.hardware_video_decode', e.target.checked)}
+              />
+              <span className="vision-switch-track" />
+            </label>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Адаптивное отключение анимаций</span>
+              <span className="settings-row-description">Автоматически отключает лишние эффекты и живые фоны при высокой нагрузке CPU/ОЗУ</span>
+            </div>
+            <label className="vision-switch">
+              <input
+                type="checkbox"
+                checked={config.advanced.adaptive_animations ?? true}
+                onChange={e => updateConfig('advanced.adaptive_animations', e.target.checked)}
+              />
+              <span className="vision-switch-track" />
+            </label>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Экономия батареи для ноутбука</span>
+              <span className="settings-row-description">
+                При заряде ≤ {config.advanced.battery_saver_threshold ?? 25}% снижает размытие и усыпляет фон быстрее
+              </span>
+            </div>
+            <label className="vision-switch">
+              <input
+                type="checkbox"
+                checked={config.advanced.battery_saver_auto ?? true}
+                onChange={e => updateConfig('advanced.battery_saver_auto', e.target.checked)}
+              />
+              <span className="vision-switch-track" />
+            </label>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Avello Boost (авто-режим для игр)</span>
+              <span className="settings-row-description">Автоматически освобождает память и приостанавливает фон при запуске игр</span>
+            </div>
+            <label className="vision-switch">
+              <input
+                type="checkbox"
+                checked={config.advanced.game_boost_auto ?? true}
+                onChange={e => updateConfig('advanced.game_boost_auto', e.target.checked)}
               />
               <span className="vision-switch-track" />
             </label>
@@ -1427,3 +1569,43 @@ const PerformanceSettings: React.FC<{
 };
 
 export default SettingsModal;
+
+
+function DockEditor({ items, onChange }: { items: string[]; onChange: (ids: DockId[]) => void }) {
+  const visible = visibleDock(items);
+  const hidden = defaultDock.filter(id => !visible.includes(id));
+  return (
+    <details className="dock-editor">
+      <summary>Настроить кнопки панели <span>{visible.length} из {defaultDock.length}</span></summary>
+      <p>Перетаскивайте кнопки на самой панели или меняйте порядок стрелками ниже.</p>
+      {[...visible, ...hidden].map(id => {
+        const [label, icon] = dockActions[id];
+        const index = visible.indexOf(id);
+        return (
+          <div key={id} className="dock-editor-row">
+            <i className={`fa-solid fa-${icon}`} aria-hidden="true" />
+            <span>{label}</span>
+            {index >= 0 && <>
+              <button type="button" disabled={index === 0} aria-label={`Выше — ${label}`}
+                onClick={() => onChange(moveDock(visible, id, visible[index - 1]))}>
+                <i className="fa-solid fa-chevron-up" aria-hidden="true" />
+              </button>
+              <button type="button" disabled={index === visible.length - 1} aria-label={`Ниже — ${label}`}
+                onClick={() => onChange(moveDock(visible, id, visible[index + 1]))}>
+                <i className="fa-solid fa-chevron-down" aria-hidden="true" />
+              </button>
+            </>}
+            <label className="vision-switch">
+              <input type="checkbox" checked={index >= 0} aria-label={`Показывать — ${label}`}
+                onChange={event => onChange(event.target.checked ? [...visible, id] : visible.filter(v => v !== id))} />
+              <span className="vision-switch-track" />
+            </label>
+          </div>
+        );
+      })}
+      <button type="button" className="vision-pill-btn" onClick={() => onChange([...defaultDock])}>
+        <RotateCcw size={15} /> Вернуть стандартные кнопки
+      </button>
+    </details>
+  );
+}

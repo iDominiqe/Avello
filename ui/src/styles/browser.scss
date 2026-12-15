@@ -3660,17 +3660,6 @@ body {
   height: 100%;
 }
 
-@keyframes tabPopIn {
-  from {
-    opacity: 0;
-    transform: translateY(-4px) scale(0.94);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
 .tab {
   position: relative;
   height: 34px;
@@ -3678,7 +3667,6 @@ body {
   min-width: 58px;
   max-width: 230px;
   padding: 0 8px 0 10px;
-  animation: tabPopIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
   border-radius: 10px 10px 0 0;
   margin-bottom: -1px;
   border: 1px solid transparent;
@@ -4761,7 +4749,7 @@ body {
 .vision-address-shell {
   flex: 0 1 360px;
   max-width: 440px;
-  min-width: 190px;
+  min-width: 250px;
 
   .address-bar-wrapper {
     width: 100%;
@@ -4871,7 +4859,6 @@ body {
   color: var(--text-secondary);
   font-size: 0.78rem;
   cursor: pointer;
-  animation: tabPopIn 170ms cubic-bezier(0.22, 1, 0.36, 1);
   transition:
     background var(--transition-fast),
     color var(--transition-fast),
@@ -5031,8 +5018,25 @@ body {
   }
 
   .vision-address-shell {
-    flex: 0 1 250px;
-    min-width: 155px;
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+
+    .address-bar { min-width: 0; margin-top: 0; }
+    .address-bar-wrapper { z-index: 2; }
+  }
+
+  .vision-top-bar {
+    height: auto;
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .vision-top-center { display: contents; }
+
+  .vision-tabs-wrap {
+    order: 10;
+    flex: 0 0 100%;
   }
 }
 
@@ -5040,11 +5044,6 @@ body {
   .vision-top-bar {
     gap: 6px;
     padding: 8px;
-  }
-
-  .vision-address-shell {
-    flex: 0 1 190px;
-    min-width: 130px;
   }
 
   .workspace-pill span:not(.workspace-dot) {
@@ -5072,11 +5071,19 @@ body {
   justify-content: center;
   position: relative;
   z-index: 40;
-  transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: width 300ms cubic-bezier(0.4, 0, 0.2, 1);
+
+  .vision-dock {
+    overflow-x: hidden;
+    padding-inline: 5px;
+  }
+
+  &:not(.is-expanded):not(.is-hovered) .vision-dock-badge { display: none; }
+  &:not(.is-expanded):not(.is-hovered) .vision-dock-item { justify-content: center; }
+  .vision-plus-orb { flex-shrink: 0; }
 
   &.is-expanded,
-  &.is-hovered,
-  &.allow-hover-expand:hover {
+  &.is-hovered {
     width: 208px;
 
     .vision-dock-label {
@@ -5089,11 +5096,6 @@ body {
       opacity: 1;
     }
   }
-}
-
-// Snap dock width cleanly when a native WebView2 page is active to eliminate resize flicker
-[data-web-active='true'] .vision-dock-shell {
-  transition: none;
 }
 
 .vision-dock {
@@ -5162,8 +5164,9 @@ body {
 
 .vision-quick-menu {
   position: absolute;
-  left: 56px;
-  top: 0;
+  left: calc(100% + 8px);
+  top: 12px;
+  background: var(--bg-secondary);
   min-width: 224px;
   padding: 8px;
   border-radius: 20px;
@@ -5446,8 +5449,12 @@ body {
   touch-action: none;
 
   &.dragging {
-    opacity: 0.62;
-    transform: scale(0.96);
+    position: relative;
+    z-index: 5;
+    opacity: 1;
+    background: var(--bg-secondary);
+    border-color: var(--accent);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .25);
     cursor: grabbing;
   }
 
@@ -7894,4 +7901,103 @@ body {
     background: rgba(var(--accent-rgb, 168, 85, 247), 0.22);
     border-color: rgba(var(--accent-rgb, 168, 85, 247), 0.45);
   }
+}
+
+
+.page-and-sidebar {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  gap: inherit;
+}
+
+// The native site surface is rectangular and sits above the HTML frame.
+[data-layout='vision'] [data-web-active='true'] .webview-wrapper {
+  border-radius: 0 0 16px 16px;
+}
+
+.main-content[data-dock='right'] {
+  flex-direction: row-reverse;
+  .page-and-sidebar { flex-direction: row-reverse; }
+  .vision-quick-menu { left: auto; right: calc(100% + 8px); }
+  .vision-dock-footer button:first-child i { transform: rotate(180deg); }
+}
+
+.main-content:is([data-dock='top'], [data-dock='bottom']) {
+  flex-direction: column;
+  .vision-dock-shell { width: 100%; min-width: 0; align-items: center; }
+  .vision-dock {
+    flex-direction: row;
+    align-items: center;
+    max-width: 100%;
+    overflow: auto hidden;
+    scrollbar-width: thin;
+    padding: 5px 10px;
+    gap: 6px;
+  }
+  .vision-dock-top { padding: 0; }
+  .vision-dock-nav, .vision-dock-footer, .vision-workspaces-nav {
+    flex-direction: row;
+    width: auto;
+  }
+  .vision-dock-item { width: 42px; justify-content: center; }
+  .vision-dock-divider { width: 1px; height: 24px; margin: 0 2px; }
+  .vision-dock-badge { display: none; }
+  .vision-quick-menu { top: calc(100% + 6px); left: max(0px, 50% - 400px); }
+  @media (max-width: 920px) {
+    .vision-dock-item { width: 36px; }
+    .vision-dock { gap: 3px; }
+    .vision-dock-divider { margin: 0; }
+  }
+}
+
+.main-content[data-dock='bottom'] {
+  flex-direction: column-reverse;
+  .vision-quick-menu { top: auto; bottom: calc(100% + 6px); }
+}
+
+
+.vision-tabs-strip, .tab-list, .tab-list-vertical {
+  position: relative;
+  overflow-anchor: none;
+  [data-tab-id] {
+    transform-origin: left center;
+    img { -webkit-user-drag: none; }
+  }
+  .tab-exiting {
+    position: absolute !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    pointer-events: none;
+    z-index: 6;
+    overflow: hidden;
+  }
+}
+
+// Let the window drag area use only space left after the visible tabs.
+.tab-bar {
+  padding-bottom: 0;
+  overflow: hidden;
+
+  .tab-list {
+    flex: 0 1 max-content;
+    min-width: 0;
+    overflow-y: hidden;
+  }
+
+  .tab-list .tab {
+    width: 230px;
+    min-width: 130px;
+    flex-basis: auto;
+    height: 100%;
+    gap: 4px;
+    padding-inline: 7px;
+
+    &.active { min-width: 168px; }
+    &.pinned { width: 116px; min-width: 116px; max-width: 116px; }
+    .tab-title { min-width: 0; }
+    .tab-actions { flex-shrink: 0; }
+  }
+  .tab-bar-drag-region { flex: 1 0 32px; }
 }

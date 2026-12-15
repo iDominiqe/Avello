@@ -54,6 +54,26 @@ pub struct PersistedTab {
     /// Tab order index.
     #[serde(default)]
     pub index: usize,
+    /// Optional tab group ID (`Avello Tab Groups`).
+    #[serde(default)]
+    pub group_id: Option<String>,
+}
+
+/// Visual color-coded group of tabs persisted in `session.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TabGroupState {
+    /// Unique group identifier.
+    pub id: String,
+    /// Group label.
+    pub title: String,
+    /// Accent color hex for the group chip and tab highlight.
+    pub color: String,
+    /// Workspace ID that owns this group.
+    #[serde(default = "default_workspace_id")]
+    pub workspace_id: String,
+    /// Whether the group pill is collapsed in the tab bar.
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 /// Serializable Split View layout state.
@@ -106,6 +126,9 @@ pub struct SessionData {
     /// Non-incognito tabs in the session.
     #[serde(default)]
     pub tabs: Vec<PersistedTab>,
+    /// Visual tab groups in the session.
+    #[serde(default)]
+    pub groups: Vec<TabGroupState>,
     /// Optional Split View state.
     #[serde(default)]
     pub split: Option<PersistedSplit>,
@@ -141,9 +164,16 @@ pub fn default_workspaces() -> Vec<WorkspaceState> {
             created_at: now,
         },
         WorkspaceState {
+            id: "gaming".to_string(),
+            name: "Игры".to_string(),
+            icon: "fa-solid fa-gamepad".to_string(),
+            color: "#10b981".to_string(),
+            created_at: now,
+        },
+        WorkspaceState {
             id: "media".to_string(),
-            name: "Медиа".to_string(),
-            icon: "fa-solid fa-play".to_string(),
+            name: "Отдых".to_string(),
+            icon: "fa-solid fa-mug-hot".to_string(),
             color: "#ec4899".to_string(),
             created_at: now,
         },
@@ -158,6 +188,7 @@ impl Default for SessionData {
             active_workspace_id: default_workspace_id(),
             workspaces: default_workspaces(),
             tabs: vec![],
+            groups: vec![],
             split: None,
             saved_at: current_timestamp_ms(),
         }
@@ -293,6 +324,14 @@ mod tests {
                 muted: false,
                 workspace_id: "work".to_string(),
                 index: 0,
+                group_id: Some("grp-dev".to_string()),
+            }],
+            groups: vec![TabGroupState {
+                id: "grp-dev".to_string(),
+                title: "Dev".to_string(),
+                color: "#06b6d4".to_string(),
+                workspace_id: "work".to_string(),
+                collapsed: false,
             }],
             split: None,
             saved_at: 0,
@@ -301,6 +340,8 @@ mod tests {
         let loaded = load_session_from(&path).await.unwrap();
         assert_eq!(loaded.tabs.len(), 1);
         assert_eq!(loaded.tabs[0].url, "https://github.com");
+        assert_eq!(loaded.tabs[0].group_id.as_deref(), Some("grp-dev"));
+        assert_eq!(loaded.groups.len(), 1);
         assert_eq!(loaded.active_workspace_id, "work");
     }
 }

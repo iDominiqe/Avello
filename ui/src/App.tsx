@@ -31,7 +31,19 @@ import { CommandPalette, CommandPaletteAction } from './components/CommandPalett
 import { FindBar } from './components/FindBar';
 import { ReaderView } from './components/ReaderView';
 import { TabContextMenu } from './components/TabContextMenu';
+import { TaskManagerModal } from './components/TaskManagerModal';
+import { AvelloIsland, IslandNotice } from './components/AvelloIsland';
+import { reorderTabs } from './utils/tabOrder';
+import {
+  assignTabGroup,
+  buildTabStripEntries,
+  createGroupRecord,
+  pruneEmptyGroups,
+  toggleGroupCollapsed,
+} from './utils/tabGroups';
+import { ambientAudio, AudioTrack } from './utils/ambientAudio';
 import { useTabDragReorder } from './hooks/useTabDragReorder';
+import { useTabPreviews } from './hooks/useTabPreviews';
 import { fetchPrivacyFavicon, pickDisplayFavicon } from './utils/favicon';
 import { speedDialKey, useCloseGuard, useLibrary, useWriter } from './hooks/useLibrary';
 import { useSessionSave } from './hooks/useSessionSave';
@@ -41,6 +53,7 @@ import {
   READY_THEMES,
   AppConfig as Config,
   Tab,
+  TabGroup,
   BookmarkItem,
   WindowState,
   HistoryEntry,
@@ -54,12 +67,15 @@ import {
   FindState,
   ImportedBookmark,
   ImportedHistoryEntry,
+  DownloadItem,
+  PowerStatus,
 } from './types/browser';
 
 const DEFAULT_WORKSPACES: Workspace[] = [
   { id: 'personal', name: 'Основное', icon: 'fa-solid fa-compass', color: '#a855f7', created_at: Date.now() },
   { id: 'work', name: 'Работа', icon: 'fa-solid fa-briefcase', color: '#06b6d4', created_at: Date.now() },
-  { id: 'media', name: 'Медиа', icon: 'fa-solid fa-play', color: '#ec4899', created_at: Date.now() },
+  { id: 'gaming', name: 'Игры', icon: 'fa-solid fa-gamepad', color: '#10b981', created_at: Date.now() },
+  { id: 'media', name: 'Отдых', icon: 'fa-solid fa-mug-hot', color: '#ec4899', created_at: Date.now() },
 ];
 
 // ============================================================================
@@ -428,6 +444,7 @@ export const App: React.FC = () => {
   ]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>(DEFAULT_WORKSPACES);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>('personal');
+  const [tabGroups, setTabGroups] = useState<TabGroup[]>([]);
   const [splitLayout, setSplitLayout] = useState<SplitPaneLayout | null>(null);
   const [closedTabs, setClosedTabs] = useState<ClosedTabEntry[]>([]);
   const [sessionReady, setSessionReady] = useState(false);
@@ -487,6 +504,32 @@ export const App: React.FC = () => {
   const [newWorkspaceColor, setNewWorkspaceColor] = useState('#a855f7');
   const [splitDragging, setSplitDragging] = useState(false);
   const [zenHoverPeek, setZenHoverPeek] = useState(false);
+  const [taskManagerOpen, setTaskManagerOpen] = useState(false);
+  const [islandDrawerOpen, setIslandDrawerOpen] = useState(false);
+  const [islandNotice, setIslandNotice] = useState<IslandNotice | null>(null);
+  const [focusMode, setFocusMode] = useState(false);
+  const [focusSecondsLeft, setFocusSecondsLeft] = useState<number | null>(null);
+  const [boostActive, setBoostActive] = useState(false);
+  const [powerStatus, setPowerStatus] = useState<PowerStatus | null>(null);
+  const [gameDetected, setGameDetected] = useState(false);
+  const [adaptiveLowFx, setAdaptiveLowFx] = useState(false);
+  const [downloads, setDownloads] = useState<DownloadItem[]>([]);
+  const [, setPeekOpen] = useState(false);
+  const autoBoostTriggeredRef = useRef(false);
+  const islandNoticeTimerRef = useRef<number | null>(null);
+
+  const showIslandNotice = useCallback(
+    (text: string, tone: IslandNotice['tone'] = 'info') => {
+      if (islandNoticeTimerRef.current !== null) {
+        window.clearTimeout(islandNoticeTimerRef.current);
+      }
+      setIslandNotice({ id: String(Date.now()), text, tone });
+      islandNoticeTimerRef.current = window.setTimeout(() => {
+        setIslandNotice(null);
+      }, 3600);
+    },
+    []
+  );
 
   useEffect(() => {
     let unlistenAvail: UnlistenFn | null = null;
@@ -590,23 +633,27 @@ export const App: React.FC = () => {
   const overlayOpen =
     settingsOpen ||
     addressDropdownOpen ||
-    visionMenuOpen ||
     extensionsPopoverOpen ||
     commandPaletteOpen ||
+    taskManagerOpen ||
     readerArticle !== null ||
     tabContextMenu !== null ||
     workspaceModalOpen ||
     splitDragging;
 
+  useTabPreviews(tabs, activeTab, profileId, overlayOpen);
+
   const getViewportRect = useCallback(() => {
     const el = viewportRef.current;
-    if (!el) return { x: 0, y: 120, width: 1000, height: 600 };
+    if (!el) return { x: 0, y: 0, width: 0, height: 0 };
     const rect = el.getBoundingClientRect();
+    // Native child windows ignore CSS clipping. Round both edges inward.
+    const x = Math.max(0, Math.ceil(rect.left));
+    const y = Math.max(0, Math.ceil(rect.top));
     return {
-      x: Math.round(rect.left),
-      y: Math.round(rect.top),
-      width: Math.max(0, Math.round(rect.width)),
-      height: Math.max(0, Math.round(rect.height)),
+      x, y,
+      width: Math.max(0, Math.floor(Math.min(rect.right, window.innerWidth)) - x),
+      height: Math.max(0, Math.floor(Math.min(rect.bottom, window.innerHeight)) - y),
     };
   }, []);
 
@@ -623,14 +670,14 @@ export const App: React.FC = () => {
       const gap = 8;
       const ratio = Math.min(0.78, Math.max(0.22, splitLayout.ratio));
       if (splitLayout.orientation === 'horizontal') {
-        const w0 = Math.max(100, Math.round((fullRect.width - gap) * ratio));
-        const w1 = Math.max(100, fullRect.width - gap - w0);
+        const w0 = Math.max(0, Math.round((fullRect.width - gap) * ratio));
+        const w1 = Math.max(0, fullRect.width - gap - w0);
         return paneIdx === 0
           ? { x: fullRect.x, y: fullRect.y, width: w0, height: fullRect.height }
           : { x: fullRect.x + w0 + gap, y: fullRect.y, width: w1, height: fullRect.height };
       }
-      const h0 = Math.max(100, Math.round((fullRect.height - gap) * ratio));
-      const h1 = Math.max(100, fullRect.height - gap - h0);
+      const h0 = Math.max(0, Math.round((fullRect.height - gap) * ratio));
+      const h1 = Math.max(0, fullRect.height - gap - h0);
       return paneIdx === 0
         ? { x: fullRect.x, y: fullRect.y, width: fullRect.width, height: h0 }
         : { x: fullRect.x, y: fullRect.y + h0 + gap, width: fullRect.width, height: h1 };
@@ -714,6 +761,7 @@ export const App: React.FC = () => {
     visionDockExpanded,
     visionDockHovered,
     config?.layout.tab_position,
+    config?.layout.dock_position,
   ]);
 
   useEffect(() => {
@@ -825,7 +873,11 @@ export const App: React.FC = () => {
 
             setWorkspaces(restoredWorkspaces);
             setActiveWorkspaceId(restoredWsId);
-            setTabs(restoredTabs);
+            setTabs(restoredTabs.map((t, i) => ({
+              ...t,
+              groupId: saved.tabs[i]?.group_id ?? undefined,
+            })));
+            setTabGroups(Array.isArray(saved.groups) ? saved.groups : []);
             setActiveTabId(restoredActiveId);
             setSplitLayout(validSplit);
 
@@ -937,7 +989,7 @@ export const App: React.FC = () => {
   }, [ready, getViewportRect]);
 
   useSessionSave(sessionReady && !config?.privacy.clear_on_exit, profileId, tabs, activeTabId,
-    workspaces, activeWorkspaceId, splitLayout);
+    workspaces, activeWorkspaceId, splitLayout, tabGroups);
 
   // Listen to native child webview page load, document title, and new-tab link events
   useEffect(() => {
@@ -1068,17 +1120,29 @@ export const App: React.FC = () => {
         y: rect.y,
         width: rect.width,
         height: rect.height,
-        visible: !settingsOpen && !addressDropdownOpen && !visionMenuOpen && !extensionsPopoverOpen,
+        visible: !overlayOpen,
         zoom,
         incognito: target.incognito,
         keepVisibleTabIds: getKeepVisibleTabIds(),
       }).catch(err => console.error('Failed to wake sleeping tab:', err));
     } else {
+      if (target && !target.url.startsWith('about:') && !target.url.startsWith('browser:') && !overlayOpen && !activeSplit) {
+        const rect = getViewportRect();
+        invoke('sync_active_tab_view', {
+          activeTabId: id,
+          x: rect.x,
+          y: rect.y,
+          width: rect.width,
+          height: rect.height,
+          visible: true,
+          zoom,
+        }).catch(() => {});
+      }
       setTabs(prev =>
         prev.map(t => (t.id === id ? { ...t, lastAccessedAt: now } : t))
       );
     }
-  }, [tabs, computePaneRect, getViewportRect, getKeepVisibleTabIds, settingsOpen, addressDropdownOpen, visionMenuOpen, extensionsPopoverOpen, zoom]);
+  }, [tabs, computePaneRect, getViewportRect, getKeepVisibleTabIds, overlayOpen, activeSplit, zoom]);
 
   const handleToggleMaximize = useCallback(async () => {
     const win = getCurrentWindow();
@@ -1121,7 +1185,10 @@ export const App: React.FC = () => {
       if (activeTabId === id) {
         const sameWsNext = next.filter(t => (t.workspaceId || activeWorkspaceId) === activeWorkspaceId);
         const pool = sameWsNext.length > 0 ? sameWsNext : next;
-        const newActive = pool[idx] || pool[idx - 1] || pool[0] || next[0] || null;
+        const slot = sameWsNext.length
+          ? prev.slice(0, idx).filter(t => (t.workspaceId || activeWorkspaceId) === activeWorkspaceId).length
+          : idx;
+        const newActive = pool[slot] || pool[slot - 1] || pool[0] || null;
         if (newActive?.workspaceId) setActiveWorkspaceId(newActive.workspaceId);
         setActiveTabId(newActive?.id || null);
       }
@@ -1170,14 +1237,15 @@ export const App: React.FC = () => {
     }
   }, [closedTabs, windowState, activeWorkspaceId, tabs.length, getViewportRect, overlayOpen, zoom, getKeepVisibleTabIds]);
 
-  const handleTabReorder = useCallback((fromIndex: number, toIndex: number) => {
-    setTabs(prev => {
-      const next = [...prev];
-      const [moved] = next.splice(fromIndex, 1);
-      next.splice(toIndex, 0, moved);
-      return next.map((t, i) => ({ ...t, index: i }));
-    });
-  }, []);
+  const handleTabReorder = (from: number, to: number) => {
+    const ids = tabs.map(tab => tab.id);
+    setTabs(prev => reorderTabs(prev, ids, from, to));
+  };
+
+  const reorderWorkspaceTabs = (from: number, to: number) => {
+    const ids = workspaceTabs.map(tab => tab.id);
+    setTabs(prev => reorderTabs(prev, ids, from, to));
+  };
 
   const {
     containerRef: visionTabsRef,
@@ -1187,7 +1255,10 @@ export const App: React.FC = () => {
     handlePointerDown: handleVisionTabPointerDown,
   } = useTabDragReorder({
     orientation: 'horizontal',
-    onReorder: handleTabReorder,
+    onReorder: reorderWorkspaceTabs,
+    tabs: workspaceTabs,
+    activeTabId,
+    scope: activeWorkspaceId + ':' + config?.layout.tab_position + ':' + zenMode + ':' + zenHoverPeek,
   });
 
   const handleNavigate = useCallback(async (url: string, overrideTabId?: string) => {
@@ -1444,6 +1515,397 @@ export const App: React.FC = () => {
       return true;
     });
   }, [sidebarPanel]);
+
+  // Prune orphan tab groups automatically when tabs close/ungroup
+  useEffect(() => {
+    setTabGroups(prev => {
+      const next = pruneEmptyGroups(prev, tabs);
+      return next.length === prev.length ? prev : next;
+    });
+  }, [tabs]);
+
+  // Avello Peek (Floating Quick Link Preview above live pages or NTP)
+  const handleOpenPeek = useCallback(
+    (url: string) => {
+      if (!url.startsWith('http://') && !url.startsWith('https://')) return;
+      const vp = getViewportRect();
+      const pw = Math.min(820, Math.max(420, Math.floor(vp.width * 0.72)));
+      const ph = Math.min(600, Math.max(320, Math.floor(vp.height * 0.78)));
+      const px = vp.x + Math.max(16, Math.floor((vp.width - pw) / 2));
+      const py = vp.y + Math.max(16, Math.floor((vp.height - ph) / 2));
+      setPeekOpen(true);
+      invoke('open_avello_peek', {
+        url,
+        x: px,
+        y: py,
+        width: pw,
+        height: ph,
+        incognito,
+      }).catch(err => console.warn('open_avello_peek failed:', err));
+    },
+    [getViewportRect, incognito]
+  );
+
+  // Avello Boost (Suspend inactive WebView2 tabs + trim OS working sets + throttle FX)
+  const handleRunBoost = useCallback(
+    async (enableBoostState = true) => {
+      if (enableBoostState) setBoostActive(true);
+      try {
+        const res = await invoke<{ freed_mb: number; suspended_tabs: number }>('trim_browser_memory', {
+          excludeTabId: activeTabId,
+        });
+        showIslandNotice(
+          `⚡ Boost: освобождено ${res.freed_mb} МБ · усыплено ${res.suspended_tabs}`,
+          'boost'
+        );
+        return res;
+      } catch (e) {
+        console.warn('trim_browser_memory failed:', e);
+        return { freed_mb: 0, suspended_tabs: 0 };
+      }
+    },
+    [activeTabId, showIslandNotice]
+  );
+
+  const handleToggleBoost = useCallback(() => {
+    if (boostActive) {
+      setBoostActive(false);
+      autoBoostTriggeredRef.current = false;
+      showIslandNotice('Avello Boost выключен', 'info');
+    } else {
+      void handleRunBoost(true);
+    }
+  }, [boostActive, handleRunBoost, showIslandNotice]);
+
+  // Avello Focus (Hide distracting badges/chrome + optional Pomodoro)
+  const handleToggleFocus = useCallback(() => {
+    setFocusMode(prev => {
+      const next = !prev;
+      showIslandNotice(next ? 'Режим фокуса включён' : 'Режим фокуса выключен', 'focus');
+      return next;
+    });
+  }, [showIslandNotice]);
+
+  // Pomodoro tick for Avello Focus / Island
+  useEffect(() => {
+    if (focusSecondsLeft === null) return;
+    if (focusSecondsLeft <= 0) {
+      setFocusSecondsLeft(null);
+      showIslandNotice('⏱️ Таймер фокуса завершён!', 'focus');
+      return;
+    }
+    const t = window.setTimeout(() => {
+      setFocusSecondsLeft(s => (s !== null ? s - 1 : null));
+    }, 1000);
+    return () => window.clearTimeout(t);
+  }, [focusSecondsLeft, showIslandNotice]);
+
+  // Sync Downloads -> Avello Island
+  useEffect(() => {
+    invoke<DownloadItem[]>('list_downloads')
+      .then(list => setDownloads(list))
+      .catch(() => {});
+    const unlisten = listen<DownloadItem>('download-updated', ev => {
+      if (!ev.payload) return;
+      setDownloads(prev => {
+        const idx = prev.findIndex(d => d.id === ev.payload.id);
+        if (idx === -1) return [ev.payload, ...prev];
+        const copy = [...prev];
+        copy[idx] = ev.payload;
+        return copy;
+      });
+      if (ev.payload.state === 'completed') {
+        showIslandNotice(`✓ Загружен: ${ev.payload.filename}`, 'success');
+      }
+    });
+    return () => {
+      void unlisten.then(fn => fn());
+    };
+  }, [showIslandNotice]);
+
+  // Adaptive Performance + Laptop Battery Saver + Auto Game Boost loop
+  useEffect(() => {
+    const checkPerf = async () => {
+      if (document.hidden) return;
+      try {
+        const usage = await invoke<{
+          cpu: number;
+          memory: number;
+          memory_pressure?: boolean;
+          power?: PowerStatus;
+          game_active?: boolean;
+        }>('resource_usage');
+        if (usage.power) setPowerStatus(usage.power);
+        setGameDetected(Boolean(usage.game_active));
+
+        const threshold = config?.advanced.battery_saver_threshold ?? 25;
+        const batterySaver =
+          (config?.advanced.battery_saver_auto ?? true) &&
+          Boolean(usage.power?.on_battery && usage.power.battery_percent <= threshold);
+        const heavyLoad = Boolean(usage.cpu >= 72 || usage.memory_pressure);
+        const lowFx =
+          Boolean((config?.advanced.adaptive_animations ?? true) && (heavyLoad || batterySaver || boostActive));
+        setAdaptiveLowFx(lowFx);
+
+        const effectivePerf = batterySaver ? 'eco' : (config?.advanced.performance_mode || 'optimal');
+        document.documentElement.setAttribute('data-performance', effectivePerf);
+        document.documentElement.setAttribute(
+          'data-focus',
+          focusMode ? 'on' : 'off'
+        );
+
+        if ((config?.advanced.game_boost_auto ?? true) && usage.game_active && !autoBoostTriggeredRef.current) {
+          autoBoostTriggeredRef.current = true;
+          void handleRunBoost(true);
+        } else if (!usage.game_active && autoBoostTriggeredRef.current) {
+          autoBoostTriggeredRef.current = false;
+          setBoostActive(false);
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    };
+    void checkPerf();
+    const id = window.setInterval(checkPerf, 4000);
+    return () => window.clearInterval(id);
+  }, [config?.advanced, boostActive, focusMode, handleRunBoost]);
+
+  // Listen to native Avello Peek & Sibling Overlay events
+  useEffect(() => {
+    const u1 = listen<{ url: string }>('avello-peek-url', ev => {
+      if (ev.payload?.url) handleOpenPeek(ev.payload.url);
+    });
+    const u2 = listen<string>('avello-peek-promote', ev => {
+      if (ev.payload) openUrlInNewTab(ev.payload);
+    });
+    const u3 = listen('avello-peek-closed', () => {
+      setPeekOpen(false);
+    });
+    const u4 = listen<string>('tab-process-killed', ev => {
+      if (ev.payload) {
+        setTabs(prev => prev.map(t => (t.id === ev.payload ? { ...t, sleeping: true, loading: false } : t)));
+      }
+    });
+    const u5 = listen<{ action: string; extra?: any }>('avello-popup-action', ev => {
+      const { action, extra } = ev.payload || {};
+      setVisionMenuOpen(false);
+      setIslandDrawerOpen(false);
+      void invoke('sync_overlay_surface', {
+        surface: 'popup',
+        visible: false,
+        x: 0,
+        y: 0,
+        width: 240,
+        height: 280,
+      }).catch(() => {});
+      if (action === 'new-tab') handleNewTab();
+      else if (action === 'incognito') handleIncognito();
+      else if (action === 'cycle-glass') handleCycleGlassStyle();
+      else if (action === 'toggle-focus') handleToggleFocus();
+      else if (action === 'toggle-boost') handleToggleBoost();
+      else if (action === 'task-manager') setTaskManagerOpen(true);
+      else if (action === 'themes') openSettingsSection('appearance');
+      else if (action === 'settings') openSettingsSection('appearance');
+      else if (action === 'audio-toggle') ambientAudio.toggle();
+      else if (action === 'audio-track' && extra) ambientAudio.selectTrack(extra as AudioTrack, true);
+    });
+    const u6 = listen('avello-popup-closed', () => {
+      setVisionMenuOpen(false);
+      setIslandDrawerOpen(false);
+    });
+    return () => {
+      void u1.then(f => f());
+      void u2.then(f => f());
+      void u3.then(f => f());
+      void u4.then(f => f());
+      void u5.then(f => f());
+      void u6.then(f => f());
+    };
+  }, [handleOpenPeek, handleNewTab, handleIncognito, handleCycleGlassStyle, handleToggleFocus, handleToggleBoost, openSettingsSection, openUrlInNewTab]);
+
+  // Listen to floating native Sidebar Overlay events
+  useEffect(() => {
+    const u = listen<{ type: string; data?: any }>('avello-sidebar-action', ev => {
+      const { type, data } = ev.payload || {};
+      if (type === 'close') setSidebarOpen(false);
+      else if (type === 'panel' && typeof data === 'string') setSidebarPanel(data);
+      else if (type === 'settings') {
+        setSidebarOpen(false);
+        openSettingsSection(typeof data === 'string' ? data : 'appearance');
+      } else if (type === 'navigate' && typeof data === 'string') {
+        setSidebarOpen(false);
+        void handleNavigate(data);
+      } else if (type === 'new-tab') {
+        handleNewTab();
+      } else if (type === 'tab-click' && typeof data === 'string') {
+        handleTabClick(data);
+      } else if (type === 'tab-close' && typeof data === 'string') {
+        handleTabClose(data, { stopPropagation: () => {} } as any);
+      } else if (type === 'tab-pin' && typeof data === 'string') {
+        setTabs(prev => prev.map(t => (t.id === data ? { ...t, pinned: !t.pinned } : t)));
+      } else if (type === 'tab-mute' && typeof data === 'string') {
+        void invoke('set_tab_muted', { tabId: data, muted: !tabs.find(t => t.id === data)?.muted }).catch(() => {});
+        setTabs(prev => prev.map(t => (t.id === data ? { ...t, muted: !t.muted } : t)));
+      } else if (type === 'add-bookmark' && data) {
+        setBookmarks(prev => [...prev, data]);
+      } else if (type === 'remove-bookmark' && typeof data === 'string') {
+        setBookmarks(prev => prev.filter(b => b.id !== data));
+      } else if (type === 'update-bookmark' && data) {
+        setBookmarks(prev => prev.map(b => (b.id === data.id ? { ...b, title: data.title, url: data.url } : b)));
+      } else if (type === 'clear-history') {
+        setHistory([]);
+      }
+    });
+    return () => {
+      void u.then(f => f());
+    };
+  }, [tabs, handleNavigate, handleNewTab, handleTabClick, handleTabClose, setBookmarks, setHistory, openSettingsSection]);
+
+  // Sync floating Sidebar native sibling overlay over active websites (never alters site width!)
+  const sidebarOverlayActive = Boolean(config && (config.layout.sidebar_overlay ?? true) && config.layout.tab_position !== 'left');
+  useEffect(() => {
+    const showNativeSidebar = sidebarOpen && isWebTab && sidebarOverlayActive && !overlayOpen;
+    if (!showNativeSidebar) {
+      void invoke('sync_overlay_surface', {
+        surface: 'sidebar',
+        visible: false,
+        x: 0,
+        y: 0,
+        width: 280,
+        height: 400,
+      }).catch(() => {});
+      return;
+    }
+    const vp = getViewportRect();
+    const w = Math.min(config?.layout.sidebar_width ?? 280, Math.max(220, vp.width - 60));
+    const sx = config?.layout.dock_position === 'right' ? vp.x + vp.width - w : vp.x;
+    void invoke('sync_overlay_surface', {
+      surface: 'sidebar',
+      visible: true,
+      x: sx,
+      y: vp.y,
+      width: w,
+      height: Math.max(200, vp.height),
+      payload: {
+        activePanel: sidebarPanel,
+        profiles,
+        activeProfile,
+        bookmarks,
+        history,
+        tabs,
+        groups: tabGroups,
+        activeTabId,
+        language: config?.advanced.language || 'ru',
+      },
+    }).catch(() => {});
+  }, [
+    sidebarOpen,
+    isWebTab,
+    sidebarOverlayActive,
+    overlayOpen,
+    sidebarPanel,
+    profiles,
+    activeProfile,
+    bookmarks,
+    history,
+    tabs,
+    tabGroups,
+    activeTabId,
+    config?.layout.sidebar_width,
+    config?.layout.dock_position,
+    config?.advanced.language,
+    getViewportRect,
+  ]);
+
+  const handleTogglePlusOrb = useCallback(
+    (anchor: DOMRect | null, nextOpen: boolean) => {
+      setVisionMenuOpen(nextOpen);
+      if (!isWebTab) {
+        if (!nextOpen) {
+          void invoke('sync_overlay_surface', {
+            surface: 'popup',
+            visible: false,
+            x: 0,
+            y: 0,
+            width: 248,
+            height: 310,
+          }).catch(() => {});
+        }
+        return;
+      }
+      if (!nextOpen || !anchor) {
+        void invoke('sync_overlay_surface', {
+          surface: 'popup',
+          visible: false,
+          x: 0,
+          y: 0,
+          width: 248,
+          height: 310,
+        }).catch(() => {});
+        return;
+      }
+      const w = 248;
+      const h = 326;
+      const dockPos = config?.layout.dock_position ?? 'left';
+      let px = Math.round(anchor.right + 10);
+      let py = Math.round(anchor.top);
+      if (dockPos === 'right') {
+        px = Math.max(12, Math.round(anchor.left - w - 10));
+      } else if (dockPos === 'top') {
+        px = Math.min(window.innerWidth - w - 12, Math.round(anchor.left));
+        py = Math.round(anchor.bottom + 8);
+      } else if (dockPos === 'bottom') {
+        px = Math.min(window.innerWidth - w - 12, Math.round(anchor.left));
+        py = Math.max(12, Math.round(anchor.top - h - 8));
+      }
+      void invoke('sync_overlay_surface', {
+        surface: 'popup',
+        visible: true,
+        x: px,
+        y: py,
+        width: w,
+        height: h,
+        payload: {
+          kind: 'quick-menu',
+          glassStyle: config?.theme.glass_style || 'frosted',
+          focusMode,
+          boostActive,
+        },
+      }).catch(() => {});
+    },
+    [isWebTab, config?.layout.dock_position, config?.theme.glass_style, focusMode, boostActive]
+  );
+
+  const handleAssignGroup = useCallback((tabId: string, groupId: string | undefined) => {
+    setTabs(prev => assignTabGroup(prev, tabId, groupId));
+  }, []);
+
+  const handleCreateGroupForTab = useCallback(
+    (tabId: string, title: string, color: string) => {
+      const tab = tabs.find(t => t.id === tabId);
+      const wsId = tab?.workspaceId || activeWorkspaceId;
+      const grp = createGroupRecord(title, color, wsId);
+      setTabGroups(prev => [...prev, grp]);
+      setTabs(prev => assignTabGroup(prev, tabId, grp.id));
+    },
+    [tabs, activeWorkspaceId]
+  );
+
+  const handleToggleGroupCollapse = useCallback((groupId: string) => {
+    setTabGroups(prev => toggleGroupCollapsed(prev, groupId));
+  }, []);
+
+  const handleCloseGroup = useCallback(
+    (groupId: string) => {
+      const toClose = tabs.filter(t => t.groupId === groupId);
+      toClose.forEach(t => {
+        invoke('close_tab_webview', { tabId: t.id }).catch(() => {});
+      });
+      setTabs(prev => prev.filter(t => t.groupId !== groupId));
+      setTabGroups(prev => prev.filter(g => g.id !== groupId));
+    },
+    [tabs]
+  );
 
   const handleAddBookmark = useCallback((bookmark: BookmarkItem) => {
     setBookmarks(prev => [...prev, bookmark]);
@@ -1850,6 +2312,29 @@ export const App: React.FC = () => {
 
   const commandActions: CommandPaletteAction[] = [
     {
+      id: 'task-manager',
+      label: 'Диспетчер задач Avello (RAM и CPU вкладок)',
+      subtitle: 'Потребление ресурсов каждой вкладкой, GPU и управление процессами',
+      shortcut: 'Shift+Esc',
+      icon: 'settings',
+      run: () => setTaskManagerOpen(true),
+    },
+    {
+      id: 'avello-focus',
+      label: focusMode ? 'Выйти из Avello Focus' : 'Включить Avello Focus',
+      subtitle: 'Скрыть отвлекающие элементы и включить режим концентрации',
+      shortcut: 'Ctrl+Shift+F',
+      icon: 'zen',
+      run: handleToggleFocus,
+    },
+    {
+      id: 'avello-boost',
+      label: boostActive ? 'Отключить Avello Boost' : 'Avello Boost (освободить ОЗУ)',
+      subtitle: 'Усыпить фоновые вкладки и сжать память процессов',
+      icon: 'zen',
+      run: handleToggleBoost,
+    },
+    {
       id: 'resources',
       label: 'Монитор ресурсов',
       subtitle: 'Загрузка процессора, память и число загруженных страниц',
@@ -1975,6 +2460,9 @@ export const App: React.FC = () => {
       if (mod && (key === 'k' || (e.shiftKey && key === 'p'))) {
         e.preventDefault();
         setCommandPaletteOpen(prev => !prev);
+      } else if (mod && e.shiftKey && key === 'f') {
+        e.preventDefault();
+        handleToggleFocus();
       } else if (mod && key === 'f') {
         e.preventDefault();
         setFindState(prev => ({ ...prev, open: true }));
@@ -2038,6 +2526,9 @@ export const App: React.FC = () => {
       } else if (mod && key === 'm') {
         e.preventDefault();
         if (activeTabId) handleTabMute(activeTabId, { stopPropagation: () => {} } as any);
+      } else if (e.shiftKey && e.key === 'Escape') {
+        e.preventDefault();
+        setTaskManagerOpen(prev => !prev);
       } else if (e.key === 'F11') {
         e.preventDefault();
         const win = getCurrentWindow();
@@ -2070,6 +2561,7 @@ export const App: React.FC = () => {
     tabs,
     handleIncognito,
     openSidebarPanel,
+    handleToggleFocus,
   ]);
 
   if (marks.error || visits.error) {
@@ -2096,6 +2588,7 @@ export const App: React.FC = () => {
 
   const tabPosition = config.layout.tab_position;
   const isVisionMode = tabPosition === 'vision';
+  const dockPosition = config.layout.dock_position ?? 'left';
   const getPillFavicon = (url: string, favicon?: string) => {
     if (url.startsWith('about:') || url.startsWith('browser:')) return undefined;
     return pickDisplayFavicon(url, favicon, undefined, 32);
@@ -2130,8 +2623,31 @@ export const App: React.FC = () => {
         onNavigateUrl={openUrlInNewTab}
         onExtensionsUpdated={() => setExtRefreshSignal(s => s + 1)}
         initialExtensionsSubTab={extensionsSubTab}
+        tabs={tabs}
+        activeTabId={activeTabId}
+        boostActive={boostActive}
+        onSelectTab={handleTabClick}
+        onSleepTab={handleSleepTab}
+        onRunBoost={() => handleRunBoost(true)}
       />
       </React.Suspense>}
+
+      <TaskManagerModal
+        open={taskManagerOpen}
+        tabs={tabs}
+        activeTabId={activeTabId}
+        boostActive={boostActive}
+        onClose={() => setTaskManagerOpen(false)}
+        onSelectTab={id => {
+          const target = tabs.find(t => t.id === id);
+          if (target?.workspaceId && target.workspaceId !== activeWorkspaceId) {
+            setActiveWorkspaceId(target.workspaceId);
+          }
+          handleTabClick(id);
+        }}
+        onSleepTab={handleSleepTab}
+        onRunBoost={() => handleRunBoost(true)}
+      />
 
       <CommandPalette
         open={commandPaletteOpen}
@@ -2157,6 +2673,7 @@ export const App: React.FC = () => {
         tab={tabs.find(t => t.id === tabContextMenu?.tabId) || null}
         position={tabContextMenu ? { x: tabContextMenu.x, y: tabContextMenu.y } : null}
         workspaces={workspaces}
+        tabGroups={tabGroups}
         canSplitWithActive={Boolean(
           tabContextMenu && activeTabId && tabContextMenu.tabId !== activeTabId
         )}
@@ -2168,6 +2685,11 @@ export const App: React.FC = () => {
         }
         onToggleMute={id => handleTabMute(id, { stopPropagation: () => {} } as any)}
         onSleepTab={handleSleepTab}
+        onPeekTab={handleOpenPeek}
+        onAssignGroup={handleAssignGroup}
+        onCreateGroupForTab={handleCreateGroupForTab}
+        onToggleGroupCollapse={handleToggleGroupCollapse}
+        onCloseGroup={handleCloseGroup}
         onMoveToWorkspace={handleMoveTabToWorkspace}
         onOpenDevTools={handleOpenDevTools}
         onCloseOtherTabs={handleCloseOtherTabs}
@@ -2229,10 +2751,14 @@ export const App: React.FC = () => {
       )}
 
       <div
+        data-tab-motion={config.theme.animations && !config.theme.reduced_motion && !adaptiveLowFx ? 'on' : 'off'}
+        data-adaptive-low-fx={adaptiveLowFx ? 'on' : 'off'}
+        data-focus={focusMode ? 'on' : 'off'}
         data-web-active={isWebTab ? 'true' : 'false'}
         className={clsx(
           'browser-app',
           zenMode && 'zen-mode',
+          focusMode && 'focus-mode',
           zenHoverPeek && 'zen-hover-peek',
           (incognito || activeTab?.incognito) && 'incognito-mode',
           isMaximized && 'is-maximized'
@@ -2270,10 +2796,51 @@ export const App: React.FC = () => {
           >
             {config.layout.window_controls === 'left' && windowControlsNode}
 
-            <div className="avello-brand-pill" title="Avello Browser">
+            <div className="avello-brand-pill" title="Браузер Avello">
               <AvelloLogo size={22} />
               <span>Avello</span>
             </div>
+
+            {!focusMode && (
+              <AvelloIsland
+                downloads={downloads}
+                notice={islandNotice}
+                focusMode={focusMode}
+                focusSecondsLeft={focusSecondsLeft}
+                boostActive={boostActive}
+                gameDetected={gameDetected}
+                power={powerStatus}
+                drawerOpen={!isWebTab && islandDrawerOpen}
+                onToggleDrawer={() => {
+                  const next = !islandDrawerOpen;
+                  setIslandDrawerOpen(next);
+                  if (isWebTab) {
+                    void invoke('sync_overlay_surface', {
+                      surface: 'popup',
+                      visible: next,
+                      x: Math.max(12, Math.round(window.innerWidth * 0.25)),
+                      y: 58,
+                      width: 340,
+                      height: 360,
+                      payload: {
+                        kind: 'island',
+                        focusMode,
+                        boostActive,
+                        downloads,
+                        focusSecondsLeft,
+                      },
+                    }).catch(() => {});
+                  }
+                }}
+                onToggleFocus={handleToggleFocus}
+                onStartPomodoro={mins => setFocusSecondsLeft(mins ? mins * 60 : null)}
+                onToggleBoost={handleToggleBoost}
+                onOpenTaskManager={() => {
+                  setIslandDrawerOpen(false);
+                  setTaskManagerOpen(true);
+                }}
+              />
+            )}
 
             {availableUpdate && (
               <button
@@ -2298,7 +2865,7 @@ export const App: React.FC = () => {
                 onClick={handleGoBack}
                 disabled={!activeTab || activeTab.url.startsWith('about:')}
                 title="Назад"
-                aria-label="Go back"
+                aria-label="Назад"
               >
                 <i className="fa-solid fa-chevron-left" aria-hidden="true" />
               </button>
@@ -2308,7 +2875,7 @@ export const App: React.FC = () => {
                 onClick={handleGoForward}
                 disabled={!activeTab || activeTab.url.startsWith('about:')}
                 title="Вперёд"
-                aria-label="Go forward"
+                aria-label="Вперёд"
               >
                 <i className="fa-solid fa-chevron-right" aria-hidden="true" />
               </button>
@@ -2318,7 +2885,7 @@ export const App: React.FC = () => {
                 onClick={handleReload}
                 disabled={!activeTab || activeTab.url.startsWith('about:')}
                 title="Обновить"
-                aria-label="Reload"
+                aria-label="Обновить"
               >
                 <i className="fa-solid fa-rotate-right" aria-hidden="true" />
               </button>
@@ -2356,20 +2923,40 @@ export const App: React.FC = () => {
                     }
                   }}
                 >
-                  {workspaceTabs.map((tab, index) => {
+                  {buildTabStripEntries(workspaceTabs, tabGroups, activeTabId).map(entry => {
+                    if (entry.kind === 'group-header') {
+                      return (
+                        <button
+                          key={`vgrp-${entry.group.id}`}
+                          type="button"
+                          className={clsx('tab-group-pill is-vision', entry.group.collapsed && 'is-collapsed')}
+                          style={{ '--group-color': entry.group.color } as React.CSSProperties}
+                          onClick={() => handleToggleGroupCollapse(entry.group.id)}
+                          title={entry.group.collapsed ? 'Развернуть группу' : 'Свернуть группу'}
+                        >
+                          <span className="tab-group-dot" style={{ backgroundColor: entry.group.color }} />
+                          <span className="tab-group-name">{entry.group.title}</span>
+                          <span className="tab-group-count">{entry.count}</span>
+                        </button>
+                      );
+                    }
+                    const { tab, index, group } = entry;
                     const fav = getPillFavicon(tab.url, tab.favicon);
                     return (
                       <div
                         key={tab.id}
+                        data-tab-id={tab.id}
                         data-tab-index={index}
                         className={clsx(
                           'vision-tab-pill',
                           tab.id === activeTabId && 'active',
                           tab.sleeping && 'sleeping',
                           tab.incognito && 'incognito',
+                          Boolean(group) && 'has-group',
                           visionDraggedTab === tab.id && 'dragging',
                           visionDropTarget === index && visionDraggedTab !== tab.id && 'drop-target'
                         )}
+                        style={group ? ({ '--group-color': group.color } as React.CSSProperties) : undefined}
                         onPointerDown={e => handleVisionTabPointerDown(e, tab.id, index)}
                         onContextMenu={e => {
                           e.preventDefault();
@@ -2379,7 +2966,7 @@ export const App: React.FC = () => {
                         onClick={() => {
                           if (!shouldSuppressVisionClick()) handleTabClick(tab.id);
                         }}
-                        title={tab.incognito ? `${tab.title} (Инкогнито)` : tab.title}
+                        aria-label={tab.title || 'Новая вкладка'}
                       >
                         {tab.loading ? (
                           <span className="tab-spinner-ring" aria-hidden="true" />
@@ -2454,6 +3041,12 @@ export const App: React.FC = () => {
               </div>
             </div>
 
+            {dockPosition === 'hidden' && (
+              <button type="button" className="vision-nav-btn" title="Настройки панели"
+                onClick={() => openSettingsSection('layout')}>
+                <i className="fa-solid fa-gear" aria-hidden="true" />
+              </button>
+            )}
             <ExtensionsToolbarMenu
               activeTabId={activeTabId}
               isWebTab={isWebTab}
@@ -2472,13 +3065,15 @@ export const App: React.FC = () => {
         {(!zenMode || zenHoverPeek) && (tabPosition === 'top' || tabPosition === 'compact') && (
           <TabBar
             tabs={workspaceTabs}
+            tabGroups={tabGroups}
             activeTabId={activeTabId}
             onTabClick={handleTabClick}
             onTabClose={handleTabClose}
             onTabPin={handleTabPin}
             onTabMute={handleTabMute}
-            onTabReorder={handleTabReorder}
+            onTabReorder={reorderWorkspaceTabs}
             onTabContextMenu={(id, e) => setTabContextMenu({ tabId: id, x: e.clientX, y: e.clientY })}
+            onToggleGroupCollapse={handleToggleGroupCollapse}
             onToggleMaximize={handleToggleMaximize}
             onNewTab={handleNewTab}
             incognito={incognito}
@@ -2538,13 +3133,17 @@ export const App: React.FC = () => {
         )}
 
         {/* Main Content Area */}
-        <div className={clsx('main-content', tabPosition === 'left' && 'flex-row-reverse')}>
+        <div data-dock={isVisionMode && !zenMode ? dockPosition : undefined} className={clsx('main-content', tabPosition === 'left' && 'flex-row-reverse')}>
           {/* Vision Pro Floating Pill Navigation Dock */}
-          {!zenMode && isVisionMode && (
+          {!zenMode && isVisionMode && dockPosition !== 'hidden' && (
             <VisionDock
+              key={dockPosition}
+              items={config.layout.dock_items}
+              onItemsChange={items => updateConfig('layout.dock_items', items)}
+              onCustomize={() => openSettingsSection('layout')}
+              horizontal={dockPosition === 'top' || dockPosition === 'bottom'}
               tabs={tabs}
               isHomeActive={!isWebTab}
-              isWebTab={isWebTab}
               sidebarOpen={sidebarOpen}
               sidebarPanel={sidebarPanel}
               incognito={incognito}
@@ -2572,11 +3171,21 @@ export const App: React.FC = () => {
               splitEnabled={activeSplit}
               onToggleSplitView={() => handleToggleSplitView('horizontal')}
               onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+              focusMode={focusMode}
+              onToggleFocus={handleToggleFocus}
+              boostActive={boostActive}
+              onToggleBoost={handleToggleBoost}
+              onOpenTaskManager={() => setTaskManagerOpen(true)}
+              onTogglePlusOrb={handleTogglePlusOrb}
+              isWebTab={isWebTab}
+              quickMenuOpenExternal={visionMenuOpen}
             />
           )}
 
-          {/* Sidebar */}
-          {sidebarOpen && tabPosition !== 'left' && (
+          <div className="page-and-sidebar">
+          {/* Sidebar (when in non-overlay reflow mode OR rendered inside NTP overlay) */}
+          {sidebarOpen && tabPosition !== 'left' && (!isWebTab || !sidebarOverlayActive) && (
+            <div className={clsx('sidebar-host', sidebarOverlayActive && 'is-floating-sidebar')}>
             <Sidebar
               activePanel={sidebarPanel}
               onPanelChange={setSidebarPanel}
@@ -2603,6 +3212,7 @@ export const App: React.FC = () => {
               language={config.advanced.language || 'ru'}
               onRefreshProfiles={refreshProfiles}
             />
+            </div>
           )}
 
           {/* Webview Wrapper + Viewport */}
@@ -2735,6 +3345,12 @@ export const App: React.FC = () => {
                           onOpenSettings={sec => openSettingsSection(sec || 'appearance')}
                           visionMode={isVisionMode}
                           onToggleVisionMode={handleToggleVisionMode}
+                          workspaceId={activeWorkspaceId}
+                          workspaceName={workspaces.find(w => w.id === activeWorkspaceId)?.name}
+                          workspaceColor={workspaces.find(w => w.id === activeWorkspaceId)?.color}
+                          profileId={profileId}
+                          adaptiveLowFx={adaptiveLowFx}
+                          onPeekUrl={handleOpenPeek}
                         />
                       </div>
                     ) : null;
@@ -2771,6 +3387,12 @@ export const App: React.FC = () => {
                   onOpenSettings={sec => openSettingsSection(sec || 'appearance')}
                   visionMode={isVisionMode}
                   onToggleVisionMode={handleToggleVisionMode}
+                  workspaceId={activeWorkspaceId}
+                  workspaceName={workspaces.find(w => w.id === activeWorkspaceId)?.name}
+                  workspaceColor={workspaces.find(w => w.id === activeWorkspaceId)?.color}
+                  profileId={profileId}
+                  adaptiveLowFx={adaptiveLowFx}
+                  onPeekUrl={handleOpenPeek}
                 />
               )}
               {!readerArticle && isWebTab && activeTab?.loading && (
@@ -2789,7 +3411,10 @@ export const App: React.FC = () => {
               pageTitle={activeTab?.title}
               performanceMode={config.advanced.performance_mode || 'optimal'}
               onOpenPerformance={() => openSettingsSection('performance')}
+              onOpenTaskManager={() => setTaskManagerOpen(true)}
             />
+          </div>
+
           </div>
 
           {/* Left Sidebar (Vertical Tabs) */}
@@ -2805,6 +3430,7 @@ export const App: React.FC = () => {
               onUpdateBookmark={handleUpdateBookmark}
               onNavigate={handleNavigate}
               tabs={tabs}
+              tabGroups={tabGroups}
               activeTabId={activeTabId}
               onTabClick={handleTabClick}
               onTabClose={handleTabClose}
@@ -2812,6 +3438,7 @@ export const App: React.FC = () => {
               onTabMute={handleTabMute}
               onTabReorder={handleTabReorder}
               onTabContextMenu={(id, e) => setTabContextMenu({ tabId: id, x: e.clientX, y: e.clientY })}
+              onToggleGroupCollapse={handleToggleGroupCollapse}
               onNewTab={handleNewTab}
               verticalTabs
             />

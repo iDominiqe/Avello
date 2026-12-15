@@ -16,24 +16,12 @@ import {
 import clsx from 'clsx';
 import { useTabDragReorder } from '../hooks/useTabDragReorder';
 import { localMonogramFavicon, pickDisplayFavicon } from '../utils/favicon';
-import { Workspace } from '../types/browser';
-
-interface Tab {
-  id: string;
-  windowId: string;
-  url: string;
-  title: string;
-  favicon?: string;
-  loading: boolean;
-  pinned: boolean;
-  muted: boolean;
-  incognito: boolean;
-  sleeping?: boolean;
-  index: number;
-}
+import { buildTabStripEntries } from '../utils/tabGroups';
+import { Tab, TabGroup, Workspace } from '../types/browser';
 
 interface TabBarProps {
   tabs: Tab[];
+  tabGroups?: TabGroup[];
   activeTabId: string | null;
   onTabClick: (id: string) => void;
   onTabClose: (id: string, e: React.MouseEvent) => void;
@@ -41,6 +29,7 @@ interface TabBarProps {
   onTabMute: (id: string, e: React.MouseEvent) => void;
   onTabReorder?: (fromIndex: number, toIndex: number) => void;
   onTabContextMenu?: (tabId: string, e: React.MouseEvent) => void;
+  onToggleGroupCollapse?: (groupId: string) => void;
   onToggleMaximize?: () => void;
   onNewTab: () => void;
   incognito: boolean;
@@ -54,6 +43,7 @@ interface TabBarProps {
 
 export const TabBar: React.FC<TabBarProps> = ({
   tabs,
+  tabGroups = [],
   activeTabId,
   onTabClick,
   onTabClose,
@@ -61,6 +51,7 @@ export const TabBar: React.FC<TabBarProps> = ({
   onTabMute,
   onTabReorder,
   onTabContextMenu,
+  onToggleGroupCollapse,
   onToggleMaximize,
   onNewTab,
   incognito,
@@ -71,6 +62,7 @@ export const TabBar: React.FC<TabBarProps> = ({
   activeWorkspaceId,
   onSelectWorkspace,
 }) => {
+  const entries = buildTabStripEntries(tabs, tabGroups, activeTabId);
   const {
     containerRef: tabsRef,
     draggedTabId: draggedTab,
@@ -80,6 +72,7 @@ export const TabBar: React.FC<TabBarProps> = ({
   } = useTabDragReorder({
     orientation: vertical ? 'vertical' : 'horizontal',
     onReorder: onTabReorder,
+    tabs, activeTabId, scope: activeWorkspaceId,
   });
 
   const getFavicon = (tab: Tab) => {
@@ -100,25 +93,46 @@ export const TabBar: React.FC<TabBarProps> = ({
     return (
       <div className="tab-bar-vertical" ref={tabsRef}>
         <div className="tab-bar-vertical-header">
-          <span className="tab-bar-title">Tabs</span>
-          <button className="new-tab-btn-small" onClick={onNewTab} title="New Tab (Ctrl+T)">
+          <span className="tab-bar-title">Вкладки</span>
+          <button className="new-tab-btn-small" onClick={onNewTab} title="Новая вкладка (Ctrl+T)">
             <Plus className="w-4 h-4" />
           </button>
         </div>
 
         <div className="tab-list-vertical">
-          {tabs.map((tab, index) => (
+          {entries.map(entry => {
+            if (entry.kind === 'group-header') {
+              return (
+                <button
+                  key={`grp-${entry.group.id}`}
+                  type="button"
+                  className={clsx('tab-group-pill is-vertical', entry.group.collapsed && 'is-collapsed')}
+                  style={{ '--group-color': entry.group.color } as React.CSSProperties}
+                  onClick={() => onToggleGroupCollapse?.(entry.group.id)}
+                  title={entry.group.collapsed ? 'Развернуть группу' : 'Свернуть группу'}
+                >
+                  <span className="tab-group-dot" style={{ backgroundColor: entry.group.color }} />
+                  <span className="tab-group-name">{entry.group.title}</span>
+                  <span className="tab-group-count">{entry.count}</span>
+                </button>
+              );
+            }
+            const { tab, index, group } = entry;
+            return (
             <div
               key={tab.id}
+              data-tab-id={tab.id}
               data-tab-index={index}
               className={clsx('tab-vertical', {
                 active: tab.id === activeTabId,
                 pinned: tab.pinned,
                 incognito: tab.incognito,
                 loading: tab.loading,
+                'has-group': Boolean(group),
                 dragging: draggedTab === tab.id,
                 'drop-target': dropTarget === index && draggedTab !== tab.id,
               })}
+              style={group ? ({ '--group-color': group.color } as React.CSSProperties) : undefined}
               onPointerDown={e => handlePointerDown(e, tab.id, index)}
               onContextMenu={e => {
                 if (onTabContextMenu) {
@@ -130,7 +144,7 @@ export const TabBar: React.FC<TabBarProps> = ({
               onClick={() => {
                 if (!shouldSuppressClick()) onTabClick(tab.id);
               }}
-              title={tab.title}
+              aria-label={tab.title || 'Новая вкладка'}
             >
               <div className="tab-vertical-content">
                 {tab.pinned && <Pin className="w-3 h-3 tab-pin-icon" />}
@@ -142,7 +156,7 @@ export const TabBar: React.FC<TabBarProps> = ({
                     e.currentTarget.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect fill="%23666" width="16" height="16" rx="2"/></svg>';
                   }}
                 />
-                <span className="tab-title">{tab.title || 'New Tab'}</span>
+                <span className="tab-title">{tab.title || 'Новая вкладка'}</span>
                 {tab.loading && <div className="tab-loading-indicator" />}
                 <div className="tab-actions">
                   {tab.muted ? (
@@ -152,7 +166,7 @@ export const TabBar: React.FC<TabBarProps> = ({
                         e.stopPropagation();
                         onTabMute(tab.id, e);
                       }}
-                      title="Unmute tab"
+                      title="Включить звук"
                     >
                       <VolumeX className="w-3 h-3" />
                     </button>
@@ -163,7 +177,7 @@ export const TabBar: React.FC<TabBarProps> = ({
                         e.stopPropagation();
                         onTabMute(tab.id, e);
                       }}
-                      title="Mute tab"
+                      title="Выключить звук"
                     >
                       <Volume2 className="w-3 h-3" />
                     </button>
@@ -184,7 +198,7 @@ export const TabBar: React.FC<TabBarProps> = ({
                       e.stopPropagation();
                       onTabClose(tab.id, e);
                     }}
-                    title="Close tab"
+                    title="Закрыть вкладку"
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -192,13 +206,14 @@ export const TabBar: React.FC<TabBarProps> = ({
               </div>
               <div className="tab-url">{getDisplayUrl(tab.url)}</div>
             </div>
-          ))}
+            );
+          })}
         </div>
 
         {incognito && (
           <div className="incognito-indicator">
             <ShieldOff className="w-4 h-4 text-warning" />
-            <span>Incognito Mode</span>
+            <span>Режим инкогнито</span>
           </div>
         )}
       </div>
@@ -208,7 +223,7 @@ export const TabBar: React.FC<TabBarProps> = ({
   return (
     <div className={clsx('tab-bar', compact && 'tab-bar-compact')} ref={tabsRef}>
       {workspaces.length > 0 && onSelectWorkspace && (
-        <div className="workspace-pill-strip" aria-label="Workspaces">
+        <div className="workspace-pill-strip" aria-label="Пространства">
           {workspaces.map(ws => (
             <button
               key={ws.id}
@@ -223,10 +238,32 @@ export const TabBar: React.FC<TabBarProps> = ({
           ))}
         </div>
       )}
-      <div className="tab-list">
-        {tabs.map((tab, index) => (
+      <div className="tab-list" onWheel={event => {
+        const list = event.currentTarget;
+        if (list.scrollWidth > list.clientWidth && !event.deltaX) list.scrollLeft += event.deltaY;
+      }}>
+        {entries.map(entry => {
+          if (entry.kind === 'group-header') {
+            return (
+              <button
+                key={`grp-${entry.group.id}`}
+                type="button"
+                className={clsx('tab-group-pill', entry.group.collapsed && 'is-collapsed')}
+                style={{ '--group-color': entry.group.color } as React.CSSProperties}
+                onClick={() => onToggleGroupCollapse?.(entry.group.id)}
+                title={entry.group.collapsed ? 'Развернуть группу' : 'Свернуть группу'}
+              >
+                <span className="tab-group-dot" style={{ backgroundColor: entry.group.color }} />
+                <span className="tab-group-name">{entry.group.title}</span>
+                <span className="tab-group-count">{entry.count}</span>
+              </button>
+            );
+          }
+          const { tab, index, group } = entry;
+          return (
           <div
             key={tab.id}
+            data-tab-id={tab.id}
             data-tab-index={index}
             className={clsx('tab', {
               active: tab.id === activeTabId,
@@ -234,9 +271,11 @@ export const TabBar: React.FC<TabBarProps> = ({
               incognito: tab.incognito,
               loading: tab.loading,
               sleeping: tab.sleeping,
+              'has-group': Boolean(group),
               dragging: draggedTab === tab.id,
               'drop-target': dropTarget === index && draggedTab !== tab.id,
             })}
+            style={group ? ({ '--group-color': group.color } as React.CSSProperties) : undefined}
             onPointerDown={e => handlePointerDown(e, tab.id, index)}
             onContextMenu={e => {
               if (onTabContextMenu) {
@@ -254,7 +293,7 @@ export const TabBar: React.FC<TabBarProps> = ({
                 onTabClose(tab.id, e);
               }
             }}
-            title={tab.sleeping ? `${tab.title} (спящая вкладка — экономия памяти)` : tab.title}
+            aria-label={tab.title || 'Новая вкладка'}
           >
             {tab.pinned && <Pin className="tab-pin-icon" />}
             {tab.loading ? (
@@ -280,7 +319,7 @@ export const TabBar: React.FC<TabBarProps> = ({
                   onTabMute(tab.id, e);
                 }}
                 title={tab.muted ? 'Включить звук во вкладке' : 'Выключить звук во вкладке'}
-                aria-label={tab.muted ? 'Unmute tab' : 'Mute tab'}
+                aria-label={tab.muted ? 'Включить звук' : 'Выключить звук'}
               >
                 {tab.muted ? (
                   <VolumeX className="w-3.5 h-3.5 text-warning" />
@@ -310,19 +349,20 @@ export const TabBar: React.FC<TabBarProps> = ({
               </button>
             </div>
           </div>
-        ))}
+          );
+        })}
 
-        <button className="new-tab-btn" onClick={onNewTab} title="New Tab (Ctrl+T)">
-          <Plus className="w-5 h-5" />
-        </button>
-
-        {incognito && (
-          <div className="incognito-badge">
-            <ShieldOff className="w-4 h-4" />
-            <span>Incognito</span>
-          </div>
-        )}
       </div>
+      <button className="new-tab-btn" onClick={onNewTab} title="Новая вкладка (Ctrl+T)">
+        <Plus className="w-5 h-5" />
+      </button>
+
+      {incognito && (
+        <div className="incognito-badge">
+          <ShieldOff className="w-4 h-4" />
+          <span>Инкогнито</span>
+        </div>
+      )}
       <div className="tab-bar-drag-region" data-tauri-drag-region onDoubleClick={onToggleMaximize} />
       {windowControls}
     </div>

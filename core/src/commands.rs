@@ -586,30 +586,8 @@ pub async fn navigate_tab(
         custom_ua,
         proxy_url,
         whitelist,
-        bg_color,
     ) = {
         let cfg = state.config.read();
-        let (r, g, b) = match cfg.theme.mode {
-            crate::config::ThemeMode::Light => (255, 255, 255),
-            crate::config::ThemeMode::Amoled => (0, 0, 0),
-            crate::config::ThemeMode::Custom => {
-                if let Some(ref ct) = cfg.theme.custom_theme {
-                    let h = ct.bg_primary.trim_start_matches('#');
-                    if h.len() == 6 {
-                        (
-                            u8::from_str_radix(&h[0..2], 16).unwrap_or(9),
-                            u8::from_str_radix(&h[2..4], 16).unwrap_or(13),
-                            u8::from_str_radix(&h[4..6], 16).unwrap_or(22),
-                        )
-                    } else {
-                        (9, 13, 22)
-                    }
-                } else {
-                    (9, 13, 22)
-                }
-            }
-            _ => (17, 24, 39),
-        };
         (
             cfg.effective_browser_args(),
             cfg.privacy.adblock_enabled && state.adblock.is_enabled(),
@@ -619,7 +597,6 @@ pub async fn navigate_tab(
             cfg.advanced.custom_user_agent.trim().to_string(),
             cfg.resolved_proxy_url(),
             state.adblock.whitelist_list(),
-            tauri::window::Color(r, g, b, 255),
         )
     };
     let initially_muted = state
@@ -661,7 +638,8 @@ pub async fn navigate_tab(
     )
     .incognito(is_incognito)
     .browser_extensions_enabled(!is_incognito)
-    .background_color(bg_color)
+    // Transparent site backgrounds need the normal browser canvas, independent of the shell.
+    .background_color(tauri::window::Color(255, 255, 255, 255))
     .additional_browser_args(&browser_args)
     .user_agent(&ua_string);
     if let Some(ref data_dir) = profile_data_dir {
@@ -875,6 +853,7 @@ fn apply_tab_view_specs(state: &AppState<tauri::Wry>, specs: &[TabViewSpec]) {
                     let _ = wv.set_zoom(spec.zoom);
                 }
                 if need_show {
+                    crate::webview2_native::resume_tab(wv);
                     let _ = wv.show();
                 }
 
@@ -1209,7 +1188,7 @@ pub async fn get_engine_status(
     Ok(status)
 }
 
-/// Synchronize the host Win32 window and child webviews background color with the active UI theme
+/// Synchronize the host Win32 window and UI webview background color with the active UI theme
 #[tauri::command]
 pub async fn set_window_bg_color(
     state: State<'_, AppState<tauri::Wry>>,
@@ -1223,9 +1202,6 @@ pub async fn set_window_bg_color(
     }
     if let Some(ui_wv) = state.app_handle.get_webview("ui") {
         let _ = ui_wv.set_background_color(color);
-    }
-    for entry in state.tab_webviews.iter() {
-        let _ = entry.value().set_background_color(color);
     }
     Ok(())
 }
@@ -2030,6 +2006,7 @@ pub async fn hide_to_background(
         state.tab_view_cache.iter_mut().for_each(|mut c| {
             c.value_mut().visible = false;
         });
+        let _ = crate::performance::trim_working_sets_silent(&state.app_handle);
     }
     Ok(())
 }
@@ -2066,6 +2043,13 @@ pub fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
             crate::library::write_library,
             crate::performance::resource_usage,
             crate::performance::memory_pressure,
+            crate::performance::get_power_status,
+            crate::performance::task_manager_snapshot,
+            crate::performance::trim_browser_memory,
+            crate::performance::kill_tab_process,
+            crate::performance::suspend_tab_webview,
+            crate::performance::resume_tab_webview,
+            crate::performance::fetch_weather,
             prepare_tab_sleep,
             restore_scroll,
             get_config,
@@ -2091,6 +2075,14 @@ pub fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
             save_session,
             clear_session,
             close_tab_webview,
+            crate::webview2_native::tab_preview::capture_tab_thumbnail,
+            crate::webview2_native::tab_preview::prepare_tab_preview,
+            crate::webview2_native::tab_preview::display_tab_preview,
+            crate::webview2_native::native_overlay::sync_overlay_surface,
+            crate::webview2_native::native_overlay::send_overlay_event,
+            crate::webview2_native::native_overlay::open_avello_peek,
+            crate::webview2_native::native_overlay::control_avello_peek,
+            crate::webview2_native::native_overlay::close_avello_peek,
             tab_go_back,
             tab_go_forward,
             tab_reload,

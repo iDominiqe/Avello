@@ -27,7 +27,7 @@ import {
 import clsx from 'clsx';
 import { BookmarksPanel } from './BookmarksPanel';
 import { TabBar } from './TabBar';
-import { DownloadItem, Userscript } from '../types/browser';
+import { DownloadItem, TabGroup, Userscript } from '../types/browser';
 import { tr } from '../i18n';
 
 interface Tab {
@@ -90,6 +90,7 @@ interface SidebarProps {
   onClearHistory?: () => void;
   onNavigate: (url: string) => void;
   tabs?: Tab[];
+  tabGroups?: TabGroup[];
   activeTabId?: string | null;
   onTabClick?: (id: string) => void;
   onTabClose?: (id: string, e: React.MouseEvent) => void;
@@ -97,6 +98,7 @@ interface SidebarProps {
   onTabMute?: (id: string, e: React.MouseEvent) => void;
   onTabReorder?: (fromIndex: number, toIndex: number) => void;
   onTabContextMenu?: (tabId: string, e: React.MouseEvent) => void;
+  onToggleGroupCollapse?: (groupId: string) => void;
   onNewTab?: () => void;
   verticalTabs?: boolean;
   language?: string;
@@ -118,6 +120,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onClearHistory,
   onNavigate,
   tabs = [],
+  tabGroups = [],
   activeTabId = null,
   onTabClick = () => {},
   onTabClose = () => {},
@@ -125,6 +128,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onTabMute = () => {},
   onTabReorder,
   onTabContextMenu,
+  onToggleGroupCollapse,
   onNewTab = () => {},
   verticalTabs = false,
   language = 'ru',
@@ -282,7 +286,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <Search className="w-4 h-4 text-muted" />
         <input
           type="text"
-          placeholder={`Search ${activePanel}...`}
+          placeholder={
+            activePanel === 'bookmarks'
+              ? 'Поиск в закладках...'
+              : activePanel === 'history'
+              ? 'Поиск в истории...'
+              : activePanel === 'tabs'
+              ? 'Поиск по вкладкам...'
+              : 'Поиск...'
+          }
           value={searchQuery}
           onChange={e => setSearchQuery(e.target.value)}
           className="sidebar-search-input"
@@ -293,6 +305,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {activePanel === 'tabs' && (
           <TabBar
             tabs={tabs}
+            tabGroups={tabGroups}
             activeTabId={activeTabId}
             onTabClick={onTabClick}
             onTabClose={onTabClose}
@@ -300,6 +313,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onTabMute={onTabMute}
             onTabReorder={onTabReorder}
             onTabContextMenu={onTabContextMenu}
+            onToggleGroupCollapse={onToggleGroupCollapse}
             onNewTab={onNewTab}
             incognito={false}
             vertical
@@ -500,7 +514,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         )}
                       </div>
                       <div className="profile-meta">
-                        {profile.incognito ? 'Incognito' : 'Regular'} • {profile.is_default ? 'Default' : 'Custom'}
+                        {profile.incognito ? 'Инкогнито' : 'Обычный'} • {profile.is_default ? 'Основной' : 'Пользовательский'}
                       </div>
                     </div>
                     <div className="profile-actions flex gap-1">

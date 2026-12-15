@@ -604,6 +604,7 @@ fn setup_window_handlers<R: Runtime>(window: &tauri::Window<R>, app_handle: taur
                             c.value_mut().visible = false;
                         });
                     }
+                    let _ = crate::performance::trim_working_sets_silent(&app_handle);
                     let _ = app_handle.emit("avello-entered-background", true);
                 } else {
                     cleanup_on_full_exit(&app_handle);

@@ -1,12 +1,14 @@
 // ============================================================================
 // Vision Pro Floating Pill Navigation Dock
-// Detached spatial vertical glass capsule with Font Awesome 6 Free icons,
+// Adaptive horizontal or vertical navigation with Font Awesome 6 Free icons,
 // glowing '+' orb quick menu, and WebView2-safe expand/collapse toggle.
 // ============================================================================
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { Workspace } from '../types/browser';
+
+import { dockActions, DockId, moveDock, visibleDock } from '../utils/dock';
 
 interface Tab {
   id: string;
@@ -15,9 +17,12 @@ interface Tab {
 }
 
 interface VisionDockProps {
+  items: string[];
+  onItemsChange: (items: DockId[]) => void;
+  onCustomize: () => void;
   tabs: Tab[];
   isHomeActive: boolean;
-  isWebTab: boolean;
+  horizontal: boolean;
   sidebarOpen: boolean;
   sidebarPanel: string;
   incognito: boolean;
@@ -45,18 +50,27 @@ interface VisionDockProps {
   splitEnabled?: boolean;
   onToggleSplitView?: () => void;
   onOpenCommandPalette?: () => void;
+  focusMode?: boolean;
+  onToggleFocus?: () => void;
+  boostActive?: boolean;
+  onToggleBoost?: () => void;
+  onOpenTaskManager?: () => void;
+  onTogglePlusOrb?: (anchor: DOMRect | null, open: boolean) => void;
+  isWebTab?: boolean;
+  quickMenuOpenExternal?: boolean;
 }
 
 const GLASS_LABELS: Record<string, string> = {
-  frosted: 'Frosted',
-  clear: 'Clear iOS',
-  blur: 'Blur One UI',
+  frosted: 'Матовое стекло',
+  clear: 'Прозрачное iOS',
+  blur: 'Мягкое One UI',
 };
 
 export const VisionDock: React.FC<VisionDockProps> = ({
+  items, onItemsChange, onCustomize,
   tabs,
   isHomeActive,
-  isWebTab,
+  horizontal,
   sidebarOpen,
   sidebarPanel,
   incognito,
@@ -65,7 +79,7 @@ export const VisionDock: React.FC<VisionDockProps> = ({
   glassStyle,
   pinnedExpanded,
   onToggleExpand,
-  onHoverExpandChange,
+  onHoverExpandChange: _onHoverExpandChange,
   onQuickMenuOpenChange,
   onNewTab,
   onHome,
@@ -84,51 +98,27 @@ export const VisionDock: React.FC<VisionDockProps> = ({
   splitEnabled = false,
   onToggleSplitView,
   onOpenCommandPalette,
+  focusMode = false,
+  onToggleFocus,
+  boostActive = false,
+  onToggleBoost,
+  onOpenTaskManager,
+  onTogglePlusOrb,
+  isWebTab = false,
+  quickMenuOpenExternal,
 }) => {
-  const [quickMenuOpen, setQuickMenuOpen] = useState(false);
-  const [hovered, setHovered] = useState(false);
-  const leaveTimerRef = useRef<number | null>(null);
+  const [quickMenuOpenInternal, setQuickMenuOpenInternal] = useState(false);
+  const quickMenuOpen = quickMenuOpenExternal ?? quickMenuOpenInternal;
   const dockRef = useRef<HTMLDivElement>(null);
-
-  const setHoverExpanded = useCallback((next: boolean) => {
-    setHovered(next);
-    onHoverExpandChange?.(next);
-  }, [onHoverExpandChange]);
-
-  const handleMouseEnter = () => {
-    if (leaveTimerRef.current !== null) {
-      window.clearTimeout(leaveTimerRef.current);
-      leaveTimerRef.current = null;
-    }
-    setHoverExpanded(true);
-  };
-
-  const handleMouseLeave = () => {
-    if (quickMenuOpen) return;
-    if (leaveTimerRef.current !== null) {
-      window.clearTimeout(leaveTimerRef.current);
-    }
-    leaveTimerRef.current = window.setTimeout(() => {
-      leaveTimerRef.current = null;
-      setHoverExpanded(false);
-    }, 180);
-  };
-
-  useEffect(() => {
-    return () => {
-      if (leaveTimerRef.current !== null) {
-        window.clearTimeout(leaveTimerRef.current);
-      }
-    };
-  }, []);
+  const plusBtnRef = useRef<HTMLButtonElement>(null);
 
   const setMenuOpen = useCallback((next: boolean) => {
-    setQuickMenuOpen(next);
+    setQuickMenuOpenInternal(next);
     onQuickMenuOpenChange?.(next);
-    if (!next) {
-      setHoverExpanded(false);
+    if (onTogglePlusOrb) {
+      onTogglePlusOrb(plusBtnRef.current?.getBoundingClientRect() ?? null, next);
     }
-  }, [onQuickMenuOpenChange, setHoverExpanded]);
+  }, [onQuickMenuOpenChange, onTogglePlusOrb]);
 
   useEffect(() => {
     if (!quickMenuOpen) return;
@@ -148,223 +138,118 @@ export const VisionDock: React.FC<VisionDockProps> = ({
     };
   }, [quickMenuOpen, setMenuOpen]);
 
+  const actions: Record<DockId, (() => void) | undefined> = {
+    home: onHome,
+    tabs: () => onOpenSidebarPanel('tabs'),
+    bookmarks: () => onOpenSidebarPanel('bookmarks'),
+    history: () => onOpenSidebarPanel('history'),
+    adblock: onToggleAdblock,
+    style: onOpenThemes,
+    extensions: onOpenExtensions,
+    split: onToggleSplitView,
+    search: onOpenCommandPalette,
+  };
+  const visible = visibleDock(items).filter(id => actions[id]);
+  const drag = useRef<{ id: DockId; x: number; y: number; moved: boolean } | null>(null);
+  const [target, setTarget] = useState<DockId | null>(null);
+  const suppressClick = useRef(false);
+
+  const targetAt = (event: React.PointerEvent) => {
+    const node = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-dock-id]');
+    return visible.find(id => id === node?.dataset.dockId);
+  };
+
   return (
     <aside
       ref={dockRef}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
+      onWheel={event => {
+        const bar = event.currentTarget.querySelector('.vision-dock-middle');
+        if (horizontal && bar && !event.deltaX) bar.scrollLeft += event.deltaY;
+      }}
       className={clsx(
         'vision-dock-shell',
-        pinnedExpanded && 'is-expanded',
-        (hovered || quickMenuOpen) && 'is-hovered',
-        !isWebTab && 'allow-hover-expand'
+        !horizontal && pinnedExpanded && 'is-expanded'
       )}
-      aria-label="Vision Pro Navigation Dock"
+      aria-label="Панель навигации Avello"
     >
       <div className="vision-dock">
         {/* Top Glowing '+' Orb Action */}
         <div className="vision-dock-top">
           <button
+            ref={plusBtnRef}
             type="button"
             className={clsx('vision-plus-orb', quickMenuOpen && 'is-open')}
             onClick={() => setMenuOpen(!quickMenuOpen)}
-            title="Быстрое меню создания"
-            aria-label="Quick actions"
+            title="Быстрое меню создания (без скрытия страницы)"
+            aria-label="Быстрые действия"
           >
             <i className="fa-solid fa-plus" aria-hidden="true" />
           </button>
-
-          {quickMenuOpen && (
-            <div className="vision-quick-menu" role="menu">
-              <button
-                type="button"
-                className="vision-quick-item is-highlighted"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onNewTab();
-                }}
-              >
-                <i className="fa-solid fa-square-plus" aria-hidden="true" />
-                <span>Новая вкладка</span>
-              </button>
-              <button
-                type="button"
-                className="vision-quick-item"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onIncognito();
-                }}
-              >
-                <i className="fa-solid fa-user-secret" aria-hidden="true" />
-                <span>Окно инкогнито</span>
-              </button>
-              <button
-                type="button"
-                className="vision-quick-item"
-                onClick={() => {
-                  onCycleGlassStyle();
-                }}
-              >
-                <i className="fa-solid fa-droplet" aria-hidden="true" />
-                <span>Стекло: {GLASS_LABELS[glassStyle] || 'Frosted'}</span>
-              </button>
-              <button
-                type="button"
-                className="vision-quick-item"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onOpenThemes();
-                }}
-              >
-                <i className="fa-solid fa-wand-magic-sparkles" aria-hidden="true" />
-                <span>Темы и свечение</span>
-              </button>
-              <button
-                type="button"
-                className="vision-quick-item"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onOpenSettings();
-                }}
-              >
-                <i className="fa-solid fa-sliders" aria-hidden="true" />
-                <span>Настройки</span>
-              </button>
-            </div>
-          )}
         </div>
 
+        {/* Scrollable Middle Zone (Main Nav + Workspaces) */}
+        <div className="vision-dock-middle">
         {/* Main Navigation Items */}
-        <nav className="vision-dock-nav">
-          <button
-            type="button"
-            className={clsx('vision-dock-item', isHomeActive && !sidebarOpen && 'active')}
-            onClick={onHome}
-            title="Домой"
-          >
-            <span className="vision-dock-icon">
-              <i className="fa-solid fa-house" aria-hidden="true" />
-            </span>
-            <span className="vision-dock-label">Домой</span>
-          </button>
-
-          <button
-            type="button"
-            className={clsx('vision-dock-item', sidebarOpen && sidebarPanel === 'tabs' && 'active')}
-            onClick={() => onOpenSidebarPanel('tabs')}
-            title={`Открытые вкладки (${tabs.length})`}
-          >
-            <span className="vision-dock-icon">
-              <i className="fa-solid fa-layer-group" aria-hidden="true" />
-            </span>
-            <span className="vision-dock-label">Вкладки</span>
-            <span className="vision-dock-badge">{tabs.length}</span>
-          </button>
-
-          <button
-            type="button"
-            className={clsx('vision-dock-item', sidebarOpen && sidebarPanel === 'bookmarks' && 'active')}
-            onClick={() => onOpenSidebarPanel('bookmarks')}
-            title="Закладки"
-          >
-            <span className="vision-dock-icon">
-              <i className="fa-solid fa-bookmark" aria-hidden="true" />
-            </span>
-            <span className="vision-dock-label">Закладки</span>
-          </button>
-
-          <button
-            type="button"
-            className={clsx('vision-dock-item', sidebarOpen && sidebarPanel === 'history' && 'active')}
-            onClick={() => onOpenSidebarPanel('history')}
-            title="История"
-          >
-            <span className="vision-dock-icon">
-              <i className="fa-solid fa-clock-rotate-left" aria-hidden="true" />
-            </span>
-            <span className="vision-dock-label">История</span>
-          </button>
-
-          <button
-            type="button"
-            className={clsx('vision-dock-item', adblockEnabled && 'is-shield-active')}
-            onClick={onToggleAdblock}
-            title={
-              adblockEnabled
-                ? `AdBlock активен (заблокировано: ${adblockCount})`
-                : 'AdBlock выключен — нажмите чтобы включить'
-            }
-          >
-            <span className="vision-dock-icon">
-              <i className="fa-solid fa-shield-halved" aria-hidden="true" />
-            </span>
-            <span className="vision-dock-label">AdBlock</span>
-            {adblockEnabled && adblockCount > 0 && (
-              <span className="vision-dock-badge is-emerald">
-                {adblockCount > 99 ? '99+' : adblockCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            className="vision-dock-item"
-            onClick={onOpenThemes}
-            title="Темы, стекло и свечение"
-          >
-            <span className="vision-dock-icon">
-              <i className="fa-solid fa-wand-magic-sparkles" aria-hidden="true" />
-            </span>
-            <span className="vision-dock-label">Стиль</span>
-          </button>
-
-          {onOpenExtensions && (
-            <button
-              type="button"
-              className="vision-dock-item"
-              onClick={onOpenExtensions}
-              title="Плагины и расширения"
-            >
-              <span className="vision-dock-icon">
-                <i className="fa-solid fa-puzzle-piece" aria-hidden="true" />
-              </span>
-              <span className="vision-dock-label">Плагины</span>
-            </button>
-          )}
-
-          {onToggleSplitView && (
-            <button
-              type="button"
-              className={clsx('vision-dock-item', splitEnabled && 'active')}
-              onClick={onToggleSplitView}
-              title="Разделённый экран (Split View)"
-            >
-              <span className="vision-dock-icon">
-                <i className="fa-solid fa-table-columns" aria-hidden="true" />
-              </span>
-              <span className="vision-dock-label">Split</span>
-            </button>
-          )}
-
-          {onOpenCommandPalette && (
-            <button
-              type="button"
-              className="vision-dock-item"
-              onClick={onOpenCommandPalette}
-              title="Палитра команд (Ctrl+K)"
-            >
-              <span className="vision-dock-icon">
-                <i className="fa-solid fa-magnifying-glass" aria-hidden="true" />
-              </span>
-              <span className="vision-dock-label">Поиск</span>
-            </button>
-          )}
-        </nav>
+        {visible.length > 0 && (
+          <nav className="vision-dock-nav" aria-label="Навигация">
+            {visible.map(id => {
+              const [label, icon] = dockActions[id];
+              const active = id === 'home' ? isHomeActive && !sidebarOpen
+                : id === 'split' ? splitEnabled : sidebarOpen && sidebarPanel === id;
+              const shield = id === 'adblock' && adblockEnabled;
+              const title = id === 'adblock'
+                ? shield ? `AdBlock активен (заблокировано: ${adblockCount})` : 'Включить AdBlock'
+                : id === 'tabs' ? `Открытые вкладки (${tabs.length})`
+                : id === 'search' ? 'Палитра команд (Ctrl+K)' : label;
+              return (
+                <button key={id} type="button" data-dock-id={id}
+                  title={title + '\nПеретащите для перемещения · ПКМ для настройки'}
+                  aria-label={title}
+                  className={clsx('vision-dock-item', active && 'active', shield && 'is-shield-active',
+                    target === id && 'is-drop-target')}
+                  onContextMenu={event => { event.preventDefault(); onCustomize(); }}
+                  onPointerDown={event => {
+                    if (event.button !== 0 || !event.isPrimary) return;
+                    suppressClick.current = false;
+                    drag.current = { id, x: event.clientX, y: event.clientY, moved: false };
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                  }}
+                  onPointerMove={event => {
+                    const start = drag.current;
+                    if (!start || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+                    if (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 6) return;
+                    start.moved = true;
+                    suppressClick.current = true;
+                    setTarget(targetAt(event) ?? null);
+                  }}
+                  onPointerUp={event => {
+                    const start = drag.current;
+                    const end = targetAt(event);
+                    if (start?.moved && end && start.id !== end) onItemsChange(moveDock(visible, start.id, end));
+                    drag.current = null;
+                    setTarget(null);
+                  }}
+                  onLostPointerCapture={() => { drag.current = null; setTarget(null); }}
+                  onClick={event => {
+                    if (!event.detail || !suppressClick.current) actions[id]?.();
+                    suppressClick.current = false;
+                  }}>
+                  <span className="vision-dock-icon"><i className={`fa-solid fa-${icon}`} aria-hidden="true" /></span>
+                  <span className="vision-dock-label">{label}</span>
+                  {id === 'tabs' && <span className="vision-dock-badge">{tabs.length}</span>}
+                  {shield && adblockCount > 0 && (
+                    <span className="vision-dock-badge is-emerald">{adblockCount > 99 ? '99+' : adblockCount}</span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        )}
 
         {workspaces.length > 0 && onSelectWorkspace && (
           <>
             <div className="vision-dock-divider" />
-            <div className="vision-workspaces-nav" aria-label="Workspaces">
+            <div className="vision-workspaces-nav" aria-label="Пространства">
               {workspaces.map(ws => (
                 <button
                   key={ws.id}
@@ -399,13 +284,16 @@ export const VisionDock: React.FC<VisionDockProps> = ({
           </>
         )}
 
+        </div>
+
         <div className="vision-dock-divider" />
 
-        {/* Bottom Utility Actions */}
+        {/* Pinned Bottom Utility Actions */}
         <div className="vision-dock-footer">
           <button
             type="button"
             className={clsx('vision-dock-item', pinnedExpanded && 'active')}
+            style={horizontal ? { display: 'none' } : undefined}
             onClick={onToggleExpand}
             title={pinnedExpanded ? 'Свернуть панель навигации' : 'Закрепить панель развёрнутой'}
           >
@@ -455,6 +343,103 @@ export const VisionDock: React.FC<VisionDockProps> = ({
           </button>
         </div>
       </div>
+      {quickMenuOpen && !isWebTab && (
+        <div className="vision-quick-menu" role="menu">
+          <button
+            type="button"
+            className="vision-quick-item is-highlighted"
+            onClick={() => {
+              setMenuOpen(false);
+              onNewTab();
+            }}
+          >
+            <i className="fa-solid fa-square-plus" aria-hidden="true" />
+            <span>Новая вкладка</span>
+          </button>
+          <button
+            type="button"
+            className="vision-quick-item"
+            onClick={() => {
+              setMenuOpen(false);
+              onIncognito();
+            }}
+          >
+            <i className="fa-solid fa-user-secret" aria-hidden="true" />
+            <span>Окно инкогнито</span>
+          </button>
+          <button
+            type="button"
+            className="vision-quick-item"
+            onClick={() => {
+              onCycleGlassStyle();
+            }}
+          >
+            <i className="fa-solid fa-droplet" aria-hidden="true" />
+            <span>Стекло: {GLASS_LABELS[glassStyle] || 'Матовое'}</span>
+          </button>
+          {onToggleFocus && (
+            <button
+              type="button"
+              className="vision-quick-item"
+              onClick={() => {
+                setMenuOpen(false);
+                onToggleFocus();
+              }}
+            >
+              <i className="fa-solid fa-bullseye" aria-hidden="true" />
+              <span>{focusMode ? 'Выключить Avello Focus' : 'Avello Focus'}</span>
+            </button>
+          )}
+          {onToggleBoost && (
+            <button
+              type="button"
+              className="vision-quick-item"
+              onClick={() => {
+                setMenuOpen(false);
+                onToggleBoost();
+              }}
+            >
+              <i className="fa-solid fa-bolt" aria-hidden="true" />
+              <span>{boostActive ? 'Boost активен' : 'Avello Boost (ОЗУ)'}</span>
+            </button>
+          )}
+          {onOpenTaskManager && (
+            <button
+              type="button"
+              className="vision-quick-item"
+              onClick={() => {
+                setMenuOpen(false);
+                onOpenTaskManager();
+              }}
+            >
+              <i className="fa-solid fa-microchip" aria-hidden="true" />
+              <span>Диспетчер задач</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="vision-quick-item"
+            onClick={() => {
+              setMenuOpen(false);
+              onOpenThemes();
+            }}
+          >
+            <i className="fa-solid fa-wand-magic-sparkles" aria-hidden="true" />
+            <span>Темы и свечение</span>
+          </button>
+          <button
+            type="button"
+            className="vision-quick-item"
+            onClick={() => {
+              setMenuOpen(false);
+              onOpenSettings();
+            }}
+          >
+            <i className="fa-solid fa-sliders" aria-hidden="true" />
+            <span>Настройки</span>
+          </button>
+        </div>
+      )}
     </aside>
   );
 };

@@ -111,7 +111,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
           onClick={onGoBack}
           disabled={!activeTab || activeTab.url.startsWith('about:')}
           title="Назад (Alt+Left)"
-          aria-label="Go back"
+          aria-label="Назад"
         >
           <ChevronLeft className="w-5 h-5" />
         </button>
@@ -120,7 +120,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
           onClick={onGoForward}
           disabled={!activeTab || activeTab.url.startsWith('about:')}
           title="Вперёд (Alt+Right)"
-          aria-label="Go forward"
+          aria-label="Вперёд"
         >
           <ChevronRight className="w-5 h-5" />
         </button>
@@ -129,7 +129,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
           onClick={onReload}
           disabled={!activeTab || activeTab.url.startsWith('about:')}
           title="Обновить (Ctrl+R)"
-          aria-label="Reload page"
+          aria-label="Обновить страницу"
         >
           <RotateCcw className={clsx('w-5 h-5', activeTab?.loading && 'animate-spin')} />
         </button>
@@ -137,7 +137,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
           className="toolbar-btn"
           onClick={onHome}
           title="Домашняя страница"
-          aria-label="Go to home"
+          aria-label="Домашняя страница"
         >
           <Home className="w-5 h-5" />
         </button>
@@ -164,7 +164,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             className="toolbar-btn"
             onClick={onOpenCommandPalette}
             title="Палитра команд (Ctrl+K)"
-            aria-label="Command palette"
+            aria-label="Палитра команд"
           >
             <Search className="w-4 h-4" />
           </button>
@@ -174,7 +174,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             className={clsx('toolbar-btn', splitEnabled && 'active')}
             onClick={onToggleSplitView}
             title="Разделение экрана / Split View"
-            aria-label="Toggle Split View"
+            aria-label="Разделение экрана"
           >
             <Columns className="w-4 h-4" />
           </button>
@@ -187,7 +187,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
               ? `Блокировка рекламы включена (заблокировано: ${adblockCount})`
               : 'Блокировка рекламы отключена — нажмите чтобы включить'
           }
-          aria-label="Toggle ad blocker"
+          aria-label="Переключить блокировщик рекламы"
         >
           {adblockEnabled ? (
             <ShieldCheck className="w-5 h-5" />
@@ -204,7 +204,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
           className={clsx('toolbar-btn toolbar-btn-vision', visionMode && 'active')}
           onClick={onToggleVisionMode}
           title="Режим Vision Pro (Spatial Glass)"
-          aria-label="Toggle Vision Pro theme"
+          aria-label="Режим Vision Pro"
         >
           <i className="fa-solid fa-glasses" aria-hidden="true" />
         </button>
@@ -212,7 +212,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
           className="toolbar-btn toolbar-btn-theme"
           onClick={() => onSettings('appearance')}
           title="Темы, цвета и обои"
-          aria-label="Customize theme"
+          aria-label="Настроить тему"
         >
           <Palette className="w-5 h-5" />
         </button>
@@ -232,7 +232,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
           className={clsx('toolbar-btn', sidebarOpen && sidebarPanel === 'bookmarks' && 'active')}
           onClick={() => onOpenSidebarPanel('bookmarks')}
           title="Закладки (Ctrl+Shift+B)"
-          aria-label="Bookmarks"
+          aria-label="Закладки"
         >
           <Bookmark className="w-5 h-5" />
         </button>
@@ -240,7 +240,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
           className={clsx('toolbar-btn', sidebarOpen && sidebarPanel === 'history' && 'active')}
           onClick={() => onOpenSidebarPanel('history')}
           title="История (Ctrl+H)"
-          aria-label="History"
+          aria-label="История"
         >
           <History className="w-5 h-5" />
         </button>
@@ -248,7 +248,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
           className={clsx('toolbar-btn', incognito && 'active')}
           onClick={onIncognito}
           title="Окно инкогнито (Ctrl+Shift+N)"
-          aria-label="New incognito window"
+          aria-label="Новое окно инкогнито"
         >
           <ShieldOff className="w-5 h-5" />
         </button>
@@ -256,7 +256,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
           className="toolbar-btn"
           onClick={() => onSettings('general')}
           title="Настройки"
-          aria-label="Open settings"
+          aria-label="Открыть настройки"
         >
           <Menu className="w-5 h-5" />
         </button>

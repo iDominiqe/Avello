@@ -6,6 +6,12 @@
 use std::sync::Arc;
 use tauri::Runtime;
 
+#[path = "tab_preview.rs"]
+pub(crate) mod tab_preview;
+
+#[path = "native_overlay.rs"]
+pub(crate) mod native_overlay;
+
 use crate::adblock::AdBlocker;
 use crate::extensions::ExtensionManager;
 
@@ -91,6 +97,50 @@ pub fn remove_webview_extension<R: Runtime>(
     }
 }
 
+/// Soft-suspend a hidden WebView2 tab using `ICoreWebView2_3::TrySuspend` so DOM/scroll stays warm with minimal RAM.
+pub fn try_suspend_tab<R: Runtime>(webview: &tauri::Webview<R>) {
+    #[cfg(target_os = "windows")]
+    imp::try_suspend(webview);
+
+    #[cfg(not(target_os = "windows"))]
+    let _ = webview;
+}
+
+/// Resume a previously suspended WebView2 tab immediately on activation.
+pub fn resume_tab<R: Runtime>(webview: &tauri::Webview<R>) {
+    #[cfg(target_os = "windows")]
+    imp::resume(webview);
+
+    #[cfg(not(target_os = "windows"))]
+    let _ = webview;
+}
+
+/// Query a child WebView2's OS browser/renderer process identifier (PID).
+pub async fn get_tab_browser_pid<R: Runtime>(webview: &tauri::Webview<R>) -> Option<u32> {
+    #[cfg(target_os = "windows")]
+    {
+        imp::browser_pid(webview).await
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = webview;
+        None
+    }
+}
+
+/// Collect active WebView2 runtime process PIDs and their roles (`renderer`, `gpu`, `browser`, `utility`).
+pub async fn get_webview2_process_infos<R: Runtime>(webview: &tauri::Webview<R>) -> Vec<(u32, String)> {
+    #[cfg(target_os = "windows")]
+    {
+        imp::process_infos(webview).await
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = webview;
+        Vec::new()
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     #![allow(unsafe_code)]
@@ -101,13 +151,18 @@ mod imp {
     use webview2_com::{
         take_pwstr,
         Microsoft::Web::WebView2::Win32::{
-            ICoreWebView2, ICoreWebView2Profile7, ICoreWebView2_13,
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+            ICoreWebView2, ICoreWebView2Environment8, ICoreWebView2Profile7, ICoreWebView2_13,
+            ICoreWebView2_3, COREWEBVIEW2_PROCESS_KIND_BROWSER, COREWEBVIEW2_PROCESS_KIND_GPU,
+            COREWEBVIEW2_PROCESS_KIND_PPAPI_PLUGIN, COREWEBVIEW2_PROCESS_KIND_RENDERER,
+            COREWEBVIEW2_PROCESS_KIND_UTILITY, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
         },
+        AddScriptToExecuteOnDocumentCreatedCompletedHandler,
         BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
         ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
-        WebResourceRequestedEventHandler,
+        TrySuspendCompletedHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
     };
+    use tokio::sync::oneshot;
     use windows_core::{BOOL, HSTRING, Interface, PWSTR};
 
     use crate::adblock::AdBlocker;
@@ -131,7 +186,57 @@ mod imp {
                 if let Ok(settings) = core.Settings() {
                     let _ = settings.SetIsScriptEnabled(js_enabled);
                     let _ = settings.SetIsStatusBarEnabled(false);
+                    let _ = settings.SetIsWebMessageEnabled(true);
                 }
+
+                // Alt+Click link interceptor for Avello Peek quick preview without leaving current page.
+                const PEEK_JS: &str = r#"(() => {
+  if (window.__avelloPeekInstalled) return;
+  window.__avelloPeekInstalled = true;
+  document.addEventListener('click', (e) => {
+    if (!e.altKey || e.button !== 0) return;
+    const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!anchor || !anchor.href) return;
+    if (!/^https?:\/\//i.test(anchor.href)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      window.chrome?.webview?.postMessage(JSON.stringify({ type: 'avello-peek', url: anchor.href }));
+    } catch (_) {}
+  }, true);
+})();"#;
+                let _ = core.AddScriptToExecuteOnDocumentCreated(
+                    &HSTRING::from(PEEK_JS),
+                    &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
+                );
+
+                let app_for_msg = app_handle.clone();
+                let tab_id_msg = tab_id.clone();
+                let mut msg_token: i64 = 0;
+                let _ = core.add_WebMessageReceived(
+                    &WebMessageReceivedEventHandler::create(Box::new(move |_sender, args| {
+                        let Some(args) = args else {
+                            return Ok(());
+                        };
+                        let mut msg_pw = PWSTR::null();
+                        if args.TryGetWebMessageAsString(&mut msg_pw).is_ok() {
+                            let raw = take_pwstr(msg_pw);
+                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                                if val.get("type").and_then(|v| v.as_str()) == Some("avello-peek") {
+                                    if let Some(url) = val.get("url").and_then(|v| v.as_str()) {
+                                        let _ = app_for_msg.emit_to(
+                                            "ui",
+                                            "avello-peek-url",
+                                            serde_json::json!({ "url": url, "opener": tab_id_msg }),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut msg_token,
+                );
 
                 // Filter HTTP/HTTPS requests at WebView2 network layer before subresources are fetched.
                 let _ = core.AddWebResourceRequestedFilter(
@@ -450,5 +555,93 @@ mod imp {
                 );
             }
         });
+    }
+
+    pub fn try_suspend<R: Runtime>(webview: &tauri::Webview<R>) {
+        let _ = webview.with_webview(|platform_wv| unsafe {
+            let Ok(core) = platform_wv.controller().CoreWebView2() else {
+                return;
+            };
+            let Ok(core3) = core.cast::<ICoreWebView2_3>() else {
+                return;
+            };
+            let _ = core3.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))));
+        });
+    }
+
+    pub fn resume<R: Runtime>(webview: &tauri::Webview<R>) {
+        let _ = webview.with_webview(|platform_wv| unsafe {
+            let Ok(core) = platform_wv.controller().CoreWebView2() else {
+                return;
+            };
+            let Ok(core3) = core.cast::<ICoreWebView2_3>() else {
+                return;
+            };
+            let _ = core3.Resume();
+        });
+    }
+
+    pub async fn browser_pid<R: Runtime>(webview: &tauri::Webview<R>) -> Option<u32> {
+        let (tx, rx) = oneshot::channel();
+        if webview
+            .with_webview(move |platform_wv| unsafe {
+                let pid = platform_wv
+                    .controller()
+                    .CoreWebView2()
+                    .ok()
+                    .and_then(|core| {
+                        let mut id = 0u32;
+                        core.BrowserProcessId(&mut id).ok()?;
+                        Some(id)
+                    });
+                let _ = tx.send(pid);
+            })
+            .is_err()
+        {
+            return None;
+        }
+        rx.await.ok().flatten()
+    }
+
+    pub async fn process_infos<R: Runtime>(webview: &tauri::Webview<R>) -> Vec<(u32, String)> {
+        let (tx, rx) = oneshot::channel();
+        if webview
+            .with_webview(move |platform_wv| unsafe {
+                let mut out = Vec::new();
+                if let Ok(env8) = platform_wv.environment().cast::<ICoreWebView2Environment8>() {
+                    if let Ok(list) = env8.GetProcessInfos() {
+                        let mut count = 0u32;
+                        let _ = list.Count(&mut count);
+                        for i in 0..count {
+                            if let Ok(info) = list.GetValueAtIndex(i) {
+                                let mut pid = 0i32;
+                                let mut kind = COREWEBVIEW2_PROCESS_KIND_BROWSER;
+                                let _ = info.ProcessId(&mut pid);
+                                let _ = info.Kind(&mut kind);
+                                if pid > 0 {
+                                    let kind_str = if kind == COREWEBVIEW2_PROCESS_KIND_RENDERER {
+                                        "renderer"
+                                    } else if kind == COREWEBVIEW2_PROCESS_KIND_GPU {
+                                        "gpu"
+                                    } else if kind == COREWEBVIEW2_PROCESS_KIND_UTILITY {
+                                        "utility"
+                                    } else if kind == COREWEBVIEW2_PROCESS_KIND_PPAPI_PLUGIN {
+                                        "plugin"
+                                    } else {
+                                        "browser"
+                                    };
+                                    out.push((pid as u32, kind_str.to_string()));
+                                }
+                            }
+                        }
+                    }
+                }
+                let _ = tx.send(out);
+            })
+            .is_err()
+        {
+            return Vec::new();
+        }
+        rx.await.unwrap_or_default()
     }
 }

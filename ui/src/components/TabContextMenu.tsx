@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Copy,
   Columns,
@@ -9,13 +9,18 @@ import {
   Terminal,
   X,
   Layers,
+  Eye,
+  FolderPlus,
+  FolderMinus,
 } from 'lucide-react';
-import { Tab, Workspace } from '../types/browser';
+import { Tab, TabGroup, Workspace } from '../types/browser';
+import { GROUP_COLORS } from '../utils/tabGroups';
 
 interface TabContextMenuProps {
   tab: Tab | null;
   position: { x: number; y: number } | null;
   workspaces: Workspace[];
+  tabGroups?: TabGroup[];
   canSplitWithActive: boolean;
   onCloseMenu: () => void;
   onDuplicateTab: (tabId: string) => void;
@@ -23,6 +28,11 @@ interface TabContextMenuProps {
   onTogglePin: (tabId: string) => void;
   onToggleMute: (tabId: string) => void;
   onSleepTab: (tabId: string) => void;
+  onPeekTab?: (url: string) => void;
+  onAssignGroup?: (tabId: string, groupId: string | undefined) => void;
+  onCreateGroupForTab?: (tabId: string, title: string, color: string) => void;
+  onToggleGroupCollapse?: (groupId: string) => void;
+  onCloseGroup?: (groupId: string) => void;
   onMoveToWorkspace: (tabId: string, workspaceId: string) => void;
   onOpenDevTools: (tabId: string) => void;
   onCloseOtherTabs: (tabId: string) => void;
@@ -33,6 +43,7 @@ export const TabContextMenu: React.FC<TabContextMenuProps> = ({
   tab,
   position,
   workspaces,
+  tabGroups = [],
   canSplitWithActive,
   onCloseMenu,
   onDuplicateTab,
@@ -40,15 +51,25 @@ export const TabContextMenu: React.FC<TabContextMenuProps> = ({
   onTogglePin,
   onToggleMute,
   onSleepTab,
+  onPeekTab,
+  onAssignGroup,
+  onCreateGroupForTab,
+  onToggleGroupCollapse,
+  onCloseGroup,
   onMoveToWorkspace,
   onOpenDevTools,
   onCloseOtherTabs,
   onCloseTab,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [groupTitle, setGroupTitle] = useState('');
+  const [groupColor, setGroupColor] = useState(GROUP_COLORS[0].hex);
 
   useEffect(() => {
     if (!tab || !position) return;
+    setCreatingGroup(false);
+    setGroupTitle('');
     const handleOutside = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         onCloseMenu();
@@ -67,8 +88,14 @@ export const TabContextMenu: React.FC<TabContextMenuProps> = ({
 
   if (!tab || !position) return null;
 
-  const left = Math.min(position.x, Math.max(12, window.innerWidth - 250));
-  const top = Math.min(position.y, Math.max(12, window.innerHeight - 340));
+  const isWeb = tab.url.startsWith('http://') || tab.url.startsWith('https://');
+  const currentGroup = tab.groupId ? tabGroups.find(g => g.id === tab.groupId) : undefined;
+  const wsGroups = tabGroups.filter(
+    g => g.workspace_id === (tab.workspaceId || 'personal') && g.id !== tab.groupId
+  );
+
+  const left = Math.min(position.x, Math.max(12, window.innerWidth - 270));
+  const top = Math.min(position.y, Math.max(12, window.innerHeight - 440));
 
   return (
     <div
@@ -88,6 +115,20 @@ export const TabContextMenu: React.FC<TabContextMenuProps> = ({
         <Copy className="w-3.5 h-3.5" />
         <span>Дублировать вкладку</span>
       </button>
+
+      {isWeb && onPeekTab && (
+        <button
+          type="button"
+          className="avello-context-item"
+          onClick={() => {
+            onPeekTab(tab.url);
+            onCloseMenu();
+          }}
+        >
+          <Eye className="w-3.5 h-3.5" />
+          <span>Быстрый просмотр (Avello Peek)</span>
+        </button>
+      )}
 
       {canSplitWithActive && (
         <button
@@ -139,6 +180,121 @@ export const TabContextMenu: React.FC<TabContextMenuProps> = ({
           <Moon className="w-3.5 h-3.5" />
           <span>Усыпить вкладку (освободить ОЗУ)</span>
         </button>
+      )}
+
+      {/* Tab Grouping Controls */}
+      {(onCreateGroupForTab || onAssignGroup) && (
+        <>
+          <div className="avello-context-divider" />
+          <div className="avello-context-section-title">
+            <FolderPlus className="w-3 h-3" />
+            <span>Группировка вкладок</span>
+          </div>
+
+          {currentGroup ? (
+            <>
+              {onToggleGroupCollapse && (
+                <button
+                  type="button"
+                  className="avello-context-item"
+                  onClick={() => {
+                    onToggleGroupCollapse(currentGroup.id);
+                    onCloseMenu();
+                  }}
+                >
+                  <span className="workspace-dot" style={{ backgroundColor: currentGroup.color }} />
+                  <span>{currentGroup.collapsed ? 'Развернуть группу' : 'Свернуть группу'}</span>
+                </button>
+              )}
+              {onAssignGroup && (
+                <button
+                  type="button"
+                  className="avello-context-item"
+                  onClick={() => {
+                    onAssignGroup(tab.id, undefined);
+                    onCloseMenu();
+                  }}
+                >
+                  <FolderMinus className="w-3.5 h-3.5" />
+                  <span>Убрать из группы «{currentGroup.title}»</span>
+                </button>
+              )}
+              {onCloseGroup && (
+                <button
+                  type="button"
+                  className="avello-context-item danger"
+                  onClick={() => {
+                    onCloseGroup(currentGroup.id);
+                    onCloseMenu();
+                  }}
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Закрыть группу «{currentGroup.title}»</span>
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              {wsGroups.map(g => (
+                <button
+                  key={g.id}
+                  type="button"
+                  className="avello-context-item"
+                  onClick={() => {
+                    onAssignGroup?.(tab.id, g.id);
+                    onCloseMenu();
+                  }}
+                >
+                  <span className="workspace-dot" style={{ backgroundColor: g.color }} />
+                  <span>В группу: {g.title}</span>
+                </button>
+              ))}
+              {creatingGroup ? (
+                <form
+                  className="context-group-form"
+                  onSubmit={e => {
+                    e.preventDefault();
+                    onCreateGroupForTab?.(tab.id, groupTitle.trim() || 'Группа', groupColor);
+                    onCloseMenu();
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="input"
+                    value={groupTitle}
+                    onChange={e => setGroupTitle(e.target.value)}
+                    placeholder="Название группы..."
+                    autoFocus
+                  />
+                  <div className="context-group-colors">
+                    {GROUP_COLORS.map(c => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className={c.hex === groupColor ? 'color-dot active' : 'color-dot'}
+                        style={{ backgroundColor: c.hex }}
+                        onClick={() => setGroupColor(c.hex)}
+                        title={c.label}
+                      />
+                    ))}
+                  </div>
+                  <button type="submit" className="vision-pill-btn sm primary" style={{ width: '100%' }}>
+                    Создать группу
+                  </button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  className="avello-context-item"
+                  onClick={() => setCreatingGroup(true)}
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>Добавить в новую группу</span>
+                </button>
+              )}
+            </>
+          )}
+        </>
       )}
 
       {workspaces.length > 1 && (

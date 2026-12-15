@@ -8,6 +8,7 @@ import {
   Lock,
   Unlock,
   Zap,
+  Activity,
   Globe,
   Clock,
   HardDrive,
@@ -25,6 +26,7 @@ interface StatusBarProps {
   memoryUsage?: number;
   performanceMode?: 'eco' | 'optimal' | 'maximum';
   onOpenPerformance?: () => void;
+  onOpenTaskManager?: () => void;
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
@@ -36,6 +38,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   memoryUsage,
   performanceMode = 'optimal',
   onOpenPerformance,
+  onOpenTaskManager,
 }) => {
   const perfLabel =
     performanceMode === 'maximum'
@@ -70,7 +73,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           ) : (
             <Unlock className="w-3 h-3 text-warning" />
           )}
-          <span className="status-text">{secure ? 'Secure' : 'Not Secure'}</span>
+          <span className="status-text">{secure ? 'Защищено' : 'Не защищено'}</span>
         </div>
 
         {pageTitle && (
@@ -105,14 +108,14 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             className="status-zoom-btn"
             onClick={handleZoomOut}
             disabled={zoom <= 0.3}
-            title="Zoom out (Ctrl+-)"
+            title="Уменьшить масштаб (Ctrl+-)"
           >
             <Minus className="w-3 h-3" />
           </button>
           <button
             className="status-zoom-level"
             onClick={handleZoomReset}
-            title="Reset zoom (Ctrl+0)"
+            title="Сбросить масштаб (Ctrl+0)"
           >
             {Math.round(zoom * 100)}%
           </button>
@@ -120,11 +123,22 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             className="status-zoom-btn"
             onClick={handleZoomIn}
             disabled={zoom >= 3}
-            title="Zoom in (Ctrl+=)"
+            title="Увеличить масштаб (Ctrl+=)"
           >
             <Plus className="w-3 h-3" />
           </button>
         </div>
+
+        {onOpenTaskManager && (
+          <button
+            className="status-perf-btn"
+            onClick={onOpenTaskManager}
+            title="Диспетчер задач (Shift+Esc)"
+          >
+            <Activity className="w-3 h-3" />
+            <span className="status-text">Диспетчер</span>
+          </button>
+        )}
 
         <button
           className={clsx('status-perf-btn', `perf-${performanceMode}`)}

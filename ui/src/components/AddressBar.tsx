@@ -348,7 +348,7 @@ export const AddressBar: React.FC<AddressBarProps> = ({
           onFocus={handleFocus}
           onBlur={handleBlur}
           placeholder="Введите адрес сайта или поисковый запрос..."
-          aria-label="Address and search bar"
+          aria-label="Адресная строка и поиск"
           spellCheck={false}
           autoComplete="off"
         />
@@ -370,7 +370,7 @@ export const AddressBar: React.FC<AddressBarProps> = ({
               setAutofillOpen(v => !v);
             }}
             title={`Автозаполнение Avello Vault (логинов: ${siteCreds.length})`}
-            aria-label="Password autofill"
+            aria-label="Автозаполнение паролей"
           >
             <KeyRound className="w-3.5 h-3.5" />
             <span>{siteCreds.length}</span>
@@ -384,7 +384,7 @@ export const AddressBar: React.FC<AddressBarProps> = ({
             className={clsx('address-bar-icon', readerModeActive && 'text-accent active')}
             onClick={onToggleReaderMode}
             title="Режим чтения (Alt+R)"
-            aria-label="Toggle Reader Mode"
+            aria-label="Переключить режим чтения"
           >
             <BookOpen className="w-4 h-4" />
           </button>
@@ -395,8 +395,8 @@ export const AddressBar: React.FC<AddressBarProps> = ({
           <button
             className={clsx('address-bar-icon', isBookmarked && 'bookmarked')}
             onClick={onAddBookmark}
-            title={isBookmarked ? 'Edit bookmark' : 'Bookmark this page'}
-            aria-label={isBookmarked ? 'Edit bookmark' : 'Bookmark this page'}
+            title={isBookmarked ? 'Редактировать закладку' : 'Добавить в закладки'}
+            aria-label={isBookmarked ? 'Редактировать закладку' : 'Добавить в закладки'}
           >
             {isBookmarked ? (
               <Star className="w-4 h-4 text-warning fill-warning" />
@@ -415,8 +415,8 @@ export const AddressBar: React.FC<AddressBarProps> = ({
                 navigator.clipboard.writeText(tab.url);
               }
             }}
-            title="Copy URL"
-            aria-label="Copy URL"
+            title="Копировать ссылку"
+            aria-label="Копировать ссылку"
           >
             <Copy className="w-4 h-4" />
           </button>
@@ -430,8 +430,8 @@ export const AddressBar: React.FC<AddressBarProps> = ({
               setInputValue('');
               inputRef.current?.focus();
             }}
-            title="Clear"
-            aria-label="Clear input"
+            title="Очистить поле"
+            aria-label="Очистить поле"
           >
             <X className="w-4 h-4" />
           </button>
@@ -498,7 +498,7 @@ export const AddressBar: React.FC<AddressBarProps> = ({
 
       {/* Site Security & Avello Shields Popover */}
       {shieldsOpen && tab && !isInternal && (
-        <div className="shields-popover" role="dialog" aria-label="Avello Shields">
+        <div className="shields-popover" role="dialog" aria-label="Щиты Avello">
           <div className="shields-popover-header">
             <div className="shields-popover-host">
               {shieldsInfo && !shieldsInfo.whitelisted ? (

@@ -1,0 +1,93 @@
+// Settings layout responds to its content width, including high UI scales.
+.vision-settings-window {
+  .vision-settings-sidebar { min-height: 0; box-sizing: border-box; }
+  .vision-settings-canvas { container-type: inline-size; }
+  .vision-sidebar-footer-actions { flex-wrap: wrap; }
+  .vision-sidebar-mini-btn { flex-shrink: 0; }
+  .settings-row {
+    > .settings-row-label { flex: 1 1 220px; }
+    > .settings-row-control { flex-shrink: 0; max-width: 100%; width: min(280px, 100%); }
+    > .vision-switch { flex: 0 0 auto; }
+  }
+  .vision-glass-select, .input { box-sizing: border-box; }
+  select { color-scheme: dark; }
+  .profiles-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 16px; }
+  .profile-card {
+    min-width: 0; padding: 20px; border-radius: 16px;
+    background: var(--bg-secondary); border: 1px solid var(--border-subtle);
+    &.active { border-color: var(--accent); }
+  }
+  .profile-card-header { display: flex; align-items: center; gap: 14px; }
+  .profile-avatar {
+    display: grid; place-items: center; flex: 0 0 48px; height: 48px;
+    border-radius: 14px; color: var(--accent);
+    background: rgba(var(--accent-rgb), 0.12);
+  }
+  .profile-info { min-width: 0; }
+  .profile-name { overflow-wrap: anywhere; font-size: 1rem; margin: 0 0 6px; }
+  .profile-meta { color: var(--text-muted); font-size: 0.82rem; margin: 0; }
+  .profile-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+  .vision-nav-item:focus-visible, .vision-sidebar-mini-btn:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px;
+  }
+}
+
+@container (max-width: 520px) {
+  .settings-row {
+    > .settings-row-control { flex-basis: 100%; width: 100%; }
+    > .settings-row-label { flex-basis: 180px; }
+  }
+  .vision-section-hero { gap: 12px; }
+  .inspector-filter-bar { grid-template-columns: 1fr; }
+}
+
+[data-theme='light'] .vision-settings-window select { color-scheme: light; }
+
+// Keep the settings button reachable when the navigation dock exceeds the window.
+.vision-dock {
+  box-sizing: border-box;
+  min-height: 0;
+  overflow: hidden;
+  > * { flex-shrink: 0; }
+}
+
+.dock-editor {
+  padding: 12px 0;
+  color: var(--text-primary);
+  font-size: 13px;
+  summary { cursor: pointer; font-weight: 600; }
+  summary span { float: right; color: var(--text-secondary); }
+  p { margin: 10px 0; color: var(--text-secondary); }
+  > button { margin-top: 12px; }
+}
+
+.dock-editor-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  border-top: 1px solid var(--border-subtle);
+  > i { width: 22px; text-align: center; color: var(--accent); }
+  > span { flex: 1; }
+  button {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    background: var(--bg-secondary);
+    color: inherit;
+    cursor: pointer;
+    &:hover:enabled { color: var(--accent); }
+    &:disabled { opacity: .25; cursor: default; }
+  }
+  .vision-switch { margin-left: 6px; flex-shrink: 0; }
+}
+
+.vision-dock-nav .vision-dock-item {
+  user-select: none;
+  &.is-drop-target {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    background: color-mix(in srgb, var(--accent) 24%, transparent);
+    cursor: grabbing;
+  }
+}

@@ -1,17 +1,31 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import type { Tab, SplitPaneLayout, Workspace } from '../types/browser';
+import type { Tab, TabGroup, SplitPaneLayout, Workspace } from '../types/browser';
 import { buildSession } from '../utils/session';
 import { useWriter } from './useLibrary';
 
-
-export function useSessionSave(ready: boolean, profileId: string | undefined, tabs: Tab[], activeTabId: string | null,
-  workspaces: Workspace[], activeWorkspaceId: string, splitLayout: SplitPaneLayout | null) {
+export function useSessionSave(
+  ready: boolean,
+  profileId: string | undefined,
+  tabs: Tab[],
+  activeTabId: string | null,
+  workspaces: Workspace[],
+  activeWorkspaceId: string,
+  splitLayout: SplitPaneLayout | null,
+  tabGroups: TabGroup[] = []
+) {
   const last = useRef('');
   const pending = useRef(Promise.resolve());
   const save = useCallback(() => {
     if (!ready || !profileId) return Promise.resolve();
-    const session = buildSession(tabs, activeTabId, workspaces, activeWorkspaceId, splitLayout);
+    const session = buildSession(
+      tabs,
+      activeTabId,
+      workspaces,
+      activeWorkspaceId,
+      splitLayout,
+      tabGroups
+    );
     const key = JSON.stringify(session);
     const task = pending.current.catch(() => {}).then(async () => {
       if (key === last.current) return;
@@ -20,7 +34,7 @@ export function useSessionSave(ready: boolean, profileId: string | undefined, ta
     });
     pending.current = task;
     return task;
-  }, [ready, profileId, tabs, activeTabId, workspaces, activeWorkspaceId, splitLayout]);
+  }, [ready, profileId, tabs, activeTabId, workspaces, activeWorkspaceId, splitLayout, tabGroups]);
   useWriter(save);
   useEffect(() => {
     if (!ready) return;

@@ -32,8 +32,8 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("Avello Browser")]
 [assembly: AssemblyCompany("Avello")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Avello")]
-[assembly: AssemblyVersion("0.2.0.0")]
-[assembly: AssemblyFileVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.3.0.0")]
+[assembly: AssemblyFileVersion("0.3.0.0")]
 
 namespace AvelloSetup
 {
@@ -93,8 +93,9 @@ namespace AvelloSetup
         private const string RepoSlug = "iDominiqe/Avello";
         private const string WebView2BootstrapperUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
         private const string VcRedistX64Url = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
-        private const string UserAgentHeader = "Avello-Setup/0.2.0";
+        private const string UserAgentHeader = "Avello-Setup/0.3.0";
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Avello";
+        private const string RunRegPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
         [DllImport("ntdll.dll", SetLastError = false)]
         private static extern int RtlGetVersion(ref OsVersionInfoExW versionInfo);
@@ -138,12 +139,19 @@ namespace AvelloSetup
         private static string _installDir = GetDefaultInstallDir();
         private static string _cliPackagePath = null;
         private static bool _cliNoLaunch = false;
+        private static bool _cliKeepData = false;
         private static bool _installDone = false;
         private static bool _isBusy = false;
 
         [STAThread]
         public static int Main(string[] args)
         {
+            try
+            {
+                AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
+                AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
+            }
+            catch { }
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072;
 
             bool isSilent = false;
@@ -164,6 +172,8 @@ namespace AvelloSetup
                         isCheckOnly = true;
                     else if (low == "--no-launch")
                         _cliNoLaunch = true;
+                    else if (low == "--keep-data")
+                        _cliKeepData = true;
                     else if (low == "--package" && i + 1 < args.Length)
                         _cliPackagePath = args[++i];
                     else if (low == "--dir" && i + 1 < args.Length)
@@ -1006,54 +1016,478 @@ namespace AvelloSetup
             }
         }
 
+        private static List<string> GetAllAvelloUserDataDirs()
+        {
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string roamingApp = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            string[] candidates = new string[]
+            {
+                Path.Combine(localApp, "avello"),
+                Path.Combine(roamingApp, "avello"),
+                Path.Combine(localApp, "AvelloData"),
+                Path.Combine(roamingApp, "Avello"),
+                Path.Combine(localApp, "browser"),
+                Path.Combine(roamingApp, "browser"),
+                Path.Combine(localApp, "dev.browser.browser"),
+                Path.Combine(roamingApp, "dev.browser.browser")
+            };
+            List<string> unique = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string raw in candidates)
+            {
+                if (string.IsNullOrEmpty(raw)) continue;
+                string full = Path.GetFullPath(raw);
+                if (seen.Add(full)) unique.Add(full);
+            }
+            return unique;
+        }
+
+        private static long ComputeDirSizeBytes(string rootDir)
+        {
+            if (string.IsNullOrEmpty(rootDir) || !Directory.Exists(rootDir)) return 0;
+            long total = 0;
+            try
+            {
+                foreach (string file in Directory.GetFiles(rootDir, "*", SearchOption.AllDirectories))
+                {
+                    try { total += new FileInfo(file).Length; } catch { }
+                }
+            }
+            catch { }
+            return total;
+        }
+
+        private static string FormatSizeMb(long bytes)
+        {
+            double mb = bytes / (1024.0 * 1024.0);
+            if (mb >= 1024.0) return string.Format("{0:0.0} ГБ", mb / 1024.0);
+            return string.Format("{0:0.0} МБ", mb);
+        }
+
+        private static bool ForceDeleteDirectory(string dirPath)
+        {
+            if (string.IsNullOrEmpty(dirPath) || !Directory.Exists(dirPath)) return true;
+            try
+            {
+                foreach (string file in Directory.GetFiles(dirPath, "*", SearchOption.AllDirectories))
+                {
+                    try
+                    {
+                        File.SetAttributes(file, FileAttributes.Normal);
+                        File.Delete(file);
+                    }
+                    catch { }
+                }
+                foreach (string sub in Directory.GetDirectories(dirPath, "*", SearchOption.AllDirectories))
+                {
+                    try { File.SetAttributes(sub, FileAttributes.Normal); } catch { }
+                }
+                Directory.Delete(dirPath, true);
+            }
+            catch { }
+            if (Directory.Exists(dirPath))
+            {
+                try
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", string.Format("/c rmdir /s /q \"{0}\"", dirPath));
+                    psi.WorkingDirectory = Path.GetTempPath();
+                    psi.WindowStyle = ProcessWindowStyle.Hidden;
+                    psi.CreateNoWindow = true;
+                    psi.UseShellExecute = false;
+                    using (Process p = Process.Start(psi))
+                    {
+                        p.WaitForExit(10000);
+                    }
+                }
+                catch { }
+            }
+            return !Directory.Exists(dirPath);
+        }
+
+        private static void PerformUninstall(bool wipeUserData, bool isSilent, Action<string, int> progress)
+        {
+            progress("Завершение процессов Avello и WebView2...", 12);
+            StopRunningAvelloProcesses(true);
+            Thread.Sleep(250);
+
+            progress("Удаление ярлыков и записей реестра Windows...", 32);
+            string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Avello.lnk");
+            string commonDesktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "Avello.lnk");
+            string startMenuDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Avello");
+            string startMenuRootLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Avello.lnk");
+            TryDeleteFile(desktopLnk);
+            TryDeleteFile(commonDesktopLnk);
+            TryDeleteFile(startMenuRootLnk);
+            ForceDeleteDirectory(startMenuDir);
+
+            try { Registry.CurrentUser.DeleteSubKeyTree(UninstallRegPath, false); } catch { }
+            try
+            {
+                using (RegistryKey runKey = Registry.CurrentUser.OpenSubKey(RunRegPath, true))
+                {
+                    if (runKey != null) runKey.DeleteValue("Avello", false);
+                }
+            }
+            catch { }
+
+            List<string> pendingCleanup = new List<string>();
+            if (wipeUserData)
+            {
+                progress("Очистка кэша, истории, профилей и сейфа паролей...", 58);
+                List<string> dataDirs = GetAllAvelloUserDataDirs();
+                foreach (string d in dataDirs)
+                {
+                    if (!Directory.Exists(d)) continue;
+                    // Never delete the install folder inside data loop (handled cleanly below)
+                    if (string.Equals(Path.GetFullPath(d).TrimEnd('\\'), Path.GetFullPath(_installDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (!ForceDeleteDirectory(d))
+                        pendingCleanup.Add(d);
+                }
+
+                // Clean temporary check / cache artifacts
+                try
+                {
+                    string tempRoot = Path.GetTempPath();
+                    ForceDeleteDirectory(Path.Combine(tempRoot, "AvelloSetupCache"));
+                    TryDeleteFile(Path.Combine(tempRoot, "AvelloSetup-check.txt"));
+                    TryDeleteFile(Path.Combine(tempRoot, "AvelloSetup.log"));
+                    foreach (string dir in Directory.GetDirectories(tempRoot, "avello-check-*"))
+                    {
+                        ForceDeleteDirectory(dir);
+                    }
+                }
+                catch { }
+            }
+
+            progress("Удаление файлов программы Avello...", 84);
+            string installDir = Path.GetFullPath(_installDir);
+            string selfExe = Path.GetFullPath(Assembly.GetEntryAssembly().Location);
+            if (Directory.Exists(installDir))
+            {
+                TryDeleteFile(Path.Combine(installDir, "Avello.exe"));
+                TryDeleteFile(Path.Combine(installDir, "browser-app.exe"));
+                TryDeleteFile(Path.Combine(installDir, "WebView2Loader.dll"));
+                TryDeleteFile(Path.Combine(installDir, "Avello.ru.txt"));
+                ForceDeleteDirectory(Path.Combine(installDir, "EBWebView"));
+                ForceDeleteDirectory(Path.Combine(installDir, "Avello.exe.WebView2"));
+
+                string uninstExe = Path.GetFullPath(Path.Combine(installDir, "Uninstall.exe"));
+                if (string.Equals(selfExe, uninstExe, StringComparison.OrdinalIgnoreCase)
+                    || selfExe.StartsWith(installDir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
+                {
+                    pendingCleanup.Add(installDir);
+                }
+                else
+                {
+                    TryDeleteFile(uninstExe);
+                    if (!ForceDeleteDirectory(installDir))
+                        pendingCleanup.Add(installDir);
+                }
+            }
+
+            if (pendingCleanup.Count > 0)
+            {
+                ScheduleSelfCleanup(pendingCleanup);
+            }
+            progress("Avello Browser и все выбранные данные полностью удалены.", 100);
+            if (!isSilent) Thread.Sleep(250);
+        }
+
         private static int RunUninstallFlow(bool isSilent)
         {
             try
             {
-                if (!isSilent)
+                if (isSilent)
                 {
-                    MessageBoxResult ans = MessageBox.Show(
-                        "Удалить Avello Browser с этого компьютера?\n\nВаши профили, закладки и настройки пользователя сохранятся.",
-                        "Удаление Avello Browser",
-                        MessageBoxButton.YesNo,
-                        MessageBoxImage.Question);
-                    if (ans != MessageBoxResult.Yes) return 0;
+                    PerformUninstall(!_cliKeepData, true, delegate { });
+                    return 0;
                 }
 
-                StopRunningAvelloProcesses(true);
-
-                string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Avello.lnk");
-                string startMenuDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Avello");
-                TryDeleteFile(desktopLnk);
-                TryDeleteDirectory(startMenuDir);
-
-                try { Registry.CurrentUser.DeleteSubKeyTree(UninstallRegPath, false); } catch { }
-
-                string installDir = GetDefaultInstallDir();
-                string selfExe = Assembly.GetEntryAssembly().Location;
-                if (Directory.Exists(installDir))
+                if (IsBasicDisplayDriverPresent())
                 {
-                    TryDeleteFile(Path.Combine(installDir, "Avello.exe"));
-                    TryDeleteFile(Path.Combine(installDir, "browser-app.exe"));
-                    TryDeleteFile(Path.Combine(installDir, "WebView2Loader.dll"));
-                    TryDeleteFile(Path.Combine(installDir, "Avello.ru.txt"));
+                    RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
+                }
 
-                    string uninstExe = Path.Combine(installDir, "Uninstall.exe");
-                    if (string.Equals(Path.GetFullPath(selfExe), Path.GetFullPath(uninstExe), StringComparison.OrdinalIgnoreCase))
+                long appBytes = ComputeDirSizeBytes(_installDir);
+                long dataBytes = 0;
+                foreach (string d in GetAllAvelloUserDataDirs())
+                {
+                    if (!string.Equals(Path.GetFullPath(d).TrimEnd('\\'), Path.GetFullPath(_installDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                        dataBytes += ComputeDirSizeBytes(d);
+                }
+
+                string uninstallXaml =
+@"<Window xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+        xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
+        Title='Удаление Avello Browser'
+        Width='620' Height='535'
+        WindowStartupLocation='CenterScreen'
+        WindowStyle='None'
+        AllowsTransparency='True'
+        Background='Transparent'
+        ResizeMode='NoResize'
+        FontFamily='Segoe UI'>
+    <Window.Resources>
+        <Style x:Key='DangerPrimaryButton' TargetType='Button'>
+            <Setter Property='Foreground' Value='#FFFFFF'/>
+            <Setter Property='FontSize' Value='13'/>
+            <Setter Property='FontWeight' Value='SemiBold'/>
+            <Setter Property='Cursor' Value='Hand'/>
+            <Setter Property='Padding' Value='20,10'/>
+            <Setter Property='BorderThickness' Value='1'/>
+            <Setter Property='BorderBrush' Value='#55FFFFFF'/>
+            <Setter Property='Template'>
+                <Setter.Value>
+                    <ControlTemplate TargetType='Button'>
+                        <Border x:Name='Bd' CornerRadius='14' Padding='{TemplateBinding Padding}'
+                                BorderBrush='{TemplateBinding BorderBrush}'
+                                BorderThickness='{TemplateBinding BorderThickness}'>
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
+                                    <GradientStop Color='#FFF43F5E' Offset='0'/>
+                                    <GradientStop Color='#FFEC4899' Offset='0.55'/>
+                                    <GradientStop Color='#FFA855F7' Offset='1'/>
+                                </LinearGradientBrush>
+                            </Border.Background>
+                            <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property='IsMouseOver' Value='True'>
+                                <Setter TargetName='Bd' Property='Opacity' Value='0.9'/>
+                            </Trigger>
+                            <Trigger Property='IsEnabled' Value='False'>
+                                <Setter TargetName='Bd' Property='Opacity' Value='0.45'/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key='GhostBtn' TargetType='Button'>
+            <Setter Property='Foreground' Value='#E2E8F0'/>
+            <Setter Property='FontSize' Value='12.5'/>
+            <Setter Property='FontWeight' Value='SemiBold'/>
+            <Setter Property='Cursor' Value='Hand'/>
+            <Setter Property='Padding' Value='16,10'/>
+            <Setter Property='Background' Value='#18FFFFFF'/>
+            <Setter Property='BorderBrush' Value='#2EFFFFFF'/>
+            <Setter Property='BorderThickness' Value='1'/>
+            <Setter Property='Template'>
+                <Setter.Value>
+                    <ControlTemplate TargetType='Button'>
+                        <Border x:Name='Bd' CornerRadius='13' Padding='{TemplateBinding Padding}'
+                                Background='{TemplateBinding Background}'
+                                BorderBrush='{TemplateBinding BorderBrush}'
+                                BorderThickness='{TemplateBinding BorderThickness}'>
+                            <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property='IsMouseOver' Value='True'>
+                                <Setter TargetName='Bd' Property='Background' Value='#2BFFFFFF'/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key='VisionSwitch' TargetType='CheckBox'>
+            <Setter Property='Foreground' Value='#F1F5F9'/>
+            <Setter Property='FontSize' Value='12.5'/>
+            <Setter Property='Cursor' Value='Hand'/>
+            <Setter Property='Template'>
+                <Setter.Value>
+                    <ControlTemplate TargetType='CheckBox'>
+                        <StackPanel Orientation='Horizontal' Background='Transparent'>
+                            <Border x:Name='Track' Width='36' Height='20' CornerRadius='10'
+                                    Background='#26FFFFFF' BorderBrush='#34FFFFFF' BorderThickness='1'
+                                    VerticalAlignment='Center' Margin='0,0,10,0'>
+                                <Border x:Name='Thumb' Width='14' Height='14' CornerRadius='7'
+                                        Background='#E2E8F0' HorizontalAlignment='Left' Margin='2,0,2,0'/>
+                            </Border>
+                            <ContentPresenter VerticalAlignment='Center'/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property='IsChecked' Value='True'>
+                                <Setter TargetName='Track' Property='BorderBrush' Value='#88FB7185'/>
+                                <Setter TargetName='Track' Property='Background'>
+                                    <Setter.Value>
+                                        <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
+                                            <GradientStop Color='#FFF43F5E' Offset='0'/>
+                                            <GradientStop Color='#FFA855F7' Offset='1'/>
+                                        </LinearGradientBrush>
+                                    </Setter.Value>
+                                </Setter>
+                                <Setter TargetName='Thumb' Property='HorizontalAlignment' Value='Right'/>
+                                <Setter TargetName='Thumb' Property='Background' Value='#FFFFFF'/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Border CornerRadius='24' Margin='14' BorderThickness='1.3'>
+        <Border.Background>
+            <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
+                <GradientStop Color='#F5090D19' Offset='0'/>
+                <GradientStop Color='#F515162B' Offset='0.6'/>
+                <GradientStop Color='#F50A1220' Offset='1'/>
+            </LinearGradientBrush>
+        </Border.Background>
+        <Border.BorderBrush>
+            <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
+                <GradientStop Color='#66FFFFFF' Offset='0'/>
+                <GradientStop Color='#55F43F5E' Offset='0.5'/>
+                <GradientStop Color='#66A855F7' Offset='1'/>
+            </LinearGradientBrush>
+        </Border.BorderBrush>
+        <Border.Effect>
+            <DropShadowEffect BlurRadius='28' ShadowDepth='6' Opacity='0.7' Color='#000000'/>
+        </Border.Effect>
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height='Auto'/>
+                <RowDefinition Height='*'/>
+                <RowDefinition Height='Auto'/>
+            </Grid.RowDefinitions>
+
+            <Border x:Name='UHeader' Background='Transparent' Padding='24,20,20,12'>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width='*'/>
+                        <ColumnDefinition Width='Auto'/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock Text='Удаление Avello Browser' Foreground='#FFFFFF' FontSize='20' FontWeight='Bold'/>
+                        <TextBlock Text='Полное удаление браузера без остаточных файлов и кэша' Foreground='#94A3B8' FontSize='12' Margin='0,4,0,0'/>
+                    </StackPanel>
+                    <Button x:Name='UBtnClose' Grid.Column='1' Content='✕' Style='{StaticResource GhostBtn}' Padding='10,6'/>
+                </Grid>
+            </Border>
+
+            <StackPanel Grid.Row='1' Margin='24,6,24,10'>
+                <Border CornerRadius='14' Background='#12FFFFFF' BorderBrush='#22FFFFFF' BorderThickness='1' Padding='16,12' Margin='0,0,0,10'>
+                    <StackPanel>
+                        <TextBlock Text='ЧТО БУДЕТ УДАЛЕНО' Foreground='#94A3B8' FontSize='10.5' FontWeight='Bold' Margin='0,0,0,8'/>
+                        <TextBlock x:Name='UTxtAppLine' Foreground='#F8FAFC' FontSize='12.5' Margin='0,0,0,4'/>
+                        <TextBlock x:Name='UTxtDataLine' Foreground='#CBD5E1' FontSize='12.5' Margin='0,0,0,4'/>
+                        <TextBlock Text='• Ярлыки на рабочем столе и в меню Пуск, запись автозапуска и реестр' Foreground='#94A3B8' FontSize='12'/>
+                    </StackPanel>
+                </Border>
+
+                <Border CornerRadius='14' Background='#18F43F5E' BorderBrush='#3CF43F5E' BorderThickness='1' Padding='14,12' Margin='0,0,0,14'>
+                    <CheckBox x:Name='UChkWipeData' Style='{StaticResource VisionSwitch}' IsChecked='True'
+                              Content='Удалить весь кэш, профили, расширения, историю и сохранённые пароли'/>
+                </Border>
+
+                <Grid Margin='2,0,2,6'>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width='*'/>
+                        <ColumnDefinition Width='Auto'/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name='UTxtStatus' Text='Готово к удалению Avello Browser.' Foreground='#E2E8F0' FontSize='12.5'/>
+                    <TextBlock x:Name='UTxtPercent' Grid.Column='1' Text='0%' Foreground='#FB7185' FontSize='12.5' FontWeight='Bold'/>
+                </Grid>
+                <Border CornerRadius='6' Height='10' Background='#1AFFFFFF' BorderBrush='#28FFFFFF' BorderThickness='1' ClipToBounds='True'>
+                    <ProgressBar x:Name='UProgress' Minimum='0' Maximum='100' Value='0' Background='Transparent' BorderThickness='0'>
+                        <ProgressBar.Foreground>
+                            <LinearGradientBrush StartPoint='0,0' EndPoint='1,0'>
+                                <GradientStop Color='#FFF43F5E' Offset='0'/>
+                                <GradientStop Color='#FFA855F7' Offset='1'/>
+                            </LinearGradientBrush>
+                        </ProgressBar.Foreground>
+                    </ProgressBar>
+                </Border>
+            </StackPanel>
+
+            <Border Grid.Row='2' Padding='24,14,24,18' BorderBrush='#18FFFFFF' BorderThickness='0,1,0,0' Background='#08FFFFFF'>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width='Auto'/>
+                        <ColumnDefinition Width='*'/>
+                        <ColumnDefinition Width='Auto'/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name='UBtnCancel' Content='Отмена' Style='{StaticResource GhostBtn}'/>
+                    <Button x:Name='UBtnRemove' Grid.Column='2' Content='Удалить Avello' Style='{StaticResource DangerPrimaryButton}' MinWidth='180'/>
+                </Grid>
+            </Border>
+        </Grid>
+    </Border>
+</Window>";
+
+                Application app = new Application();
+                Window uwin = (Window)XamlReader.Parse(uninstallXaml);
+                Border uHeader = (Border)uwin.FindName("UHeader");
+                Button uBtnClose = (Button)uwin.FindName("UBtnClose");
+                Button uBtnCancel = (Button)uwin.FindName("UBtnCancel");
+                Button uBtnRemove = (Button)uwin.FindName("UBtnRemove");
+                TextBlock uTxtAppLine = (TextBlock)uwin.FindName("UTxtAppLine");
+                TextBlock uTxtDataLine = (TextBlock)uwin.FindName("UTxtDataLine");
+                CheckBox uChkWipe = (CheckBox)uwin.FindName("UChkWipeData");
+                TextBlock uTxtStatus = (TextBlock)uwin.FindName("UTxtStatus");
+                TextBlock uTxtPct = (TextBlock)uwin.FindName("UTxtPercent");
+                ProgressBar uProg = (ProgressBar)uwin.FindName("UProgress");
+
+                uTxtAppLine.Text = string.Format("• Программа Avello ({0}): {1}", _installDir, FormatSizeMb(appBytes));
+                uTxtDataLine.Text = string.Format("• Кэш WebView2, профили и сейф паролей: {0}", FormatSizeMb(dataBytes));
+
+                uHeader.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+                {
+                    if (e.LeftButton == MouseButtonState.Pressed) uwin.DragMove();
+                };
+                uBtnClose.Click += delegate { uwin.Close(); };
+                uBtnCancel.Click += delegate { uwin.Close(); };
+
+                bool done = false;
+                uBtnRemove.Click += delegate
+                {
+                    if (done)
                     {
-                        ScheduleSelfCleanup(installDir);
+                        uwin.Close();
+                        return;
                     }
-                    else
-                    {
-                        TryDeleteFile(uninstExe);
-                        TryDeleteDirectory(installDir);
-                    }
-                }
+                    bool wipe = uChkWipe.IsChecked == true;
+                    uBtnRemove.IsEnabled = false;
+                    uBtnCancel.IsEnabled = false;
+                    uChkWipe.IsEnabled = false;
 
-                if (!isSilent)
-                {
-                    MessageBox.Show("Avello Browser успешно удалён.", "Удаление завершено", MessageBoxButton.OK, MessageBoxImage.Information);
-                }
+                    Thread w = new Thread(delegate()
+                    {
+                        try
+                        {
+                            PerformUninstall(wipe, false, delegate(string msg, int pct)
+                            {
+                                uwin.Dispatcher.Invoke(delegate
+                                {
+                                    uTxtStatus.Text = msg;
+                                    uProg.Value = pct;
+                                    uTxtPct.Text = pct + "%";
+                                });
+                            });
+                            done = true;
+                            uwin.Dispatcher.Invoke(delegate
+                            {
+                                uBtnRemove.Content = "Готово — Закрыть";
+                                uBtnRemove.IsEnabled = true;
+                            });
+                        }
+                        catch (Exception ex)
+                        {
+                            uwin.Dispatcher.Invoke(delegate
+                            {
+                                MessageBox.Show(uwin, "Ошибка удаления: " + ex.Message, "Удаление Avello Browser", MessageBoxButton.OK, MessageBoxImage.Error);
+                                uBtnRemove.IsEnabled = true;
+                                uBtnCancel.IsEnabled = true;
+                            });
+                        }
+                    });
+                    w.IsBackground = true;
+                    w.Start();
+                };
+
+                app.Run(uwin);
                 return 0;
             }
             catch (Exception ex)
@@ -1114,17 +1548,17 @@ namespace AvelloSetup
             // 3. Acquire Avello package (local ZIP or Cloud ZIP from GitHub Releases)
             if (!isSilent) SetStatus("Получение пакета Avello Browser...", 50);
             string zipPath = null;
-            string releaseVersion = "0.2.0";
+            string releaseVersion = "0.3.0";
 
             if (!string.IsNullOrEmpty(_cliPackagePath) && File.Exists(_cliPackagePath))
             {
                 zipPath = _cliPackagePath;
-                releaseVersion = ExtractVersionFromFilename(zipPath, "0.2.0");
+                releaseVersion = ExtractVersionFromFilename(zipPath, "0.3.0");
             }
             else if (!string.IsNullOrEmpty(_state.LocalPackageZip) && File.Exists(_state.LocalPackageZip))
             {
                 zipPath = _state.LocalPackageZip;
-                releaseVersion = ExtractVersionFromFilename(zipPath, "0.2.0");
+                releaseVersion = ExtractVersionFromFilename(zipPath, "0.3.0");
                 string localSums = Path.Combine(Path.GetDirectoryName(zipPath), "SHA256SUMS.txt");
                 if (File.Exists(localSums))
                 {
@@ -1139,7 +1573,7 @@ namespace AvelloSetup
                 if (rel == null || (string.IsNullOrEmpty(rel.ZipUrl) && string.IsNullOrEmpty(rel.LegacySetupUrl)))
                     throw new Exception("На GitHub (" + RepoSlug + ") не найден релизный пакет Avello.");
 
-                releaseVersion = string.IsNullOrEmpty(rel.Version) ? "0.2.0" : rel.Version;
+                releaseVersion = string.IsNullOrEmpty(rel.Version) ? "0.3.0" : rel.Version;
                 if (!string.IsNullOrEmpty(rel.ZipUrl))
                 {
                     string dlZip = Path.Combine(tempDir, rel.ZipName);
@@ -1222,16 +1656,25 @@ namespace AvelloSetup
                 if (!isSilent) SetStatus("Настройка ярлыков и интеграции с Windows...", 95);
                 string deskLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Avello.lnk");
                 if (makeDesktop)
-                    CreateShortcut(deskLnk, installedExe, "Avello — быстрый VisionOS-браузер");
+                    CreateShortcut(deskLnk, installedExe, "Avello — быстрый VisionOS-браузер", null);
                 else if (!isSilent)
                     TryDeleteFile(deskLnk);
 
                 string smDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Avello");
                 string smLnk = Path.Combine(smDir, "Avello.lnk");
+                string smUninstLnk = Path.Combine(smDir, "Удалить Avello.lnk");
+                string uninstTarget = Path.Combine(_installDir, "Uninstall.exe");
                 if (makeStartMenu)
-                    CreateShortcut(smLnk, installedExe, "Avello — быстрый VisionOS-браузер");
+                {
+                    CreateShortcut(smLnk, installedExe, "Avello — быстрый VisionOS-браузер", null);
+                    if (File.Exists(uninstTarget))
+                        CreateShortcut(smUninstLnk, uninstTarget, "Полное удаление Avello Browser", "--uninstall");
+                }
                 else if (!isSilent)
+                {
                     TryDeleteFile(smLnk);
+                    TryDeleteFile(smUninstLnk);
+                }
             }
 
             if (!isSilent) SetStatus("Avello Browser v" + releaseVersion + " успешно установлен!", 100);
@@ -1304,6 +1747,35 @@ namespace AvelloSetup
                 catch { }
                 p.Dispose();
             }
+
+            // Terminate child WebView2 processes holding locks on Avello data/cache dirs
+            try
+            {
+                using (ManagementObjectSearcher wvSearch = new ManagementObjectSearcher(
+                    "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='msedgewebview2.exe'"))
+                {
+                    foreach (ManagementObject obj in wvSearch.Get())
+                    {
+                        string cmdLine = Convert.ToString(obj["CommandLine"] ?? "").ToLowerInvariant();
+                        if (cmdLine.Contains(@"\avello\")
+                            || cmdLine.Contains(@"\dev.browser.browser\")
+                            || cmdLine.Contains(Path.GetFullPath(_installDir).ToLowerInvariant()))
+                        {
+                            try
+                            {
+                                int pid = Convert.ToInt32(obj["ProcessId"]);
+                                using (Process wvProc = Process.GetProcessById(pid))
+                                {
+                                    wvProc.Kill();
+                                    wvProc.WaitForExit(2000);
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
         }
 
         private static void RegisterUninstallEntry(string installDir, string exePath, string uninstallExe, string version)
@@ -1760,7 +2232,7 @@ namespace AvelloSetup
             }
         }
 
-        private static void CreateShortcut(string shortcutPath, string targetPath, string description)
+        private static void CreateShortcut(string shortcutPath, string targetPath, string description, string arguments)
         {
             string dir = Path.GetDirectoryName(shortcutPath);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -1774,6 +2246,8 @@ namespace AvelloSetup
                 object lnk = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { shortcutPath });
                 Type lnkType = lnk.GetType();
                 lnkType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, lnk, new object[] { targetPath });
+                if (!string.IsNullOrEmpty(arguments))
+                    lnkType.InvokeMember("Arguments", BindingFlags.SetProperty, null, lnk, new object[] { arguments });
                 lnkType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, lnk, new object[] { Path.GetDirectoryName(targetPath) });
                 lnkType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, lnk, new object[] { targetPath + ",0" });
                 lnkType.InvokeMember("Description", BindingFlags.SetProperty, null, lnk, new object[] { description });
@@ -1788,7 +2262,7 @@ namespace AvelloSetup
 
         private static void TryDeleteFile(string path)
         {
-            try { if (File.Exists(path)) File.Delete(path); } catch { }
+            try { if (File.Exists(path)) { File.SetAttributes(path, FileAttributes.Normal); File.Delete(path); } } catch { }
         }
 
         private static void TryDeleteDirectory(string path)
@@ -1796,12 +2270,24 @@ namespace AvelloSetup
             try { if (Directory.Exists(path)) Directory.Delete(path, true); } catch { }
         }
 
-        private static void ScheduleSelfCleanup(string installDir)
+        private static void ScheduleSelfCleanup(List<string> cleanupDirs)
         {
             try
             {
-                string cmdArgs = string.Format("/c ping 127.0.0.1 -n 3 > nul & rmdir /s /q \"{0}\"", installDir);
-                ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", cmdArgs);
+                if (cleanupDirs == null || cleanupDirs.Count == 0) return;
+                StringBuilder cmds = new StringBuilder();
+                cmds.Append("/c ping 127.0.0.1 -n 3 > nul");
+                foreach (string d in cleanupDirs)
+                {
+                    if (string.IsNullOrWhiteSpace(d)) continue;
+                    cmds.Append(" & if exist \"");
+                    cmds.Append(d.Replace("\"", ""));
+                    cmds.Append("\" rmdir /s /q \"");
+                    cmds.Append(d.Replace("\"", ""));
+                    cmds.Append("\"");
+                }
+                ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", cmds.ToString());
+                psi.WorkingDirectory = Path.GetTempPath();
                 psi.WindowStyle = ProcessWindowStyle.Hidden;
                 psi.CreateNoWindow = true;
                 psi.UseShellExecute = false;

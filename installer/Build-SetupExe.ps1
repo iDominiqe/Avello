@@ -1,4 +1,4 @@
-# Compiles the lightweight standalone cloud setup executable (AvelloSetup.exe)
+# Compiles the single standalone cloud installer executable (AvelloSetup.exe)
 # using Windows' built-in .NET Framework 4.x C# compiler with zero external dependencies.
 [CmdletBinding()]
 param(
@@ -9,10 +9,16 @@ $ErrorActionPreference = 'Stop'
 $installerDir = $PSScriptRoot
 $repoRoot = Split-Path -Parent $installerDir
 $sourceCs = Join-Path $installerDir 'AvelloSetup.cs'
+$manifestPath = Join-Path $installerDir 'AvelloSetup.manifest'
 $iconPath = Join-Path $repoRoot 'ui\src-tauri\icons\icon.ico'
 
 if (-not $OutputPath) {
     $OutputPath = Join-Path $installerDir 'AvelloSetup.exe'
+}
+
+$parentDir = Split-Path -Parent $OutputPath
+if ($parentDir -and -not (Test-Path -LiteralPath $parentDir)) {
+    New-Item -Path $parentDir -ItemType Directory -Force | Out-Null
 }
 
 $fxDir = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
@@ -25,9 +31,12 @@ $wpfDir = Join-Path $fxDir 'WPF'
 $refs = @(
     "$fxDir\System.dll",
     "$fxDir\System.Core.dll",
+    "$fxDir\System.IO.Compression.dll",
+    "$fxDir\System.IO.Compression.FileSystem.dll",
     "$fxDir\System.Management.dll",
     "$fxDir\System.Net.Http.dll",
     "$fxDir\System.Web.Extensions.dll",
+    "$fxDir\System.Windows.Forms.dll",
     "$fxDir\System.Xaml.dll",
     "$fxDir\System.Xml.dll",
     "$wpfDir\PresentationCore.dll",
@@ -42,6 +51,9 @@ $argsList = @(
     '/optimize+',
     "/out:$OutputPath"
 )
+if (Test-Path -LiteralPath $manifestPath) {
+    $argsList += "/win32manifest:$manifestPath"
+}
 if (Test-Path -LiteralPath $iconPath) {
     $argsList += "/win32icon:$iconPath"
 }

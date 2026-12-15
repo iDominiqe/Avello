@@ -142,12 +142,12 @@ cargo run -p browser-app
 ### Building for Windows x64
 
 ```bash
-npm --prefix ui run tauri -- build --bundles nsis
+npm --prefix ui run tauri -- build --no-bundle
 ```
 
-The installer is generated in `target/release/bundle/nsis/`. Run `./installer/Package-Windows.ps1` in PowerShell after a successful build to collect the installer, standalone ZIP and SHA-256 manifest in `dist/Avello-<version>/`. Use `-OutputDirectory` for another build of the same version.
+Run `./installer/Package-Windows.ps1 -Force` in PowerShell after a successful build to collect the single installer (`AvelloSetup.exe`), ZIP package (`Avello_<version>_x64.zip`), and `SHA256SUMS.txt` in `dist/Avello-<version>/`. Use `-OutputDirectory` for another build of the same version.
 
-To rebuild the lightweight cloud installer ([`installer/AvelloSetup.exe`](installer/AvelloSetup.exe)) that checks local drivers, WebView2, and VC++ x64 dependencies before downloading the latest release from GitHub:
+To rebuild only the lightweight cloud installer ([`installer/AvelloSetup.exe`](installer/AvelloSetup.exe)) that checks Windows OS, local drivers, WebView2, and VC++ x64 dependencies before downloading the latest release from GitHub:
 
 ```powershell
 ./installer/Build-SetupExe.ps1
@@ -240,7 +240,7 @@ The startup check uses a fresh temporary profile and hidden WebView2 window. It 
 ## 📦 Distribution
 
 ### Platform Targets
-The current release configuration builds a Windows NSIS installer. For a standalone Windows archive, place `WebView2Loader.dll` alongside the executable. The WebView2 Runtime must be installed. Both distributions use the same Windows user profile.
+Releases ship a single Windows x64 installer (`AvelloSetup.exe`) backed by the verified ZIP payload (`Avello_<version>_x64.zip`). For manual standalone extraction, keep `WebView2Loader.dll` alongside `Avello.exe`. Both installation methods share the same Windows user profile.
 
 ### Signing
 Configure in `ui/src-tauri/tauri.conf.json`:

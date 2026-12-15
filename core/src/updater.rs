@@ -326,7 +326,7 @@ impl<R: Runtime> UpdateManager<R> {
         let asset_name = info
             .asset_name
             .clone()
-            .unwrap_or_else(|| format!("Avello_{}_x64-setup.exe", info.latest_version));
+            .unwrap_or_else(|| "AvelloSetup.exe".to_string());
 
         if let Some(ref telemetry) = self.telemetry {
             telemetry.inspect_request(
@@ -651,18 +651,18 @@ mod tests {
     fn test_pick_windows_installer_asset() {
         let assets = vec![
             GithubAsset {
-                name: "Avello_0.2.0_x64-setup.exe".into(),
-                browser_download_url: "https://example.com/setup.exe".into(),
-                size: 12345,
+                name: "AvelloSetup.exe".into(),
+                browser_download_url: "https://example.com/AvelloSetup.exe".into(),
+                size: 140000,
             },
             GithubAsset {
-                name: "Avello_0.2.0_x64.msi".into(),
-                browser_download_url: "https://example.com/setup.msi".into(),
-                size: 12345,
+                name: "Avello_0.2.0_x64.zip".into(),
+                browser_download_url: "https://example.com/Avello_0.2.0_x64.zip".into(),
+                size: 9000000,
             },
         ];
         let picked = pick_windows_installer_asset(&assets).unwrap();
-        assert_eq!(picked.name, "Avello_0.2.0_x64-setup.exe");
+        assert_eq!(picked.name, "AvelloSetup.exe");
     }
 
     #[test]

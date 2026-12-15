@@ -1,13 +1,14 @@
-// Avello Browser — Lightweight Cloud Setup & Dependency/Driver Wizard
+// Avello Browser — Single VisionOS Cloud Installer, Driver Checker & Updater
 // Compiled to standalone Windows x64 executable (AvelloSetup.exe) with .NET Framework 4.x (C# 5).
-// Checks OS, local GPU/Display/DirectX/Audio/Network drivers, WebView2 Runtime, VC++ 2015-2022 x64,
-// installs missing runtimes, cloud-downloads Avello from GitHub Releases (with SHA-256 verification),
-// and runs installation cleanly without any .bat or console window.
+// Fixes OS detection (via embedded Win10/11 manifest + RtlGetVersion + Registry), prevents self-relaunch,
+// checks GPU/DXGI/Audio drivers + WebView2 + VC++ x64, cloud-downloads verified release archive from GitHub,
+// supports GUI install, silent update (/S), headless self-check (--check), local package (--package), and uninstall (--uninstall).
 
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Management;
 using System.Net;
 using System.Net.NetworkInformation;
@@ -26,8 +27,8 @@ using System.Windows.Markup;
 using System.Windows.Media;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("Avello Browser Online Setup")]
-[assembly: AssemblyDescription("Lightweight Cloud Installer & Driver/Dependency Wizard for Avello Browser")]
+[assembly: AssemblyTitle("Avello Browser Setup")]
+[assembly: AssemblyDescription("Single VisionOS Cloud Installer & System Checker for Avello Browser")]
 [assembly: AssemblyProduct("Avello Browser")]
 [assembly: AssemblyCompany("Avello")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Avello")]
@@ -36,26 +37,55 @@ using Microsoft.Win32;
 
 namespace AvelloSetup
 {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    internal struct OsVersionInfoExW
+    {
+        public int dwOSVersionInfoSize;
+        public int dwMajorVersion;
+        public int dwMinorVersion;
+        public int dwBuildNumber;
+        public int dwPlatformId;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string szCSDVersion;
+        public ushort wServicePackMajor;
+        public ushort wServicePackMinor;
+        public ushort wSuiteMask;
+        public byte wProductType;
+        public byte wReserved;
+    }
+
     internal class CheckState
     {
         public bool OsOk;
+        public int OsMajor;
+        public int OsBuild;
+        public string OsDisplayName = "";
         public bool DriversOk;
         public bool DriversWarn;
-        public bool WebView2Ok;
-        public bool VcRedistOk;
-        public bool NetOk;
-        public bool DiskOk;
         public string GpuSummary = "";
         public string DriverDetail = "";
+        public bool WebView2Ok;
+        public string WebView2Version = "";
+        public bool VcRedistOk;
+        public string VcRedistVersion = "";
+        public bool NetOk;
+        public bool DiskOk;
+        public double FreeDiskGb;
+        public string LocalPackageZip = "";
+        public ReleaseAssetInfo CloudRelease = null;
     }
 
     internal class ReleaseAssetInfo
     {
         public string TagName = "";
-        public string SetupUrl = "";
-        public string SetupName = "";
+        public string Version = "";
+        public string ZipUrl = "";
+        public string ZipName = "";
+        public long ZipSize = 0;
+        public string LegacySetupUrl = "";
+        public string LegacySetupName = "";
+        public long LegacySetupSize = 0;
         public string SumsUrl = "";
-        public long SetupSize = 0;
     }
 
     public static class Program
@@ -63,12 +93,21 @@ namespace AvelloSetup
         private const string RepoSlug = "iDominiqe/Avello";
         private const string WebView2BootstrapperUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
         private const string VcRedistX64Url = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
-        private const string UserAgentHeader = "Avello-Online-Setup/0.2.0";
+        private const string UserAgentHeader = "Avello-Setup/0.2.0";
+        private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Avello";
+
+        [DllImport("ntdll.dll", SetLastError = false)]
+        private static extern int RtlGetVersion(ref OsVersionInfoExW versionInfo);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool AttachConsole(int dwProcessId);
 
         private static Window _window;
         private static Button _btnRecheck;
         private static Button _btnDrivers;
+        private static Button _btnBrowse;
         private static Button _btnInstall;
+        private static TextBlock _txtVersionPill;
         private static TextBlock _txtOsDetail;
         private static Border _badgeOs;
         private static TextBlock _txtOsBadge;
@@ -84,6 +123,7 @@ namespace AvelloSetup
         private static TextBlock _txtNetDetail;
         private static Border _badgeNet;
         private static TextBlock _txtNetBadge;
+        private static TextBlock _txtInstallPath;
         private static CheckBox _chkDeps;
         private static CheckBox _chkDesktop;
         private static CheckBox _chkStartMenu;
@@ -95,13 +135,65 @@ namespace AvelloSetup
 
         private static readonly CheckState _state = new CheckState();
         private static readonly BrushConverter _brushConv = new BrushConverter();
+        private static string _installDir = GetDefaultInstallDir();
+        private static string _cliPackagePath = null;
+        private static bool _cliNoLaunch = false;
         private static bool _installDone = false;
         private static bool _isBusy = false;
 
         [STAThread]
-        public static void Main()
+        public static int Main(string[] args)
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072;
+
+            bool isSilent = false;
+            bool isUninstall = false;
+            bool isCheckOnly = false;
+
+            if (args != null)
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    string a = (args[i] ?? "").Trim();
+                    string low = a.ToLowerInvariant();
+                    if (low == "/s" || low == "-s" || low == "--silent" || low == "/silent")
+                        isSilent = true;
+                    else if (low == "--uninstall" || low == "/uninstall")
+                        isUninstall = true;
+                    else if (low == "--check" || low == "/check")
+                        isCheckOnly = true;
+                    else if (low == "--no-launch")
+                        _cliNoLaunch = true;
+                    else if (low == "--package" && i + 1 < args.Length)
+                        _cliPackagePath = args[++i];
+                    else if (low == "--dir" && i + 1 < args.Length)
+                        _installDir = args[++i];
+                }
+            }
+
+            if (isCheckOnly)
+            {
+                AttachConsole(-1);
+                RunDiagnosticChecks(true);
+                string report = BuildCheckReport();
+                Console.WriteLine(report);
+                try
+                {
+                    File.WriteAllText(Path.Combine(Path.GetTempPath(), "AvelloSetup-check.txt"), report, Encoding.UTF8);
+                }
+                catch { }
+                return _state.OsOk ? 0 : 2;
+            }
+
+            if (isUninstall)
+            {
+                return RunUninstallFlow(isSilent);
+            }
+
+            if (isSilent)
+            {
+                return RunSilentInstallFlow();
+            }
 
             // Use software rendering for the wizard if display driver is missing or basic
             if (IsBasicDisplayDriverPresent())
@@ -113,6 +205,25 @@ namespace AvelloSetup
             _window = BuildWindow();
             _window.ContentRendered += delegate { RunChecksAsync(); };
             app.Run(_window);
+            return 0;
+        }
+
+        private static string GetDefaultInstallDir()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(UninstallRegPath))
+                {
+                    if (k != null)
+                    {
+                        string existing = Convert.ToString(k.GetValue("InstallLocation") ?? "").Trim().Trim('"');
+                        if (!string.IsNullOrEmpty(existing) && Directory.Exists(existing))
+                            return existing;
+                    }
+                }
+            }
+            catch { }
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Avello");
         }
 
         private static Window BuildWindow()
@@ -121,7 +232,7 @@ namespace AvelloSetup
 @"<Window xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
         xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
         Title='Установка Avello Browser'
-        Width='670' Height='665'
+        Width='700' Height='735'
         WindowStartupLocation='CenterScreen'
         WindowStyle='None'
         AllowsTransparency='True'
@@ -129,17 +240,61 @@ namespace AvelloSetup
         ResizeMode='NoResize'
         FontFamily='Segoe UI'>
     <Window.Resources>
-        <Style x:Key='PillButton' TargetType='Button'>
-            <Setter Property='Foreground' Value='#F8FAFC'/>
-            <Setter Property='FontSize' Value='13'/>
+        <Style x:Key='GlassPrimaryButton' TargetType='Button'>
+            <Setter Property='Foreground' Value='#FFFFFF'/>
+            <Setter Property='FontSize' Value='13.5'/>
             <Setter Property='FontWeight' Value='SemiBold'/>
             <Setter Property='Cursor' Value='Hand'/>
-            <Setter Property='Padding' Value='18,10'/>
-            <Setter Property='BorderThickness' Value='0'/>
+            <Setter Property='Padding' Value='22,11'/>
+            <Setter Property='BorderThickness' Value='1'/>
+            <Setter Property='BorderBrush' Value='#55FFFFFF'/>
             <Setter Property='Template'>
                 <Setter.Value>
                     <ControlTemplate TargetType='Button'>
-                        <Border x:Name='Bd' CornerRadius='12' Padding='{TemplateBinding Padding}'
+                        <Border x:Name='Bd' CornerRadius='14' Padding='{TemplateBinding Padding}'
+                                BorderBrush='{TemplateBinding BorderBrush}'
+                                BorderThickness='{TemplateBinding BorderThickness}'>
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
+                                    <GradientStop Color='#FFFB7185' Offset='0'/>
+                                    <GradientStop Color='#FFA855F7' Offset='0.52'/>
+                                    <GradientStop Color='#FF06B6D4' Offset='1'/>
+                                </LinearGradientBrush>
+                            </Border.Background>
+                            <Border.Effect>
+                                <DropShadowEffect BlurRadius='18' ShadowDepth='2' Opacity='0.45' Color='#A855F7'/>
+                            </Border.Effect>
+                            <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property='IsMouseOver' Value='True'>
+                                <Setter TargetName='Bd' Property='Opacity' Value='0.92'/>
+                            </Trigger>
+                            <Trigger Property='IsPressed' Value='True'>
+                                <Setter TargetName='Bd' Property='Opacity' Value='0.82'/>
+                            </Trigger>
+                            <Trigger Property='IsEnabled' Value='False'>
+                                <Setter TargetName='Bd' Property='Opacity' Value='0.42'/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key='GlassGhostButton' TargetType='Button'>
+            <Setter Property='Foreground' Value='#E2E8F0'/>
+            <Setter Property='FontSize' Value='12.5'/>
+            <Setter Property='FontWeight' Value='SemiBold'/>
+            <Setter Property='Cursor' Value='Hand'/>
+            <Setter Property='Padding' Value='15,10'/>
+            <Setter Property='Background' Value='#18FFFFFF'/>
+            <Setter Property='BorderBrush' Value='#2EFFFFFF'/>
+            <Setter Property='BorderThickness' Value='1'/>
+            <Setter Property='Template'>
+                <Setter.Value>
+                    <ControlTemplate TargetType='Button'>
+                        <Border x:Name='Bd' CornerRadius='13' Padding='{TemplateBinding Padding}'
                                 Background='{TemplateBinding Background}'
                                 BorderBrush='{TemplateBinding BorderBrush}'
                                 BorderThickness='{TemplateBinding BorderThickness}'>
@@ -147,7 +302,11 @@ namespace AvelloSetup
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property='IsMouseOver' Value='True'>
-                                <Setter TargetName='Bd' Property='Opacity' Value='0.9'/>
+                                <Setter TargetName='Bd' Property='Background' Value='#28FFFFFF'/>
+                                <Setter TargetName='Bd' Property='BorderBrush' Value='#4CFFFFFF'/>
+                            </Trigger>
+                            <Trigger Property='IsPressed' Value='True'>
+                                <Setter TargetName='Bd' Property='Background' Value='#36FFFFFF'/>
                             </Trigger>
                             <Trigger Property='IsEnabled' Value='False'>
                                 <Setter TargetName='Bd' Property='Opacity' Value='0.45'/>
@@ -157,229 +316,342 @@ namespace AvelloSetup
                 </Setter.Value>
             </Setter>
         </Style>
-        <Style x:Key='GlassCheck' TargetType='CheckBox'>
+
+        <Style x:Key='WindowChromeButton' TargetType='Button'>
+            <Setter Property='Width' Value='32'/>
+            <Setter Property='Height' Value='32'/>
             <Setter Property='Foreground' Value='#CBD5E1'/>
-            <Setter Property='FontSize' Value='12.5'/>
-            <Setter Property='Margin' Value='0,4,0,4'/>
+            <Setter Property='FontSize' Value='12'/>
             <Setter Property='Cursor' Value='Hand'/>
+            <Setter Property='Background' Value='#14FFFFFF'/>
+            <Setter Property='BorderBrush' Value='#22FFFFFF'/>
+            <Setter Property='BorderThickness' Value='1'/>
+            <Setter Property='Template'>
+                <Setter.Value>
+                    <ControlTemplate TargetType='Button'>
+                        <Border x:Name='Bd' CornerRadius='16'
+                                Background='{TemplateBinding Background}'
+                                BorderBrush='{TemplateBinding BorderBrush}'
+                                BorderThickness='{TemplateBinding BorderThickness}'>
+                            <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property='IsMouseOver' Value='True'>
+                                <Setter TargetName='Bd' Property='Background' Value='#2EFFFFFF'/>
+                                <Setter Property='Foreground' Value='#FFFFFF'/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key='VisionSwitch' TargetType='CheckBox'>
+            <Setter Property='Foreground' Value='#E2E8F0'/>
+            <Setter Property='FontSize' Value='12.5'/>
+            <Setter Property='Margin' Value='0,5,8,5'/>
+            <Setter Property='Cursor' Value='Hand'/>
+            <Setter Property='Template'>
+                <Setter.Value>
+                    <ControlTemplate TargetType='CheckBox'>
+                        <StackPanel Orientation='Horizontal' Background='Transparent'>
+                            <Border x:Name='Track' Width='36' Height='20' CornerRadius='10'
+                                    Background='#26FFFFFF' BorderBrush='#34FFFFFF' BorderThickness='1'
+                                    VerticalAlignment='Center' Margin='0,0,10,0'>
+                                <Border x:Name='Thumb' Width='14' Height='14' CornerRadius='7'
+                                        Background='#E2E8F0' HorizontalAlignment='Left' Margin='2,0,2,0'/>
+                            </Border>
+                            <ContentPresenter VerticalAlignment='Center'/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property='IsChecked' Value='True'>
+                                <Setter TargetName='Track' Property='BorderBrush' Value='#88FB7185'/>
+                                <Setter TargetName='Track' Property='Background'>
+                                    <Setter.Value>
+                                        <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
+                                            <GradientStop Color='#FFFB7185' Offset='0'/>
+                                            <GradientStop Color='#FFA855F7' Offset='1'/>
+                                        </LinearGradientBrush>
+                                    </Setter.Value>
+                                </Setter>
+                                <Setter TargetName='Thumb' Property='HorizontalAlignment' Value='Right'/>
+                                <Setter TargetName='Thumb' Property='Background' Value='#FFFFFF'/>
+                            </Trigger>
+                            <Trigger Property='IsMouseOver' Value='True'>
+                                <Setter Property='Foreground' Value='#FFFFFF'/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
     </Window.Resources>
 
-    <Border CornerRadius='22' Margin='14' Background='#F50B0F1A' BorderThickness='1.2'>
+    <!-- Spatial Glass Frame -->
+    <Border CornerRadius='26' Margin='16' BorderThickness='1.3'>
+        <Border.Background>
+            <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
+                <GradientStop Color='#F5090D19' Offset='0'/>
+                <GradientStop Color='#F511172A' Offset='0.55'/>
+                <GradientStop Color='#F50A1220' Offset='1'/>
+            </LinearGradientBrush>
+        </Border.Background>
         <Border.BorderBrush>
             <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
-                <GradientStop Color='#88A855F7' Offset='0'/>
-                <GradientStop Color='#44334155' Offset='0.5'/>
-                <GradientStop Color='#8806B6D4' Offset='1'/>
+                <GradientStop Color='#72FFFFFF' Offset='0'/>
+                <GradientStop Color='#44A855F7' Offset='0.35'/>
+                <GradientStop Color='#26FFFFFF' Offset='0.65'/>
+                <GradientStop Color='#7022D3EE' Offset='1'/>
             </LinearGradientBrush>
         </Border.BorderBrush>
         <Border.Effect>
-            <DropShadowEffect BlurRadius='26' ShadowDepth='6' Opacity='0.6' Color='#000000'/>
+            <DropShadowEffect BlurRadius='32' ShadowDepth='8' Opacity='0.72' Color='#000000'/>
         </Border.Effect>
 
-        <Grid>
-            <Grid.RowDefinitions>
-                <RowDefinition Height='Auto'/>
-                <RowDefinition Height='*'/>
-                <RowDefinition Height='Auto'/>
-            </Grid.RowDefinitions>
+        <Grid ClipToBounds='True'>
+            <!-- Ambient Spatial Orbs inside the frosted card -->
+            <Canvas IsHitTestVisible='False'>
+                <Ellipse Width='380' Height='380' Canvas.Left='-110' Canvas.Top='-140' Opacity='0.35'>
+                    <Ellipse.Fill>
+                        <RadialGradientBrush>
+                            <GradientStop Color='#AAFB7185' Offset='0'/>
+                            <GradientStop Color='#55A855F7' Offset='0.45'/>
+                            <GradientStop Color='#00000000' Offset='1'/>
+                        </RadialGradientBrush>
+                    </Ellipse.Fill>
+                </Ellipse>
+                <Ellipse Width='420' Height='420' Canvas.Left='340' Canvas.Top='380' Opacity='0.32'>
+                    <Ellipse.Fill>
+                        <RadialGradientBrush>
+                            <GradientStop Color='#AA06B6D4' Offset='0'/>
+                            <GradientStop Color='#443B82F6' Offset='0.5'/>
+                            <GradientStop Color='#00000000' Offset='1'/>
+                        </RadialGradientBrush>
+                    </Ellipse.Fill>
+                </Ellipse>
+            </Canvas>
 
-            <Border x:Name='HeaderDrag' Grid.Row='0' Padding='24,20,20,14' CornerRadius='22,22,0,0'>
-                <Border.Background>
-                    <LinearGradientBrush StartPoint='0,0' EndPoint='1,0'>
-                        <GradientStop Color='#24A855F7' Offset='0'/>
-                        <GradientStop Color='#1406B6D4' Offset='1'/>
-                    </LinearGradientBrush>
-                </Border.Background>
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width='Auto'/>
-                        <ColumnDefinition Width='*'/>
-                        <ColumnDefinition Width='Auto'/>
-                    </Grid.ColumnDefinitions>
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height='Auto'/>
+                    <RowDefinition Height='*'/>
+                    <RowDefinition Height='Auto'/>
+                </Grid.RowDefinitions>
 
-                    <Border Width='52' Height='52' CornerRadius='15' Background='#090D16' BorderBrush='#33FFFFFF' BorderThickness='1' Margin='0,0,16,0'>
-                        <Viewbox Width='40' Height='40'>
-                            <Canvas Width='256' Height='256'>
-                                <Path Data='M128,42 A86,86 0 1 1 56,176' StrokeThickness='24' StrokeStartLineCap='Round' StrokeEndLineCap='Round'>
-                                    <Path.Stroke>
-                                        <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
-                                            <GradientStop Color='#A855F7' Offset='0'/>
-                                            <GradientStop Color='#06B6D4' Offset='1'/>
-                                        </LinearGradientBrush>
-                                    </Path.Stroke>
-                                </Path>
-                                <Path Data='M74,188 L128,78 L172,168' Stroke='#F8FAFC' StrokeThickness='20' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'/>
-                                <Path Data='M104,148 L152,148' Stroke='#22D3EE' StrokeThickness='16' StrokeStartLineCap='Round' StrokeEndLineCap='Round'/>
-                            </Canvas>
-                        </Viewbox>
-                    </Border>
-
-                    <StackPanel Grid.Column='1' VerticalAlignment='Center'>
-                        <StackPanel Orientation='Horizontal'>
-                            <TextBlock Text='Avello Browser' Foreground='#F8FAFC' FontSize='20' FontWeight='Bold'/>
-                            <Border CornerRadius='8' Background='#28A855F7' BorderBrush='#55A855F7' BorderThickness='1' Padding='8,2' Margin='10,2,0,2' VerticalAlignment='Center'>
-                                <TextBlock Text='Cloud Setup' Foreground='#E9D5FF' FontSize='11' FontWeight='SemiBold'/>
-                            </Border>
-                        </StackPanel>
-                        <TextBlock Text='Проверка драйверов, установка зависимостей и облачная загрузка с GitHub'
-                                   Foreground='#94A3B8' FontSize='12' Margin='0,4,0,0'/>
-                    </StackPanel>
-
-                    <StackPanel Grid.Column='2' Orientation='Horizontal' VerticalAlignment='Top'>
-                        <Button x:Name='BtnMinimize' Content='—' Width='32' Height='28' Background='#16FFFFFF' Foreground='#CBD5E1'
-                                BorderThickness='0' Cursor='Hand' Margin='0,0,6,0' FontSize='12'/>
-                        <Button x:Name='BtnClose' Content='✕' Width='32' Height='28' Background='#16FFFFFF' Foreground='#CBD5E1'
-                                BorderThickness='0' Cursor='Hand' FontSize='12'/>
-                    </StackPanel>
-                </Grid>
-            </Border>
-
-            <StackPanel Grid.Row='1' Margin='24,12,24,10'>
-                <TextBlock Text='СИСТЕМА, ЛОКАЛЬНЫЕ ДРАЙВЕРЫ И ЗАВИСИМОСТИ' Foreground='#94A3B8' FontSize='11' FontWeight='Bold' Margin='2,0,0,8'/>
-
-                <Border CornerRadius='14' Background='#10FFFFFF' BorderBrush='#1FFFFFFF' BorderThickness='1' Padding='14,8'>
-                    <StackPanel>
-                        <Grid Margin='0,5'>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width='*'/>
-                                <ColumnDefinition Width='Auto'/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel>
-                                <TextBlock Text='Windows 10 / 11 (64-bit)' Foreground='#F1F5F9' FontSize='13' FontWeight='SemiBold'/>
-                                <TextBlock x:Name='TxtOsDetail' Text='Проверка ОС...' Foreground='#94A3B8' FontSize='11.5'/>
-                            </StackPanel>
-                            <Border x:Name='BadgeOs' Grid.Column='1' CornerRadius='10' Padding='10,4' VerticalAlignment='Center' Background='#223B82F6'>
-                                <TextBlock x:Name='TxtOsBadge' Text='Проверка...' Foreground='#93C5FD' FontSize='11.5' FontWeight='SemiBold'/>
-                            </Border>
-                        </Grid>
-
-                        <Separator Background='#14FFFFFF' Margin='0,2'/>
-
-                        <Grid Margin='0,5'>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width='*'/>
-                                <ColumnDefinition Width='Auto'/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Margin='0,0,10,0'>
-                                <TextBlock Text='Драйверы GPU, DirectX 11 (WDDM), звук и сеть' Foreground='#F1F5F9' FontSize='13' FontWeight='SemiBold'/>
-                                <TextBlock x:Name='TxtDrvDetail' Text='Анализ видеодрайвера и DXGI...' Foreground='#94A3B8' FontSize='11.5' TextTrimming='CharacterEllipsis'/>
-                            </StackPanel>
-                            <Border x:Name='BadgeDrv' Grid.Column='1' CornerRadius='10' Padding='10,4' VerticalAlignment='Center' Background='#223B82F6'>
-                                <TextBlock x:Name='TxtDrvBadge' Text='Проверка...' Foreground='#93C5FD' FontSize='11.5' FontWeight='SemiBold'/>
-                            </Border>
-                        </Grid>
-
-                        <Separator Background='#14FFFFFF' Margin='0,2'/>
-
-                        <Grid Margin='0,5'>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width='*'/>
-                                <ColumnDefinition Width='Auto'/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel>
-                                <TextBlock Text='Microsoft Edge WebView2 Runtime (Chromium)' Foreground='#F1F5F9' FontSize='13' FontWeight='SemiBold'/>
-                                <TextBlock x:Name='TxtWvDetail' Text='Поиск установленного движка...' Foreground='#94A3B8' FontSize='11.5'/>
-                            </StackPanel>
-                            <Border x:Name='BadgeWv' Grid.Column='1' CornerRadius='10' Padding='10,4' VerticalAlignment='Center' Background='#223B82F6'>
-                                <TextBlock x:Name='TxtWvBadge' Text='Проверка...' Foreground='#93C5FD' FontSize='11.5' FontWeight='SemiBold'/>
-                            </Border>
-                        </Grid>
-
-                        <Separator Background='#14FFFFFF' Margin='0,2'/>
-
-                        <Grid Margin='0,5'>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width='*'/>
-                                <ColumnDefinition Width='Auto'/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel>
-                                <TextBlock Text='Visual C++ 2015–2022 Redistributable (x64)' Foreground='#F1F5F9' FontSize='13' FontWeight='SemiBold'/>
-                                <TextBlock x:Name='TxtVcDetail' Text='Проверка библиотек C++...' Foreground='#94A3B8' FontSize='11.5'/>
-                            </StackPanel>
-                            <Border x:Name='BadgeVc' Grid.Column='1' CornerRadius='10' Padding='10,4' VerticalAlignment='Center' Background='#223B82F6'>
-                                <TextBlock x:Name='TxtVcBadge' Text='Проверка...' Foreground='#93C5FD' FontSize='11.5' FontWeight='SemiBold'/>
-                            </Border>
-                        </Grid>
-
-                        <Separator Background='#14FFFFFF' Margin='0,2'/>
-
-                        <Grid Margin='0,5'>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width='*'/>
-                                <ColumnDefinition Width='Auto'/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel>
-                                <TextBlock Text='Облачное подключение к GitHub и место на диске' Foreground='#F1F5F9' FontSize='13' FontWeight='SemiBold'/>
-                                <TextBlock x:Name='TxtNetDetail' Text='Проверка GitHub Releases и диска...' Foreground='#94A3B8' FontSize='11.5'/>
-                            </StackPanel>
-                            <Border x:Name='BadgeNet' Grid.Column='1' CornerRadius='10' Padding='10,4' VerticalAlignment='Center' Background='#223B82F6'>
-                                <TextBlock x:Name='TxtNetBadge' Text='Проверка...' Foreground='#93C5FD' FontSize='11.5' FontWeight='SemiBold'/>
-                            </Border>
-                        </Grid>
-                    </StackPanel>
-                </Border>
-
-                <TextBlock Text='ПАРАМЕТРЫ УСТАНОВКИ' Foreground='#94A3B8' FontSize='11' FontWeight='Bold' Margin='2,12,0,6'/>
-                <Border CornerRadius='14' Background='#0CFFFFFF' BorderBrush='#1AFFFFFF' BorderThickness='1' Padding='14,8'>
-                    <UniformGrid Columns='2'>
-                        <CheckBox x:Name='ChkDeps' Content='Доустановить WebView2 и VC++' IsChecked='True' Style='{StaticResource GlassCheck}'/>
-                        <CheckBox x:Name='ChkDesktop' Content='Ярлык на рабочем столе' IsChecked='True' Style='{StaticResource GlassCheck}'/>
-                        <CheckBox x:Name='ChkStartMenu' Content='Ярлык в меню «Пуск»' IsChecked='True' Style='{StaticResource GlassCheck}'/>
-                        <CheckBox x:Name='ChkLaunch' Content='Запустить Avello после установки' IsChecked='True' Style='{StaticResource GlassCheck}'/>
-                    </UniformGrid>
-                </Border>
-
-                <StackPanel Margin='0,12,0,0'>
-                    <Grid Margin='2,0,2,6'>
+                <!-- Header -->
+                <Border x:Name='HeaderDrag' Grid.Row='0' Padding='26,22,22,16' CornerRadius='26,26,0,0'
+                        BorderBrush='#18FFFFFF' BorderThickness='0,0,0,1' Background='#0AFFFFFF'>
+                    <Grid>
                         <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width='Auto'/>
                             <ColumnDefinition Width='*'/>
                             <ColumnDefinition Width='Auto'/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name='TxtStatus' Text='Готово к проверке и установке' Foreground='#E2E8F0' FontSize='12.5'/>
-                        <TextBlock x:Name='TxtPercent' Grid.Column='1' Text='0%' Foreground='#22D3EE' FontSize='12.5' FontWeight='SemiBold'/>
-                    </Grid>
-                    <Border CornerRadius='6' Height='10' Background='#1CFFFFFF' ClipToBounds='True'>
-                        <ProgressBar x:Name='ProgressBar' Minimum='0' Maximum='100' Value='0' Height='10'
-                                     Background='Transparent' BorderThickness='0'>
-                            <ProgressBar.Foreground>
-                                <LinearGradientBrush StartPoint='0,0' EndPoint='1,0'>
-                                    <GradientStop Color='#A855F7' Offset='0'/>
-                                    <GradientStop Color='#06B6D4' Offset='1'/>
+
+                        <Border Width='56' Height='56' CornerRadius='17' BorderBrush='#42FFFFFF' BorderThickness='1' Margin='0,0,16,0'>
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
+                                    <GradientStop Color='#FF151C32' Offset='0'/>
+                                    <GradientStop Color='#FF090E1C' Offset='1'/>
                                 </LinearGradientBrush>
-                            </ProgressBar.Foreground>
-                        </ProgressBar>
+                            </Border.Background>
+                            <Border.Effect>
+                                <DropShadowEffect BlurRadius='14' ShadowDepth='2' Opacity='0.5' Color='#A855F7'/>
+                            </Border.Effect>
+                            <Viewbox Width='38' Height='38'>
+                                <Canvas Width='256' Height='256'>
+                                    <Path Data='M128,42 A86,86 0 1 1 56,176' StrokeThickness='24' StrokeStartLineCap='Round' StrokeEndLineCap='Round'>
+                                        <Path.Stroke>
+                                            <LinearGradientBrush StartPoint='0,0' EndPoint='1,1'>
+                                                <GradientStop Color='#FB7185' Offset='0'/>
+                                                <GradientStop Color='#A855F7' Offset='0.5'/>
+                                                <GradientStop Color='#22D3EE' Offset='1'/>
+                                            </LinearGradientBrush>
+                                        </Path.Stroke>
+                                    </Path>
+                                    <Path Data='M74,188 L128,78 L172,168' Stroke='#F8FAFC' StrokeThickness='20' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'/>
+                                    <Path Data='M104,148 L152,148' Stroke='#22D3EE' StrokeThickness='16' StrokeStartLineCap='Round' StrokeEndLineCap='Round'/>
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+
+                        <StackPanel Grid.Column='1' VerticalAlignment='Center'>
+                            <StackPanel Orientation='Horizontal'>
+                                <TextBlock Text='Avello Browser' Foreground='#FFFFFF' FontSize='21' FontWeight='Bold'/>
+                                <Border CornerRadius='9' Background='#28FB7185' BorderBrush='#66FB7185' BorderThickness='1' Padding='9,2' Margin='10,3,0,2' VerticalAlignment='Center'>
+                                    <TextBlock x:Name='TxtVersionPill' Text='VisionOS Setup' Foreground='#FECDD3' FontSize='11' FontWeight='SemiBold'/>
+                                </Border>
+                            </StackPanel>
+                            <TextBlock Text='Единый облачный установщик • Диагностика ОС, драйверов и зависимостей'
+                                       Foreground='#94A3B8' FontSize='12' Margin='0,4,0,0'/>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column='2' Orientation='Horizontal' VerticalAlignment='Top'>
+                            <Button x:Name='BtnMinimize' Content='—' Style='{StaticResource WindowChromeButton}' Margin='0,0,8,0'/>
+                            <Button x:Name='BtnClose' Content='✕' Style='{StaticResource WindowChromeButton}'/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- Body -->
+                <StackPanel Grid.Row='1' Margin='26,14,26,10'>
+                    <TextBlock Text='ДИАГНОСТИКА СИСТЕМЫ И ЛОКАЛЬНЫХ ДРАЙВЕРОВ' Foreground='#94A3B8' FontSize='10.5' FontWeight='Bold' Margin='2,0,0,8'/>
+
+                    <Border CornerRadius='18' Background='#12FFFFFF' BorderBrush='#28FFFFFF' BorderThickness='1' Padding='16,10'>
+                        <StackPanel>
+                            <!-- OS Row -->
+                            <Grid Margin='0,5'>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width='*'/>
+                                    <ColumnDefinition Width='Auto'/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin='0,0,10,0'>
+                                    <TextBlock Text='Операционная система (64-bit)' Foreground='#F8FAFC' FontSize='13' FontWeight='SemiBold'/>
+                                    <TextBlock x:Name='TxtOsDetail' Text='Определение сборки Windows...' Foreground='#94A3B8' FontSize='11.5'/>
+                                </StackPanel>
+                                <Border x:Name='BadgeOs' Grid.Column='1' CornerRadius='11' Padding='11,4' VerticalAlignment='Center' Background='#223B82F6' BorderBrush='#333B82F6' BorderThickness='1'>
+                                    <TextBlock x:Name='TxtOsBadge' Text='Проверка...' Foreground='#93C5FD' FontSize='11.5' FontWeight='SemiBold'/>
+                                </Border>
+                            </Grid>
+
+                            <Separator Background='#18FFFFFF' Margin='0,3'/>
+
+                            <!-- Drivers Row -->
+                            <Grid Margin='0,5'>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width='*'/>
+                                    <ColumnDefinition Width='Auto'/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin='0,0,10,0'>
+                                    <TextBlock Text='Драйверы GPU, DirectX 11 (DXGI) и аудио' Foreground='#F8FAFC' FontSize='13' FontWeight='SemiBold'/>
+                                    <TextBlock x:Name='TxtDrvDetail' Text='Сканирование локальных устройств...' Foreground='#94A3B8' FontSize='11.5' TextTrimming='CharacterEllipsis'/>
+                                </StackPanel>
+                                <Border x:Name='BadgeDrv' Grid.Column='1' CornerRadius='11' Padding='11,4' VerticalAlignment='Center' Background='#223B82F6' BorderBrush='#333B82F6' BorderThickness='1'>
+                                    <TextBlock x:Name='TxtDrvBadge' Text='Проверка...' Foreground='#93C5FD' FontSize='11.5' FontWeight='SemiBold'/>
+                                </Border>
+                            </Grid>
+
+                            <Separator Background='#18FFFFFF' Margin='0,3'/>
+
+                            <!-- WebView2 Row -->
+                            <Grid Margin='0,5'>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width='*'/>
+                                    <ColumnDefinition Width='Auto'/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin='0,0,10,0'>
+                                    <TextBlock Text='Microsoft Edge WebView2 Runtime' Foreground='#F8FAFC' FontSize='13' FontWeight='SemiBold'/>
+                                    <TextBlock x:Name='TxtWvDetail' Text='Поиск движка Chromium...' Foreground='#94A3B8' FontSize='11.5'/>
+                                </StackPanel>
+                                <Border x:Name='BadgeWv' Grid.Column='1' CornerRadius='11' Padding='11,4' VerticalAlignment='Center' Background='#223B82F6' BorderBrush='#333B82F6' BorderThickness='1'>
+                                    <TextBlock x:Name='TxtWvBadge' Text='Проверка...' Foreground='#93C5FD' FontSize='11.5' FontWeight='SemiBold'/>
+                                </Border>
+                            </Grid>
+
+                            <Separator Background='#18FFFFFF' Margin='0,3'/>
+
+                            <!-- VC++ Row -->
+                            <Grid Margin='0,5'>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width='*'/>
+                                    <ColumnDefinition Width='Auto'/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin='0,0,10,0'>
+                                    <TextBlock Text='Visual C++ 2015–2022 Redistributable (x64)' Foreground='#F8FAFC' FontSize='13' FontWeight='SemiBold'/>
+                                    <TextBlock x:Name='TxtVcDetail' Text='Проверка системных библиотек...' Foreground='#94A3B8' FontSize='11.5'/>
+                                </StackPanel>
+                                <Border x:Name='BadgeVc' Grid.Column='1' CornerRadius='11' Padding='11,4' VerticalAlignment='Center' Background='#223B82F6' BorderBrush='#333B82F6' BorderThickness='1'>
+                                    <TextBlock x:Name='TxtVcBadge' Text='Проверка...' Foreground='#93C5FD' FontSize='11.5' FontWeight='SemiBold'/>
+                                </Border>
+                            </Grid>
+
+                            <Separator Background='#18FFFFFF' Margin='0,3'/>
+
+                            <!-- Cloud & Disk Row -->
+                            <Grid Margin='0,5'>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width='*'/>
+                                    <ColumnDefinition Width='Auto'/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin='0,0,10,0'>
+                                    <TextBlock Text='Облачный пакет GitHub и диск' Foreground='#F8FAFC' FontSize='13' FontWeight='SemiBold'/>
+                                    <TextBlock x:Name='TxtNetDetail' Text='Подключение к GitHub Releases...' Foreground='#94A3B8' FontSize='11.5' TextTrimming='CharacterEllipsis'/>
+                                </StackPanel>
+                                <Border x:Name='BadgeNet' Grid.Column='1' CornerRadius='11' Padding='11,4' VerticalAlignment='Center' Background='#223B82F6' BorderBrush='#333B82F6' BorderThickness='1'>
+                                    <TextBlock x:Name='TxtNetBadge' Text='Проверка...' Foreground='#93C5FD' FontSize='11.5' FontWeight='SemiBold'/>
+                                </Border>
+                            </Grid>
+                        </StackPanel>
                     </Border>
-                    <TextBlock x:Name='TxtSourceInfo' Text='Источник: облачная загрузка с GitHub Releases (iDominiqe/Avello)'
-                               Foreground='#64748B' FontSize='11' Margin='2,6,0,0'/>
+
+                    <!-- Install Path + Options -->
+                    <TextBlock Text='ПАПКА И ПАРАМЕТРЫ УСТАНОВКИ' Foreground='#94A3B8' FontSize='10.5' FontWeight='Bold' Margin='2,14,0,8'/>
+                    <Border CornerRadius='18' Background='#0EFFFFFF' BorderBrush='#22FFFFFF' BorderThickness='1' Padding='16,10'>
+                        <StackPanel>
+                            <Grid Margin='0,0,0,6'>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width='*'/>
+                                    <ColumnDefinition Width='Auto'/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment='Center' Margin='0,0,12,0'>
+                                    <TextBlock Text='Папка установки Avello' Foreground='#94A3B8' FontSize='11'/>
+                                    <TextBlock x:Name='TxtInstallPath' Text='C:\Users\...\AppData\Local\Avello' Foreground='#F1F5F9' FontSize='12.5' FontWeight='SemiBold' TextTrimming='CharacterEllipsis'/>
+                                </StackPanel>
+                                <Button x:Name='BtnBrowse' Grid.Column='1' Content='Изменить...' Style='{StaticResource GlassGhostButton}' Padding='12,6' FontSize='11.5'/>
+                            </Grid>
+                            <Separator Background='#16FFFFFF' Margin='0,2,0,4'/>
+                            <UniformGrid Columns='2'>
+                                <CheckBox x:Name='ChkDeps' Content='Доустановить WebView2 и VC++' IsChecked='True' Style='{StaticResource VisionSwitch}'/>
+                                <CheckBox x:Name='ChkDesktop' Content='Ярлык на рабочем столе' IsChecked='True' Style='{StaticResource VisionSwitch}'/>
+                                <CheckBox x:Name='ChkStartMenu' Content='Ярлык в меню «Пуск»' IsChecked='True' Style='{StaticResource VisionSwitch}'/>
+                                <CheckBox x:Name='ChkLaunch' Content='Запустить Avello после установки' IsChecked='True' Style='{StaticResource VisionSwitch}'/>
+                            </UniformGrid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Progress -->
+                    <StackPanel Margin='0,14,0,0'>
+                        <Grid Margin='2,0,2,6'>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width='*'/>
+                                <ColumnDefinition Width='Auto'/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name='TxtStatus' Text='Инициализация диагностики...' Foreground='#F1F5F9' FontSize='12.5' FontWeight='Medium'/>
+                            <TextBlock x:Name='TxtPercent' Grid.Column='1' Text='0%' Foreground='#22D3EE' FontSize='12.5' FontWeight='Bold'/>
+                        </Grid>
+                        <Border CornerRadius='6' Height='10' Background='#1EFFFFFF' ClipToBounds='True'>
+                            <ProgressBar x:Name='ProgressBar' Minimum='0' Maximum='100' Value='0' Height='10'
+                                         Background='Transparent' BorderThickness='0'>
+                                <ProgressBar.Foreground>
+                                    <LinearGradientBrush StartPoint='0,0' EndPoint='1,0'>
+                                        <GradientStop Color='#FFFB7185' Offset='0'/>
+                                        <GradientStop Color='#FFA855F7' Offset='0.5'/>
+                                        <GradientStop Color='#FF22D3EE' Offset='1'/>
+                                    </LinearGradientBrush>
+                                </ProgressBar.Foreground>
+                            </ProgressBar>
+                        </Border>
+                        <TextBlock x:Name='TxtSourceInfo' Text='Источник: облачная загрузка с GitHub Releases (iDominiqe/Avello)'
+                                   Foreground='#94A3B8' FontSize='11' Margin='2,6,0,0'/>
+                    </StackPanel>
                 </StackPanel>
-            </StackPanel>
 
-            <Border Grid.Row='2' Padding='24,14,24,18' BorderBrush='#14FFFFFF' BorderThickness='0,1,0,0'>
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width='Auto'/>
-                        <ColumnDefinition Width='Auto'/>
-                        <ColumnDefinition Width='*'/>
-                        <ColumnDefinition Width='Auto'/>
-                    </Grid.ColumnDefinitions>
+                <!-- Footer -->
+                <Border Grid.Row='2' Padding='26,14,26,20' BorderBrush='#18FFFFFF' BorderThickness='0,1,0,0' Background='#08FFFFFF'>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width='Auto'/>
+                            <ColumnDefinition Width='Auto'/>
+                            <ColumnDefinition Width='*'/>
+                            <ColumnDefinition Width='Auto'/>
+                        </Grid.ColumnDefinitions>
 
-                    <Button x:Name='BtnRecheck' Content='Проверить снова' Style='{StaticResource PillButton}'
-                            Background='#16FFFFFF' BorderBrush='#26FFFFFF' BorderThickness='1' Margin='0,0,8,0'/>
-
-                    <Button x:Name='BtnDrivers' Grid.Column='1' Content='Драйверы Windows' Style='{StaticResource PillButton}'
-                            Background='#16FFFFFF' BorderBrush='#26FFFFFF' BorderThickness='1'/>
-
-                    <Button x:Name='BtnInstall' Grid.Column='3' Content='Установить Avello' Style='{StaticResource PillButton}' MinWidth='190'>
-                        <Button.Background>
-                            <LinearGradientBrush StartPoint='0,0' EndPoint='1,0'>
-                                <GradientStop Color='#A855F7' Offset='0'/>
-                                <GradientStop Color='#06B6D4' Offset='1'/>
-                            </LinearGradientBrush>
-                        </Button.Background>
-                    </Button>
-                </Grid>
-            </Border>
+                        <Button x:Name='BtnRecheck' Content='Повторить проверку' Style='{StaticResource GlassGhostButton}' Margin='0,0,8,0'/>
+                        <Button x:Name='BtnDrivers' Grid.Column='1' Content='Драйверы Windows' Style='{StaticResource GlassGhostButton}'/>
+                        <Button x:Name='BtnInstall' Grid.Column='3' Content='Установить Avello' Style='{StaticResource GlassPrimaryButton}' MinWidth='195'/>
+                    </Grid>
+                </Border>
+            </Grid>
         </Grid>
     </Border>
 </Window>";
@@ -390,7 +662,9 @@ namespace AvelloSetup
             Button btnClose = (Button)win.FindName("BtnClose");
             _btnRecheck = (Button)win.FindName("BtnRecheck");
             _btnDrivers = (Button)win.FindName("BtnDrivers");
+            _btnBrowse = (Button)win.FindName("BtnBrowse");
             _btnInstall = (Button)win.FindName("BtnInstall");
+            _txtVersionPill = (TextBlock)win.FindName("TxtVersionPill");
             _txtOsDetail = (TextBlock)win.FindName("TxtOsDetail");
             _badgeOs = (Border)win.FindName("BadgeOs");
             _txtOsBadge = (TextBlock)win.FindName("TxtOsBadge");
@@ -406,6 +680,7 @@ namespace AvelloSetup
             _txtNetDetail = (TextBlock)win.FindName("TxtNetDetail");
             _badgeNet = (Border)win.FindName("BadgeNet");
             _txtNetBadge = (TextBlock)win.FindName("TxtNetBadge");
+            _txtInstallPath = (TextBlock)win.FindName("TxtInstallPath");
             _chkDeps = (CheckBox)win.FindName("ChkDeps");
             _chkDesktop = (CheckBox)win.FindName("ChkDesktop");
             _chkStartMenu = (CheckBox)win.FindName("ChkStartMenu");
@@ -415,6 +690,8 @@ namespace AvelloSetup
             _progressBar = (ProgressBar)win.FindName("ProgressBar");
             _txtSourceInfo = (TextBlock)win.FindName("TxtSourceInfo");
 
+            _txtInstallPath.Text = _installDir;
+
             header.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
             {
                 if (e.LeftButton == MouseButtonState.Pressed) win.DragMove();
@@ -423,9 +700,31 @@ namespace AvelloSetup
             btnClose.Click += delegate { win.Close(); };
             _btnRecheck.Click += delegate { if (!_isBusy) RunChecksAsync(); };
             _btnDrivers.Click += delegate { OpenDriverUpdateTools(); };
+            _btnBrowse.Click += delegate { ChooseInstallFolder(); };
             _btnInstall.Click += delegate { StartInstallAsync(); };
 
             return win;
+        }
+
+        private static void ChooseInstallFolder()
+        {
+            if (_isBusy || _installDone) return;
+            using (System.Windows.Forms.FolderBrowserDialog dlg = new System.Windows.Forms.FolderBrowserDialog())
+            {
+                dlg.Description = "Выберите папку для установки Avello Browser";
+                dlg.SelectedPath = _installDir;
+                if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
+                {
+                    string picked = dlg.SelectedPath.TrimEnd('\\');
+                    string leaf = Path.GetFileName(picked);
+                    if (!string.Equals(leaf, "Avello", StringComparison.OrdinalIgnoreCase))
+                    {
+                        picked = Path.Combine(picked, "Avello");
+                    }
+                    _installDir = picked;
+                    _txtInstallPath.Text = _installDir;
+                }
+            }
         }
 
         private static void OnUi(Action action)
@@ -443,21 +742,25 @@ namespace AvelloSetup
                 if (state == "ok")
                 {
                     border.Background = (Brush)_brushConv.ConvertFromString("#2410B981");
+                    border.BorderBrush = (Brush)_brushConv.ConvertFromString("#4410B981");
                     txt.Foreground = (Brush)_brushConv.ConvertFromString("#6EE7B7");
                 }
                 else if (state == "warn")
                 {
                     border.Background = (Brush)_brushConv.ConvertFromString("#28F59E0B");
+                    border.BorderBrush = (Brush)_brushConv.ConvertFromString("#4CF59E0B");
                     txt.Foreground = (Brush)_brushConv.ConvertFromString("#FCD34D");
                 }
                 else if (state == "busy")
                 {
                     border.Background = (Brush)_brushConv.ConvertFromString("#2806B6D4");
+                    border.BorderBrush = (Brush)_brushConv.ConvertFromString("#4C06B6D4");
                     txt.Foreground = (Brush)_brushConv.ConvertFromString("#67E8F9");
                 }
                 else
                 {
                     border.Background = (Brush)_brushConv.ConvertFromString("#2AEF4444");
+                    border.BorderBrush = (Brush)_brushConv.ConvertFromString("#4CEF4444");
                     txt.Foreground = (Brush)_brushConv.ConvertFromString("#FCA5A5");
                 }
             });
@@ -465,6 +768,7 @@ namespace AvelloSetup
 
         private static void SetStatus(string msg, int percent)
         {
+            if (_window == null) return;
             OnUi(delegate
             {
                 _txtStatus.Text = msg;
@@ -476,6 +780,50 @@ namespace AvelloSetup
             });
         }
 
+        private static void RunDiagnosticChecks(bool queryCloud)
+        {
+            // 1. OS Check using RtlGetVersion + Registry + Win10/11 Manifest
+            DetectWindowsVersion();
+
+            // 2. Local Drivers (GPU, DirectX 11/DXGI, Audio)
+            InspectLocalDrivers();
+
+            // 3. WebView2 Runtime
+            _state.WebView2Version = GetWebView2Version() ?? "";
+            _state.WebView2Ok = !string.IsNullOrEmpty(_state.WebView2Version);
+
+            // 4. Visual C++ 2015-2022 x64
+            _state.VcRedistVersion = GetVcRedistVersion() ?? "";
+            _state.VcRedistOk = !string.IsNullOrEmpty(_state.VcRedistVersion);
+
+            // 5. Disk space & package source
+            _state.FreeDiskGb = GetFreeDiskGb(_installDir);
+            _state.DiskOk = _state.FreeDiskGb >= 0.3;
+            _state.LocalPackageZip = FindLocalPackageZip() ?? "";
+            _state.CloudRelease = null;
+
+            bool netAvailable = NetworkInterface.GetIsNetworkAvailable();
+            if (queryCloud && netAvailable)
+            {
+                try { _state.CloudRelease = FetchLatestGitHubRelease(); } catch { }
+            }
+            _state.NetOk = netAvailable && _state.CloudRelease != null &&
+                (!string.IsNullOrEmpty(_state.CloudRelease.ZipUrl) || !string.IsNullOrEmpty(_state.CloudRelease.LegacySetupUrl));
+        }
+
+        private static string BuildCheckReport()
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("OS: " + _state.OsDisplayName + " | OK=" + _state.OsOk + " (Major=" + _state.OsMajor + ", Build=" + _state.OsBuild + ", x64=" + Environment.Is64BitOperatingSystem + ")");
+            sb.AppendLine("Drivers: " + _state.DriverDetail + " | OK=" + _state.DriversOk + " | Warn=" + _state.DriversWarn);
+            sb.AppendLine("WebView2: " + (_state.WebView2Ok ? _state.WebView2Version : "MISSING"));
+            sb.AppendLine("VC++ x64: " + (_state.VcRedistOk ? _state.VcRedistVersion : "MISSING"));
+            sb.AppendLine("Disk Free: " + string.Format("{0:0.0} GB (OK={1})", _state.FreeDiskGb, _state.DiskOk));
+            sb.AppendLine("Local Zip: " + (string.IsNullOrEmpty(_state.LocalPackageZip) ? "none" : _state.LocalPackageZip));
+            sb.AppendLine("GitHub Cloud: " + (_state.CloudRelease != null ? (_state.CloudRelease.TagName + " -> " + (_state.CloudRelease.ZipName ?? _state.CloudRelease.LegacySetupName)) : "unavailable"));
+            return sb.ToString();
+        }
+
         private static void RunChecksAsync()
         {
             _isBusy = true;
@@ -483,24 +831,23 @@ namespace AvelloSetup
             {
                 _btnRecheck.IsEnabled = false;
                 _btnInstall.IsEnabled = false;
+                _btnBrowse.IsEnabled = false;
             });
 
             Thread worker = new Thread(delegate()
             {
                 try
                 {
-                    SetStatus("Проверка ОС, локальных драйверов и компонентов...", 10);
+                    SetStatus("Проверка Windows, локальных драйверов и компонентов...", 12);
+                    RunDiagnosticChecks(true);
 
-                    // 1. Windows OS & Architecture
-                    bool is64 = Environment.Is64BitOperatingSystem;
-                    int build = GetWindowsBuildNumber();
-                    string winName = build >= 22000 ? string.Format("Windows 11 (Build {0})", build) : string.Format("Windows 10 (Build {0})", build);
-                    _state.OsOk = is64 && Environment.OSVersion.Version.Major >= 10;
-                    OnUi(delegate { _txtOsDetail.Text = string.Format("{0} • {1}", winName, is64 ? "x64" : "x86"); });
+                    OnUi(delegate
+                    {
+                        _txtOsDetail.Text = string.Format("{0} (Build {1}) • {2}",
+                            _state.OsDisplayName, _state.OsBuild, Environment.Is64BitOperatingSystem ? "x64" : "x86");
+                    });
                     SetBadge(_badgeOs, _txtOsBadge, _state.OsOk ? "Готово" : "Нужна Win 10+ x64", _state.OsOk ? "ok" : "err");
 
-                    // 2. Local GPU, DirectX 11 / DXGI, Audio & Network Drivers
-                    InspectLocalDrivers();
                     OnUi(delegate { _txtDrvDetail.Text = _state.DriverDetail; });
                     if (_state.DriversOk && !_state.DriversWarn)
                         SetBadge(_badgeDrv, _txtDrvBadge, "Драйверы OK", "ok");
@@ -509,73 +856,64 @@ namespace AvelloSetup
                     else
                         SetBadge(_badgeDrv, _txtDrvBadge, "Ошибка драйвера", "err");
 
-                    // 3. WebView2 Runtime
-                    string wvVer = GetWebView2Version();
-                    _state.WebView2Ok = !string.IsNullOrEmpty(wvVer);
                     OnUi(delegate
                     {
                         _txtWvDetail.Text = _state.WebView2Ok
-                            ? "Установлен Microsoft Edge WebView2 v" + wvVer
-                            : "Отсутствует — будет скачан и установлен автоматически";
+                            ? "Установлен Microsoft Edge WebView2 v" + _state.WebView2Version
+                            : "Отсутствует — будет установлен автоматически";
                     });
                     SetBadge(_badgeWv, _txtWvBadge, _state.WebView2Ok ? "Установлен" : "Будет установлен", _state.WebView2Ok ? "ok" : "warn");
 
-                    // 4. VC++ 2015-2022 x64
-                    string vcVer = GetVcRedistVersion();
-                    _state.VcRedistOk = !string.IsNullOrEmpty(vcVer);
                     OnUi(delegate
                     {
                         _txtVcDetail.Text = _state.VcRedistOk
-                            ? "Установлен Visual C++ x64 (" + vcVer + ")"
-                            : "Отсутствует — будет скачан и установлен автоматически";
+                            ? "Установлен Visual C++ x64 (" + _state.VcRedistVersion + ")"
+                            : "Отсутствует — будет установлен автоматически";
                     });
                     SetBadge(_badgeVc, _txtVcBadge, _state.VcRedistOk ? "Установлен" : "Будет установлен", _state.VcRedistOk ? "ok" : "warn");
 
-                    // 5. Disk & Cloud Connection to GitHub
-                    double freeGb = GetFreeDiskGb();
-                    _state.DiskOk = freeGb >= 0.3;
-                    string localSetup = FindLocalSetupInSameDir();
-                    bool netOk = NetworkInterface.GetIsNetworkAvailable();
-                    ReleaseAssetInfo ghInfo = null;
-                    if (netOk)
-                    {
-                        try { ghInfo = FetchLatestGitHubRelease(); } catch { }
-                    }
-                    _state.NetOk = netOk && ghInfo != null;
-
                     OnUi(delegate
                     {
-                        if (!string.IsNullOrEmpty(localSetup))
+                        if (!string.IsNullOrEmpty(_state.LocalPackageZip))
                         {
-                            _txtNetDetail.Text = string.Format("Локальный пакет найден • Свободно {0:0.0} ГБ", freeGb);
-                            _txtSourceInfo.Text = "Источник: локальный пакет " + Path.GetFileName(localSetup);
-                            SetBadge(_badgeNet, _txtNetBadge, "Локально + Диск OK", "ok");
+                            double mb = new FileInfo(_state.LocalPackageZip).Length / (1024.0 * 1024.0);
+                            _txtNetDetail.Text = string.Format("Локальный пакет {0} ({1:0.1} МБ) • Свободно {2:0.0} ГБ",
+                                Path.GetFileName(_state.LocalPackageZip), mb, _state.FreeDiskGb);
+                            _txtSourceInfo.Text = "Источник: локальный архив " + Path.GetFileName(_state.LocalPackageZip);
+                            SetBadge(_badgeNet, _txtNetBadge, _state.DiskOk ? "Готово локально" : "Мало места", _state.DiskOk ? "ok" : "err");
                         }
-                        else if (ghInfo != null)
+                        else if (_state.CloudRelease != null && (!string.IsNullOrEmpty(_state.CloudRelease.ZipUrl) || !string.IsNullOrEmpty(_state.CloudRelease.LegacySetupUrl)))
                         {
-                            double mb = ghInfo.SetupSize > 0 ? (ghInfo.SetupSize / (1024.0 * 1024.0)) : 9.0;
-                            _txtNetDetail.Text = string.Format("GitHub {0} (~{1:0.1} МБ) • Свободно {2:0.0} ГБ", ghInfo.TagName, mb, freeGb);
-                            _txtSourceInfo.Text = string.Format("Источник: облачная загрузка с GitHub ({0} • {1})", RepoSlug, ghInfo.TagName);
+                            long bytes = _state.CloudRelease.ZipSize > 0 ? _state.CloudRelease.ZipSize : _state.CloudRelease.LegacySetupSize;
+                            double mb = bytes > 0 ? (bytes / (1024.0 * 1024.0)) : 9.6;
+                            _txtVersionPill.Text = "Cloud " + _state.CloudRelease.TagName;
+                            _txtNetDetail.Text = string.Format("GitHub {0} (~{1:0.1} МБ) • Свободно {2:0.0} ГБ",
+                                _state.CloudRelease.TagName, mb, _state.FreeDiskGb);
+                            _txtSourceInfo.Text = string.Format("Источник: облачная загрузка с GitHub ({0} • {1})", RepoSlug, _state.CloudRelease.TagName);
                             SetBadge(_badgeNet, _txtNetBadge, _state.DiskOk ? "Облако готово" : "Мало места", _state.DiskOk ? "ok" : "err");
                         }
-                        else if (netOk)
+                        else if (NetworkInterface.GetIsNetworkAvailable())
                         {
-                            _txtNetDetail.Text = string.Format("Сеть активна (релиз ещё не опубликован) • Свободно {0:0.0} ГБ", freeGb);
+                            _txtNetDetail.Text = string.Format("Сеть активна (релиз на GitHub не найден) • Свободно {0:0.0} ГБ", _state.FreeDiskGb);
                             _txtSourceInfo.Text = "Источник: GitHub Releases (" + RepoSlug + ")";
                             SetBadge(_badgeNet, _txtNetBadge, "Нет релиза", "warn");
                         }
                         else
                         {
-                            _txtNetDetail.Text = string.Format("Нет подключения к сети • Свободно {0:0.0} ГБ", freeGb);
+                            _txtNetDetail.Text = string.Format("Нет подключения к сети • Свободно {0:0.0} ГБ", _state.FreeDiskGb);
                             SetBadge(_badgeNet, _txtNetBadge, "Офлайн", "err");
                         }
                     });
 
                     int missing = (!_state.WebView2Ok ? 1 : 0) + (!_state.VcRedistOk ? 1 : 0);
-                    if (missing == 0 && !_state.DriversWarn)
-                        SetStatus("Все драйверы и компоненты готовы — можно устанавливать Avello", 0);
+                    if (!_state.OsOk)
+                        SetStatus("Требуется 64-разрядная Windows 10 или Windows 11", 0);
+                    else if (!_state.DiskOk)
+                        SetStatus("Недостаточно свободного места на диске", 0);
+                    else if (missing == 0 && !_state.DriversWarn)
+                        SetStatus("Система, драйверы и компоненты готовы — можно устанавливать Avello", 0);
                     else if (_state.DriversWarn)
-                        SetStatus("Обнаружен базовый видеодрайвер Windows — рекомендуем обновить драйвер GPU", 0);
+                        SetStatus("Обнаружен базовый драйвер графики — рекомендуется обновить драйвер GPU", 0);
                     else
                         SetStatus("Недостающие компоненты (" + missing + ") установятся автоматически", 0);
                 }
@@ -585,7 +923,8 @@ namespace AvelloSetup
                     OnUi(delegate
                     {
                         _btnRecheck.IsEnabled = true;
-                        _btnInstall.IsEnabled = true;
+                        _btnInstall.IsEnabled = _state.OsOk && _state.DiskOk;
+                        _btnBrowse.IsEnabled = !_installDone;
                     });
                 }
             });
@@ -611,6 +950,7 @@ namespace AvelloSetup
             {
                 _btnInstall.IsEnabled = false;
                 _btnRecheck.IsEnabled = false;
+                _btnBrowse.IsEnabled = false;
                 installDeps = _chkDeps.IsChecked == true;
                 makeDesktop = _chkDesktop.IsChecked == true;
                 makeStartMenu = _chkStartMenu.IsChecked == true;
@@ -621,131 +961,13 @@ namespace AvelloSetup
             {
                 try
                 {
-                    string tempDir = Path.Combine(Path.GetTempPath(), "AvelloOnlineSetup");
-                    Directory.CreateDirectory(tempDir);
-
-                    // 1. WebView2 Runtime if missing
-                    if (!_state.WebView2Ok && installDeps)
-                    {
-                        SetBadge(_badgeWv, _txtWvBadge, "Установка...", "busy");
-                        string wvInstaller = Path.Combine(tempDir, "MicrosoftEdgeWebview2Setup.exe");
-                        DownloadFile(WebView2BootstrapperUrl, wvInstaller, "Скачивание WebView2 Runtime", 5, 20);
-                        SetStatus("Установка Microsoft Edge WebView2 Runtime...", 26);
-                        RunProcessWait(wvInstaller, "/silent /install");
-                        string ver = GetWebView2Version();
-                        if (!string.IsNullOrEmpty(ver))
-                        {
-                            _state.WebView2Ok = true;
-                            OnUi(delegate { _txtWvDetail.Text = "Установлен Microsoft Edge WebView2 v" + ver; });
-                            SetBadge(_badgeWv, _txtWvBadge, "Установлен", "ok");
-                        }
-                        else
-                        {
-                            SetBadge(_badgeWv, _txtWvBadge, "Предупреждение", "warn");
-                        }
-                    }
-
-                    // 2. VC++ Redistributable x64 if missing
-                    if (!_state.VcRedistOk && installDeps)
-                    {
-                        SetBadge(_badgeVc, _txtVcBadge, "Установка...", "busy");
-                        string vcInstaller = Path.Combine(tempDir, "vc_redist.x64.exe");
-                        DownloadFile(VcRedistX64Url, vcInstaller, "Скачивание Visual C++ 2015–2022 x64", 28, 16);
-                        SetStatus("Установка Visual C++ Redistributable (x64)...", 46);
-                        RunProcessWait(vcInstaller, "/install /quiet /norestart");
-                        string vc = GetVcRedistVersion();
-                        _state.VcRedistOk = !string.IsNullOrEmpty(vc);
-                        OnUi(delegate
-                        {
-                            _txtVcDetail.Text = _state.VcRedistOk
-                                ? "Установлен Visual C++ x64 (" + vc + ")"
-                                : "Установка Visual C++ завершена";
-                        });
-                        SetBadge(_badgeVc, _txtVcBadge, "Установлен", "ok");
-                    }
-
-                    // 3. Locate local setup next to EXE OR cloud-download from GitHub Releases
-                    SetStatus("Получение установщика Avello...", 50);
-                    string setupExe = FindLocalSetupInSameDir();
-                    if (string.IsNullOrEmpty(setupExe))
-                    {
-                        SetStatus("Поиск последнего релиза на GitHub (" + RepoSlug + ")...", 52);
-                        ReleaseAssetInfo release = FetchLatestGitHubRelease();
-                        if (release == null || string.IsNullOrEmpty(release.SetupUrl))
-                        {
-                            throw new Exception("На GitHub (" + RepoSlug + ") не найден релиз установщика Avello_*_x64-setup.exe.");
-                        }
-
-                        string downloadedSetup = Path.Combine(tempDir, release.SetupName);
-                        DownloadFile(release.SetupUrl, downloadedSetup, "Облачная загрузка Avello " + release.TagName, 55, 28);
-
-                        if (!string.IsNullOrEmpty(release.SumsUrl))
-                        {
-                            SetStatus("Проверка целостности SHA-256...", 84);
-                            string manifest = DownloadString(release.SumsUrl);
-                            if (!VerifySha256FromManifest(downloadedSetup, manifest))
-                            {
-                                throw new Exception("Контрольная сумма SHA-256 загруженного файла не совпала.");
-                            }
-                        }
-                        setupExe = downloadedSetup;
-                    }
-                    else
-                    {
-                        string localSums = Path.Combine(Path.GetDirectoryName(setupExe), "SHA256SUMS.txt");
-                        if (File.Exists(localSums))
-                        {
-                            if (!VerifySha256FromManifest(setupExe, File.ReadAllText(localSums, Encoding.UTF8)))
-                            {
-                                throw new Exception("Локальный установщик не прошёл проверку SHA-256.");
-                            }
-                        }
-                    }
-
-                    // Ensure running Avello processes are closed before upgrading
-                    Process[] running = Process.GetProcessesByName("Avello");
-                    Process[] runningDev = Process.GetProcessesByName("browser-app");
-                    if (running.Length > 0 || runningDev.Length > 0)
-                    {
-                        throw new Exception("Закройте открытое окно Avello и нажмите «Установить Avello» снова.");
-                    }
-
-                    // 4. Run NSIS installer silently
-                    SetStatus("Установка Avello Browser...", 88);
-                    int exitCode = RunProcessWait(setupExe, "/S");
-                    if (exitCode != 0)
-                    {
-                        throw new Exception("Установщик завершился с кодом " + exitCode + ".");
-                    }
-
-                    string installedExe = FindInstalledAvelloExe();
-                    if (!string.IsNullOrEmpty(installedExe) && File.Exists(installedExe))
-                    {
-                        SetStatus("Создание ярлыков Avello...", 95);
-                        if (makeDesktop)
-                        {
-                            string desk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Avello.lnk");
-                            CreateShortcut(desk, installedExe, "Avello — пространственный браузер VisionOS");
-                        }
-                        if (makeStartMenu)
-                        {
-                            string sm = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Avello", "Avello.lnk");
-                            CreateShortcut(sm, installedExe, "Avello — пространственный браузер VisionOS");
-                        }
-                    }
-
-                    SetStatus("Установка Avello успешно завершена!", 100);
+                    PerformInstall(installDeps, makeDesktop, makeStartMenu, launchAfter, false);
                     _installDone = true;
                     OnUi(delegate
                     {
                         _btnInstall.Content = "Готово — Закрыть";
                         _btnInstall.IsEnabled = true;
                     });
-
-                    if (launchAfter && !string.IsNullOrEmpty(installedExe) && File.Exists(installedExe))
-                    {
-                        Process.Start(new ProcessStartInfo(installedExe) { UseShellExecute = true });
-                    }
                 }
                 catch (Exception ex)
                 {
@@ -755,6 +977,7 @@ namespace AvelloSetup
                         MessageBox.Show(_window, ex.Message, "Ошибка установки Avello", MessageBoxButton.OK, MessageBoxImage.Error);
                         _btnInstall.IsEnabled = true;
                         _btnRecheck.IsEnabled = true;
+                        _btnBrowse.IsEnabled = true;
                     });
                 }
                 finally
@@ -764,6 +987,401 @@ namespace AvelloSetup
             });
             worker.IsBackground = true;
             worker.Start();
+        }
+
+        private static int RunSilentInstallFlow()
+        {
+            try
+            {
+                RunDiagnosticChecks(string.IsNullOrEmpty(_cliPackagePath));
+                if (!_state.OsOk) throw new Exception("Требуется Windows 10/11 x64.");
+                if (!_state.DiskOk) throw new Exception("Недостаточно места на диске.");
+                PerformInstall(true, true, true, !_cliNoLaunch, true);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                WriteLog("SILENT_INSTALL_ERROR: " + ex.ToString());
+                return 1;
+            }
+        }
+
+        private static int RunUninstallFlow(bool isSilent)
+        {
+            try
+            {
+                if (!isSilent)
+                {
+                    MessageBoxResult ans = MessageBox.Show(
+                        "Удалить Avello Browser с этого компьютера?\n\nВаши профили, закладки и настройки пользователя сохранятся.",
+                        "Удаление Avello Browser",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Question);
+                    if (ans != MessageBoxResult.Yes) return 0;
+                }
+
+                StopRunningAvelloProcesses(true);
+
+                string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Avello.lnk");
+                string startMenuDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Avello");
+                TryDeleteFile(desktopLnk);
+                TryDeleteDirectory(startMenuDir);
+
+                try { Registry.CurrentUser.DeleteSubKeyTree(UninstallRegPath, false); } catch { }
+
+                string installDir = GetDefaultInstallDir();
+                string selfExe = Assembly.GetEntryAssembly().Location;
+                if (Directory.Exists(installDir))
+                {
+                    TryDeleteFile(Path.Combine(installDir, "Avello.exe"));
+                    TryDeleteFile(Path.Combine(installDir, "browser-app.exe"));
+                    TryDeleteFile(Path.Combine(installDir, "WebView2Loader.dll"));
+                    TryDeleteFile(Path.Combine(installDir, "Avello.ru.txt"));
+
+                    string uninstExe = Path.Combine(installDir, "Uninstall.exe");
+                    if (string.Equals(Path.GetFullPath(selfExe), Path.GetFullPath(uninstExe), StringComparison.OrdinalIgnoreCase))
+                    {
+                        ScheduleSelfCleanup(installDir);
+                    }
+                    else
+                    {
+                        TryDeleteFile(uninstExe);
+                        TryDeleteDirectory(installDir);
+                    }
+                }
+
+                if (!isSilent)
+                {
+                    MessageBox.Show("Avello Browser успешно удалён.", "Удаление завершено", MessageBoxButton.OK, MessageBoxImage.Information);
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                if (!isSilent)
+                {
+                    MessageBox.Show("Ошибка удаления: " + ex.Message, "Удаление Avello Browser", MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+                return 1;
+            }
+        }
+
+        private static void PerformInstall(bool installDeps, bool makeDesktop, bool makeStartMenu, bool launchAfter, bool isSilent)
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "AvelloSetupCache");
+            Directory.CreateDirectory(tempDir);
+
+            // 1. Install WebView2 if missing
+            if (!_state.WebView2Ok && installDeps)
+            {
+                if (!isSilent) SetBadge(_badgeWv, _txtWvBadge, "Установка...", "busy");
+                string wvInstaller = Path.Combine(tempDir, "MicrosoftEdgeWebview2Setup.exe");
+                DownloadFile(WebView2BootstrapperUrl, wvInstaller, "Скачивание WebView2 Runtime", 5, 20, isSilent);
+                if (!isSilent) SetStatus("Установка Microsoft Edge WebView2 Runtime...", 26);
+                RunProcessWait(wvInstaller, "/silent /install");
+                string ver = GetWebView2Version();
+                _state.WebView2Ok = !string.IsNullOrEmpty(ver);
+                if (!isSilent)
+                {
+                    OnUi(delegate
+                    {
+                        _txtWvDetail.Text = _state.WebView2Ok ? "Установлен Microsoft Edge WebView2 v" + ver : "Установка WebView2 завершена";
+                    });
+                    SetBadge(_badgeWv, _txtWvBadge, _state.WebView2Ok ? "Установлен" : "Внимание", _state.WebView2Ok ? "ok" : "warn");
+                }
+            }
+
+            // 2. Install VC++ 2015-2022 x64 if missing
+            if (!_state.VcRedistOk && installDeps)
+            {
+                if (!isSilent) SetBadge(_badgeVc, _txtVcBadge, "Установка...", "busy");
+                string vcInstaller = Path.Combine(tempDir, "vc_redist.x64.exe");
+                DownloadFile(VcRedistX64Url, vcInstaller, "Скачивание Visual C++ 2015–2022 x64", 28, 16, isSilent);
+                if (!isSilent) SetStatus("Установка Visual C++ Redistributable (x64)...", 46);
+                RunProcessWait(vcInstaller, "/install /quiet /norestart");
+                string vc = GetVcRedistVersion();
+                _state.VcRedistOk = !string.IsNullOrEmpty(vc);
+                if (!isSilent)
+                {
+                    OnUi(delegate
+                    {
+                        _txtVcDetail.Text = _state.VcRedistOk ? "Установлен Visual C++ x64 (" + vc + ")" : "Установка Visual C++ завершена";
+                    });
+                    SetBadge(_badgeVc, _txtVcBadge, "Установлен", "ok");
+                }
+            }
+
+            // 3. Acquire Avello package (local ZIP or Cloud ZIP from GitHub Releases)
+            if (!isSilent) SetStatus("Получение пакета Avello Browser...", 50);
+            string zipPath = null;
+            string releaseVersion = "0.2.0";
+
+            if (!string.IsNullOrEmpty(_cliPackagePath) && File.Exists(_cliPackagePath))
+            {
+                zipPath = _cliPackagePath;
+                releaseVersion = ExtractVersionFromFilename(zipPath, "0.2.0");
+            }
+            else if (!string.IsNullOrEmpty(_state.LocalPackageZip) && File.Exists(_state.LocalPackageZip))
+            {
+                zipPath = _state.LocalPackageZip;
+                releaseVersion = ExtractVersionFromFilename(zipPath, "0.2.0");
+                string localSums = Path.Combine(Path.GetDirectoryName(zipPath), "SHA256SUMS.txt");
+                if (File.Exists(localSums))
+                {
+                    if (!VerifySha256FromManifest(zipPath, File.ReadAllText(localSums, Encoding.UTF8)))
+                        throw new Exception("Локальный архив не прошёл проверку целостности SHA-256.");
+                }
+            }
+            else
+            {
+                if (!isSilent) SetStatus("Поиск последнего релиза на GitHub (" + RepoSlug + ")...", 52);
+                ReleaseAssetInfo rel = _state.CloudRelease ?? FetchLatestGitHubRelease();
+                if (rel == null || (string.IsNullOrEmpty(rel.ZipUrl) && string.IsNullOrEmpty(rel.LegacySetupUrl)))
+                    throw new Exception("На GitHub (" + RepoSlug + ") не найден релизный пакет Avello.");
+
+                releaseVersion = string.IsNullOrEmpty(rel.Version) ? "0.2.0" : rel.Version;
+                if (!string.IsNullOrEmpty(rel.ZipUrl))
+                {
+                    string dlZip = Path.Combine(tempDir, rel.ZipName);
+                    DownloadFile(rel.ZipUrl, dlZip, "Облачная загрузка Avello " + rel.TagName, 55, 28, isSilent);
+                    if (!string.IsNullOrEmpty(rel.SumsUrl))
+                    {
+                        if (!isSilent) SetStatus("Проверка целостности SHA-256...", 84);
+                        string manifest = DownloadString(rel.SumsUrl);
+                        if (!VerifySha256FromManifest(dlZip, manifest))
+                            throw new Exception("Контрольная сумма SHA-256 загруженного архива не совпала.");
+                    }
+                    zipPath = dlZip;
+                }
+                else
+                {
+                    // Legacy fallback ONLY for *-x64-setup.exe, strictly rejecting self/AvelloSetup.exe
+                    string selfPath = Path.GetFullPath(Assembly.GetEntryAssembly().Location);
+                    if (string.Equals(rel.LegacySetupName, "AvelloSetup.exe", StringComparison.OrdinalIgnoreCase))
+                        throw new Exception("В релизе отсутствует архив Avello_*_x64.zip.");
+                    string dlExe = Path.Combine(tempDir, rel.LegacySetupName);
+                    if (string.Equals(Path.GetFullPath(dlExe), selfPath, StringComparison.OrdinalIgnoreCase))
+                        throw new Exception("Некорректный путь установщика.");
+                    DownloadFile(rel.LegacySetupUrl, dlExe, "Облачная загрузка Avello " + rel.TagName, 55, 28, isSilent);
+                    if (!string.IsNullOrEmpty(rel.SumsUrl))
+                    {
+                        string manifest = DownloadString(rel.SumsUrl);
+                        if (!VerifySha256FromManifest(dlExe, manifest))
+                            throw new Exception("Контрольная сумма SHA-256 не совпала.");
+                    }
+                    int rc = RunProcessWait(dlExe, "/S");
+                    if (rc != 0) throw new Exception("Установщик завершился с кодом " + rc + ".");
+                    FinalizeInstallAndLaunch(FindInstalledAvelloExe(_installDir), releaseVersion, makeDesktop, makeStartMenu, launchAfter, isSilent);
+                    return;
+                }
+            }
+
+            // 4. Close running Avello processes before extracting files
+            StopRunningAvelloProcesses(isSilent);
+
+            // 5. Extract archive safely into _installDir
+            if (!isSilent) SetStatus("Распаковка файлов Avello в " + _installDir + "...", 88);
+            Directory.CreateDirectory(_installDir);
+            string normalizedRoot = Path.GetFullPath(_installDir).TrimEnd('\\') + "\\";
+
+            using (ZipArchive archive = ZipFile.OpenRead(zipPath))
+            {
+                foreach (ZipArchiveEntry entry in archive.Entries)
+                {
+                    if (string.IsNullOrEmpty(entry.Name)) continue;
+                    string destPath = Path.GetFullPath(Path.Combine(_installDir, entry.FullName));
+                    if (!destPath.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase))
+                        throw new Exception("Обнаружен некорректный путь в архиве: " + entry.FullName);
+
+                    string entryDir = Path.GetDirectoryName(destPath);
+                    if (!string.IsNullOrEmpty(entryDir)) Directory.CreateDirectory(entryDir);
+                    entry.ExtractToFile(destPath, true);
+                }
+            }
+
+            string installedExe = FindInstalledAvelloExe(_installDir);
+            if (string.IsNullOrEmpty(installedExe) || !File.Exists(installedExe))
+                throw new Exception("Не удалось найти Avello.exe после распаковки.");
+
+            // Copy self as Uninstall.exe inside install folder
+            string selfExe = Path.GetFullPath(Assembly.GetEntryAssembly().Location);
+            string uninstExe = Path.GetFullPath(Path.Combine(_installDir, "Uninstall.exe"));
+            if (!string.Equals(selfExe, uninstExe, StringComparison.OrdinalIgnoreCase))
+            {
+                try { File.Copy(selfExe, uninstExe, true); } catch { }
+            }
+
+            RegisterUninstallEntry(_installDir, installedExe, uninstExe, releaseVersion);
+            FinalizeInstallAndLaunch(installedExe, releaseVersion, makeDesktop, makeStartMenu, launchAfter, isSilent);
+        }
+
+        private static void FinalizeInstallAndLaunch(string installedExe, string releaseVersion, bool makeDesktop, bool makeStartMenu, bool launchAfter, bool isSilent)
+        {
+            if (!string.IsNullOrEmpty(installedExe) && File.Exists(installedExe))
+            {
+                if (!isSilent) SetStatus("Настройка ярлыков и интеграции с Windows...", 95);
+                string deskLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Avello.lnk");
+                if (makeDesktop)
+                    CreateShortcut(deskLnk, installedExe, "Avello — быстрый VisionOS-браузер");
+                else if (!isSilent)
+                    TryDeleteFile(deskLnk);
+
+                string smDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Avello");
+                string smLnk = Path.Combine(smDir, "Avello.lnk");
+                if (makeStartMenu)
+                    CreateShortcut(smLnk, installedExe, "Avello — быстрый VisionOS-браузер");
+                else if (!isSilent)
+                    TryDeleteFile(smLnk);
+            }
+
+            if (!isSilent) SetStatus("Avello Browser v" + releaseVersion + " успешно установлен!", 100);
+
+            if (launchAfter && !string.IsNullOrEmpty(installedExe) && File.Exists(installedExe))
+            {
+                Process.Start(new ProcessStartInfo(installedExe) { UseShellExecute = true });
+            }
+        }
+
+        private static void StopRunningAvelloProcesses(bool autoClose)
+        {
+            string[] names = new string[] { "Avello", "browser-app" };
+            List<Process> active = new List<Process>();
+            foreach (string n in names)
+            {
+                foreach (Process p in Process.GetProcessesByName(n))
+                {
+                    active.Add(p);
+                }
+            }
+            if (active.Count == 0) return;
+
+            if (!autoClose && _window != null)
+            {
+                bool userApproved = false;
+                OnUi(delegate
+                {
+                    MessageBoxResult r = MessageBox.Show(
+                        _window,
+                        "Avello Browser сейчас запущен. Закрыть открытые окна браузера для установки?",
+                        "Закрыть Avello",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Question);
+                    userApproved = (r == MessageBoxResult.Yes);
+                });
+                if (!userApproved)
+                {
+                    foreach (Process p in active) p.Dispose();
+                    throw new Exception("Установка отменена: закройте окно Avello и повторите попытку.");
+                }
+            }
+
+            // Wait briefly in silent mode for app_for_exit.exit(0)
+            DateTime deadline = DateTime.UtcNow.AddSeconds(autoClose ? 4 : 2);
+            foreach (Process p in active)
+            {
+                try { p.CloseMainWindow(); } catch { }
+            }
+            while (DateTime.UtcNow < deadline)
+            {
+                bool anyAlive = false;
+                foreach (Process p in active)
+                {
+                    try { if (!p.HasExited) anyAlive = true; } catch { }
+                }
+                if (!anyAlive) break;
+                Thread.Sleep(250);
+            }
+            foreach (Process p in active)
+            {
+                try
+                {
+                    if (!p.HasExited)
+                    {
+                        p.Kill();
+                        p.WaitForExit(3000);
+                    }
+                }
+                catch { }
+                p.Dispose();
+            }
+        }
+
+        private static void RegisterUninstallEntry(string installDir, string exePath, string uninstallExe, string version)
+        {
+            try
+            {
+                long bytes = 0;
+                foreach (string f in Directory.GetFiles(installDir, "*", SearchOption.TopDirectoryOnly))
+                {
+                    try { bytes += new FileInfo(f).Length; } catch { }
+                }
+                int sizeKb = Math.Max(1024, (int)(bytes / 1024));
+
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(UninstallRegPath))
+                {
+                    if (key == null) return;
+                    key.SetValue("DisplayName", "Avello");
+                    key.SetValue("DisplayVersion", version);
+                    key.SetValue("Publisher", "Avello");
+                    key.SetValue("DisplayIcon", exePath + ",0");
+                    key.SetValue("InstallLocation", installDir);
+                    key.SetValue("UninstallString", "\"" + uninstallExe + "\" --uninstall");
+                    key.SetValue("QuietUninstallString", "\"" + uninstallExe + "\" --uninstall --silent");
+                    key.SetValue("URLInfoAbout", "https://github.com/" + RepoSlug);
+                    key.SetValue("EstimatedSize", sizeKb, RegistryValueKind.DWord);
+                    key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+                    key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+                }
+            }
+            catch { }
+        }
+
+        private static void DetectWindowsVersion()
+        {
+            int rtlMajor = 0;
+            int rtlBuild = 0;
+            try
+            {
+                OsVersionInfoExW osv = new OsVersionInfoExW();
+                osv.dwOSVersionInfoSize = Marshal.SizeOf(typeof(OsVersionInfoExW));
+                if (RtlGetVersion(ref osv) == 0)
+                {
+                    rtlMajor = osv.dwMajorVersion;
+                    rtlBuild = osv.dwBuildNumber;
+                }
+            }
+            catch { }
+
+            int regBuild = 0;
+            string displayVer = "";
+            try
+            {
+                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                {
+                    if (key != null)
+                    {
+                        int b;
+                        if (int.TryParse(Convert.ToString(key.GetValue("CurrentBuildNumber") ?? "0"), out b))
+                            regBuild = b;
+                        displayVer = Convert.ToString(key.GetValue("DisplayVersion") ?? key.GetValue("ReleaseId") ?? "").Trim();
+                    }
+                }
+            }
+            catch { }
+
+            int build = Math.Max(rtlBuild, regBuild);
+            if (build == 0) build = Environment.OSVersion.Version.Build;
+
+            int major = Math.Max(rtlMajor, Environment.OSVersion.Version.Major);
+            if (build >= 10240 && major < 10) major = 10;
+
+            bool is64 = Environment.Is64BitOperatingSystem;
+            _state.OsMajor = major;
+            _state.OsBuild = build;
+            _state.OsOk = is64 && (major >= 10 || build >= 10240);
+
+            string baseName = build >= 22000 ? "Windows 11" : (major >= 10 || build >= 10240 ? "Windows 10" : "Windows");
+            _state.OsDisplayName = string.IsNullOrEmpty(displayVer) ? baseName : (baseName + " " + displayVer);
         }
 
         private static void InspectLocalDrivers()
@@ -778,10 +1396,9 @@ namespace AvelloSetup
             {
                 ManagementObjectSearcher gpuSearcher = new ManagementObjectSearcher("SELECT Name, DriverVersion, ConfigManagerErrorCode FROM Win32_VideoController");
                 bool foundRealGpu = false;
-                bool basicAdapterOnly = true;
-                int gpuErrorCode = 0;
                 string gpuName = "";
                 string gpuVer = "";
+                int gpuErrorCode = 0;
 
                 foreach (ManagementObject obj in gpuSearcher.Get())
                 {
@@ -795,7 +1412,6 @@ namespace AvelloSetup
 
                     if (!isBasic)
                     {
-                        basicAdapterOnly = false;
                         foundRealGpu = true;
                         gpuName = name;
                         gpuVer = ver;
@@ -810,7 +1426,7 @@ namespace AvelloSetup
                     }
                 }
 
-                if (!foundRealGpu && basicAdapterOnly)
+                if (!foundRealGpu)
                 {
                     _state.DriversWarn = true;
                     notes.Add((string.IsNullOrEmpty(gpuName) ? "Нет GPU драйвера" : gpuName) + " (рекомендуется драйвер GPU)");
@@ -825,7 +1441,6 @@ namespace AvelloSetup
                     notes.Add(string.IsNullOrEmpty(gpuVer) ? gpuName : string.Format("{0} (v{1})", gpuName, gpuVer));
                 }
 
-                // Check audio devices presence
                 ManagementObjectSearcher audioSearcher = new ManagementObjectSearcher("SELECT Name, ConfigManagerErrorCode FROM Win32_SoundDevice");
                 int audioBroken = 0;
                 int audioOk = 0;
@@ -868,7 +1483,9 @@ namespace AvelloSetup
                 foreach (ManagementObject obj in s.Get())
                 {
                     string name = Convert.ToString(obj["Name"] ?? "");
-                    if (!string.IsNullOrEmpty(name) && name.IndexOf("Microsoft Basic", StringComparison.OrdinalIgnoreCase) < 0)
+                    if (!string.IsNullOrEmpty(name)
+                        && name.IndexOf("Microsoft Basic", StringComparison.OrdinalIgnoreCase) < 0
+                        && name.IndexOf("Базовый видеоадаптер", StringComparison.OrdinalIgnoreCase) < 0)
                     {
                         anyNonBasic = true;
                     }
@@ -889,30 +1506,8 @@ namespace AvelloSetup
             }
             catch
             {
-                try
-                {
-                    Process.Start(new ProcessStartInfo("devmgmt.msc") { UseShellExecute = true });
-                }
-                catch { }
+                try { Process.Start(new ProcessStartInfo("devmgmt.msc") { UseShellExecute = true }); } catch { }
             }
-        }
-
-        private static int GetWindowsBuildNumber()
-        {
-            try
-            {
-                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
-                {
-                    if (key != null)
-                    {
-                        string val = Convert.ToString(key.GetValue("CurrentBuildNumber") ?? "0");
-                        int b;
-                        if (int.TryParse(val, out b)) return b;
-                    }
-                }
-            }
-            catch { }
-            return Environment.OSVersion.Version.Build;
         }
 
         private static string GetWebView2Version()
@@ -969,11 +1564,15 @@ namespace AvelloSetup
             return null;
         }
 
-        private static double GetFreeDiskGb()
+        private static double GetFreeDiskGb(string targetPath)
         {
             try
             {
-                string root = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                string root = Path.GetPathRoot(string.IsNullOrEmpty(targetPath)
+                    ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+                    : targetPath);
+                if (string.IsNullOrEmpty(root))
+                    root = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
                 DriveInfo drive = new DriveInfo(root);
                 return drive.AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0);
             }
@@ -983,12 +1582,15 @@ namespace AvelloSetup
             }
         }
 
-        private static string FindLocalSetupInSameDir()
+        private static string FindLocalPackageZip()
         {
             try
             {
+                if (!string.IsNullOrEmpty(_cliPackagePath) && File.Exists(_cliPackagePath))
+                    return _cliPackagePath;
+
                 string dir = AppDomain.CurrentDomain.BaseDirectory;
-                string[] files = Directory.GetFiles(dir, "Avello*setup*.exe");
+                string[] files = Directory.GetFiles(dir, "Avello_*_x64.zip");
                 if (files.Length > 0)
                 {
                     Array.Sort(files, delegate(string a, string b)
@@ -1002,17 +1604,19 @@ namespace AvelloSetup
             return null;
         }
 
-        private static string FindInstalledAvelloExe()
+        private static string FindInstalledAvelloExe(string preferredDir)
         {
             string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-            string[] candidates = new string[]
+            List<string> candidates = new List<string>();
+            if (!string.IsNullOrEmpty(preferredDir))
             {
-                Path.Combine(localApp, "Avello", "Avello.exe"),
-                Path.Combine(localApp, "Avello", "browser-app.exe"),
-                Path.Combine(localApp, "Programs", "Avello", "Avello.exe"),
-                Path.Combine(progFiles, "Avello", "Avello.exe")
-            };
+                candidates.Add(Path.Combine(preferredDir, "Avello.exe"));
+                candidates.Add(Path.Combine(preferredDir, "browser-app.exe"));
+            }
+            candidates.Add(Path.Combine(localApp, "Avello", "Avello.exe"));
+            candidates.Add(Path.Combine(localApp, "Avello", "browser-app.exe"));
+            candidates.Add(Path.Combine(localApp, "Programs", "Avello", "Avello.exe"));
+
             foreach (string c in candidates)
             {
                 if (File.Exists(c)) return c;
@@ -1030,6 +1634,7 @@ namespace AvelloSetup
 
             ReleaseAssetInfo info = new ReleaseAssetInfo();
             info.TagName = obj.ContainsKey("tag_name") ? Convert.ToString(obj["tag_name"]) : "";
+            info.Version = info.TagName.TrimStart('v', 'V');
             object[] assets = obj.ContainsKey("assets") ? obj["assets"] as object[] : null;
             if (assets == null) return info;
 
@@ -1041,11 +1646,17 @@ namespace AvelloSetup
                 string dl = Convert.ToString(asset["browser_download_url"] ?? "");
                 long size = asset.ContainsKey("size") ? Convert.ToInt64(asset["size"]) : 0;
 
-                if (Regex.IsMatch(name, @"^Avello_[a-zA-Z0-9._-]+_x64-setup\.exe$"))
+                if (Regex.IsMatch(name, @"^Avello_[a-zA-Z0-9._-]+_x64\.zip$", RegexOptions.IgnoreCase))
                 {
-                    info.SetupName = name;
-                    info.SetupUrl = dl;
-                    info.SetupSize = size;
+                    info.ZipName = name;
+                    info.ZipUrl = dl;
+                    info.ZipSize = size;
+                }
+                else if (Regex.IsMatch(name, @"^Avello_[a-zA-Z0-9._-]+_x64-setup\.exe$", RegexOptions.IgnoreCase))
+                {
+                    info.LegacySetupName = name;
+                    info.LegacySetupUrl = dl;
+                    info.LegacySetupSize = size;
                 }
                 else if (name == "SHA256SUMS.txt")
                 {
@@ -1053,6 +1664,12 @@ namespace AvelloSetup
                 }
             }
             return info;
+        }
+
+        private static string ExtractVersionFromFilename(string path, string fallback)
+        {
+            Match m = Regex.Match(Path.GetFileName(path), @"Avello_([0-9]+\.[0-9]+\.[0-9]+(?:[-.][a-zA-Z0-9.-]+)?)_x64", RegexOptions.IgnoreCase);
+            return m.Success ? m.Groups[1].Value : fallback;
         }
 
         private static string DownloadString(string url)
@@ -1069,9 +1686,9 @@ namespace AvelloSetup
             }
         }
 
-        private static void DownloadFile(string url, string outFile, string label, int basePct, int spanPct)
+        private static void DownloadFile(string url, string outFile, string label, int basePct, int spanPct, bool isSilent)
         {
-            SetStatus(label + "...", basePct);
+            if (!isSilent) SetStatus(label + "...", basePct);
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.UserAgent = UserAgentHeader;
             req.Timeout = 30000;
@@ -1090,6 +1707,8 @@ namespace AvelloSetup
                 {
                     outStream.Write(buffer, 0, read);
                     downloaded += read;
+                    if (isSilent) continue;
+
                     int now = Environment.TickCount;
                     if (now - lastTick >= 80)
                     {
@@ -1145,9 +1764,8 @@ namespace AvelloSetup
         {
             string dir = Path.GetDirectoryName(shortcutPath);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-            {
                 Directory.CreateDirectory(dir);
-            }
+
             Type shellType = Type.GetTypeFromProgID("WScript.Shell");
             if (shellType == null) return;
             object shell = Activator.CreateInstance(shellType);
@@ -1166,6 +1784,42 @@ namespace AvelloSetup
             {
                 Marshal.FinalReleaseComObject(shell);
             }
+        }
+
+        private static void TryDeleteFile(string path)
+        {
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+        }
+
+        private static void TryDeleteDirectory(string path)
+        {
+            try { if (Directory.Exists(path)) Directory.Delete(path, true); } catch { }
+        }
+
+        private static void ScheduleSelfCleanup(string installDir)
+        {
+            try
+            {
+                string cmdArgs = string.Format("/c ping 127.0.0.1 -n 3 > nul & rmdir /s /q \"{0}\"", installDir);
+                ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", cmdArgs);
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                psi.CreateNoWindow = true;
+                psi.UseShellExecute = false;
+                Process.Start(psi);
+            }
+            catch { }
+        }
+
+        private static void WriteLog(string msg)
+        {
+            try
+            {
+                File.AppendAllText(
+                    Path.Combine(Path.GetTempPath(), "AvelloSetup.log"),
+                    DateTime.UtcNow.ToString("o") + " " + msg + Environment.NewLine,
+                    Encoding.UTF8);
+            }
+            catch { }
         }
     }
 }

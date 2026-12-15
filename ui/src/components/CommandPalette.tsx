@@ -96,6 +96,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   }, [open]);
 
   const items = useMemo<CommandItem[]>(() => {
+    if (!open) return [];
     const q = query.trim();
     const candidates: Array<{ score: number; item: CommandItem }> = [];
 
@@ -170,7 +171,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       }
     }
 
-    for (const h of history.slice(0, 40)) {
+    const seenUrls = new Set<string>();
+    for (const h of q ? history : history.slice(0, 40)) {
+      if (seenUrls.has(h.url)) continue;
+      seenUrls.add(h.url);
       const s = scoreMatch(q, `${h.title} ${h.url}`);
       if (s > 0) {
         candidates.push({
@@ -202,6 +206,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     return top;
   }, [
+    open,
     query,
     actions,
     workspaces,

@@ -426,7 +426,7 @@ impl<R: Runtime> UpdateManager<R> {
                     if let Some(ref telemetry) = self.telemetry {
                         telemetry.inspect_request(csum_url, InspectorPurpose::UpdateCheck, "GET", &[], None);
                     }
-                    if let Ok(csum_resp) = client.get(csum_url).send().await {
+                    if let Ok(csum_resp) = client.get(csum_url).send().await.and_then(|r| r.error_for_status()) {
                         if let Ok(text) = csum_resp.text().await {
                             expected_sha = extract_sha256_for_asset(&text, &asset_name);
                         }
@@ -446,7 +446,9 @@ impl<R: Runtime> UpdateManager<R> {
             }
             info!("Verified update installer SHA-256: {}", actual_sha256);
         } else {
-            info!("Computed update installer SHA-256 (no checksum manifest in release): {}", actual_sha256);
+            *self.status.write() = UpdateStatus::Error;
+            let _ = tokio::fs::remove_file(&target_path).await;
+            return Err(anyhow::anyhow!("Установка отменена. В релизе не найдена контрольная сумма SHA-256 для {}", asset_name));
         }
 
         *self.status.write() = UpdateStatus::Installing;
@@ -575,37 +577,18 @@ fn is_trusted_github_download_url(raw: &str) -> bool {
 }
 
 fn extract_sha256_for_asset(text: &str, asset_name: &str) -> Option<String> {
-    let lower_asset = asset_name.to_ascii_lowercase();
-    let mut single_hash: Option<String> = None;
-    let mut line_count = 0usize;
-
+    let mut expected = None;
     for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
+        let Some((digest, name)) = raw_line.trim().split_once(char::is_whitespace) else { continue };
+        if name.trim_start().trim_start_matches('*') != asset_name { continue; }
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
         }
-        line_count += 1;
-        let lower_line = line.to_ascii_lowercase();
-        let hex_token = line
-            .split(|c: char| !c.is_ascii_hexdigit())
-            .find(|tok| tok.len() == 64)
-            .map(str::to_ascii_lowercase);
-
-        if let Some(hash) = hex_token {
-            if lower_line.contains(&lower_asset) {
-                return Some(hash);
-            }
-            if single_hash.is_none() {
-                single_hash = Some(hash);
-            }
-        }
+        let value = digest.to_ascii_lowercase();
+        if expected.as_ref().is_some_and(|old| old != &value) { return None; }
+        expected = Some(value);
     }
-
-    if line_count == 1 {
-        single_hash
-    } else {
-        None
-    }
+    expected
 }
 
 fn parse_lenient_semver(raw: &str) -> Option<Version> {
@@ -692,6 +675,10 @@ mod tests {
 
     #[test]
     fn test_extract_sha256_for_asset() {
+        let h = "a".repeat(64);
+        assert!(extract_sha256_for_asset(&h, "app.exe").is_none());
+        assert!(extract_sha256_for_asset(&format!("{h}  app.exe.bak"), "app.exe").is_none());
+        assert!(extract_sha256_for_asset(&format!("{h}  app.exe\n{}  app.exe", "b".repeat(64)), "app.exe").is_none());
         let manifest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  Avello_0.2.0_x64-setup.exe\n\
                         fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210  Avello_0.2.0_x64.msi\n";
         let digest = extract_sha256_for_asset(manifest, "Avello_0.2.0_x64-setup.exe").unwrap();

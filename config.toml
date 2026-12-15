@@ -32,7 +32,7 @@ mode = "custom"
 accent_hex = "#a855f7"
 
 # Border radius in pixels
-border_radius_px = 8
+border_radius_px = 12
 
 # UI scale factor (0.8 - 1.5)
 ui_scale = 1.0

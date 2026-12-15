@@ -101,37 +101,67 @@ impl ParsedFilterRule {
         })
     }
 
-    fn matches(&self, req_url_lower: &str, req_host: &str, is_third_party: bool) -> bool {
-        if self.third_party_only && !is_third_party {
-            return false;
-        }
-        if let Some(ref dom) = self.domain {
-            return host_matches_domain(req_host, dom);
-        }
-        if let Some(ref sub) = self.substring {
-            return req_url_lower.contains(sub);
-        }
-        false
-    }
 }
 
 fn host_matches_domain(host: &str, domain: &str) -> bool {
-    if host == domain {
-        return true;
-    }
-    host.len() > domain.len()
-        && host.ends_with(domain)
-        && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+    host == domain || host.strip_suffix(domain).is_some_and(|s| s.ends_with('.'))
 }
 
 fn registrable_root(host: &str) -> &str {
-    let parts: Vec<&str> = host.split('.').collect();
-    if parts.len() <= 2 {
-        host
-    } else {
-        let len = parts.len();
-        let tail_offset = host.len() - (parts[len - 2].len() + 1 + parts[len - 1].len());
-        &host[tail_offset..]
+    if host.parse::<std::net::IpAddr>().is_ok() { return host; }
+    psl::domain_str(host).unwrap_or(host)
+}
+
+fn domain_hit(mut host: &str, set: &HashSet<String>) -> bool {
+    if set.is_empty() { return false; }
+    loop {
+        if set.contains(host) { return true; }
+        let Some((_, parent)) = host.split_once('.') else { return false };
+        host = parent;
+    }
+}
+
+// Keep exceptions separate so rule order never changes the allow-list precedence.
+#[derive(Default, Debug)]
+struct Matcher {
+    domains: HashSet<String>,
+    patterns: Vec<String>,
+    machine: Option<aho_corasick::AhoCorasick>,
+}
+
+impl Matcher {
+    fn matches(&self, url: &str, host: &str) -> bool {
+        domain_hit(host, &self.domains) || match &self.machine {
+            Some(ac) => ac.is_match(url),
+            None => self.patterns.iter().any(|p| url.contains(p)),
+        }
+    }
+}
+
+#[derive(Default, Debug)]
+struct Rules {
+    raw: Vec<String>,
+    block: [Matcher; 2],
+    allow: [Matcher; 2],
+}
+
+impl Rules {
+    fn compile(lines: &[String]) -> Self {
+        let mut index = Self::default();
+        for rule in lines.iter().filter_map(|line| ParsedFilterRule::parse(line)) {
+            let group = if rule.is_exception { &mut index.allow } else { &mut index.block };
+            let m = &mut group[usize::from(rule.third_party_only)];
+            if let Some(domain) = rule.domain { m.domains.insert(domain); }
+            if let Some(pattern) = rule.substring { m.patterns.push(pattern); }
+            index.raw.push(rule.raw);
+        }
+        for m in index.allow.iter_mut().chain(&mut index.block) {
+            if !m.patterns.is_empty() {
+                m.machine = aho_corasick::AhoCorasick::new(&m.patterns).ok();
+                if m.machine.is_some() { m.patterns = Vec::new(); }
+            }
+        }
+        index
     }
 }
 
@@ -339,8 +369,8 @@ pub struct AdBlocker {
     last_emit_ms: AtomicU64,
     tab_blocked: DashMap<String, u64>,
     whitelist: RwLock<HashSet<String>>,
-    custom_rules: RwLock<Vec<ParsedFilterRule>>,
-    ad_hosts: Vec<&'static str>,
+    custom_rules: RwLock<Rules>,
+    ad_hosts: HashSet<String>,
 }
 
 impl AdBlocker {
@@ -360,8 +390,8 @@ impl AdBlocker {
             last_emit_ms: AtomicU64::new(0),
             tab_blocked: DashMap::new(),
             whitelist: RwLock::new(set),
-            custom_rules: RwLock::new(Vec::new()),
-            ad_hosts: AD_HOST_LIST.to_vec(),
+            custom_rules: RwLock::new(Rules::default()),
+            ad_hosts: AD_HOST_LIST.iter().map(|s| (*s).to_owned()).collect(),
         }
     }
 
@@ -430,20 +460,13 @@ impl AdBlocker {
 
     /// Replace custom ABP / EasyList filter rules.
     pub fn set_custom_rules(&self, rules: &[String]) {
-        let parsed: Vec<ParsedFilterRule> = rules
-            .iter()
-            .filter_map(|line| ParsedFilterRule::parse(line))
-            .collect();
-        *self.custom_rules.write() = parsed;
+        let next = Rules::compile(rules);
+        *self.custom_rules.write() = next;
     }
 
     /// Return currently active custom filter rule lines.
     pub fn custom_rules(&self) -> Vec<String> {
-        self.custom_rules
-            .read()
-            .iter()
-            .map(|r| r.raw.clone())
-            .collect()
+        self.custom_rules.read().raw.clone()
     }
 
     /// Check if a hostname is whitelisted.
@@ -453,13 +476,7 @@ impl AdBlocker {
             return false;
         }
         let guard = self.whitelist.read();
-        if guard.contains(&lower) {
-            return true;
-        }
-        // Match subdomains of whitelisted root domains (e.g. sub.example.com when example.com whitelisted)
-        guard
-            .iter()
-            .any(|w| lower == *w || lower.ends_with(&format!(".{w}")))
+        domain_hit(&lower, &guard)
     }
 
     /// Toggle whitelist status for a hostname and return its new state (`true` = whitelisted).
@@ -536,27 +553,14 @@ impl AdBlocker {
         // Explicit @@ exception rules override all built-in and custom block rules.
         {
             let rules = self.custom_rules.read();
-            if rules
-                .iter()
-                .any(|r| r.is_exception && r.matches(&lower_url, &lower_host, is_third_party))
-            {
-                return false;
-            }
-            if ads_on
-                && rules
-                    .iter()
-                    .any(|r| !r.is_exception && r.matches(&lower_url, &lower_host, is_third_party))
-            {
-                return true;
-            }
+            let hits = |group: &[Matcher; 2]| group[0].matches(&lower_url, &lower_host)
+                || (is_third_party && group[1].matches(&lower_url, &lower_host));
+            if hits(&rules.allow) { return false; }
+            if ads_on && hits(&rules.block) { return true; }
         }
 
         if ads_on {
-            if self
-                .ad_hosts
-                .iter()
-                .any(|ad| host_matches_domain(&lower_host, ad))
-            {
+            if domain_hit(&lower_host, &self.ad_hosts) {
                 return true;
             }
             if AD_URL_SUBSTRINGS.iter().any(|tok| lower_url.contains(tok)) {
@@ -612,6 +616,31 @@ impl AdBlocker {
   // =========================================================================
   let __muted = {initially_muted};
   const __contexts = new Set();
+  // Remember only a dirty bit, never the contents of forms.
+  let dirty = false;
+  document.addEventListener('input', () => {{ dirty = true; }}, true);
+  document.addEventListener('change', () => {{ dirty = true; }}, true);
+  const calls = new Set();
+  if (window.RTCPeerConnection) {{
+    window.RTCPeerConnection = new Proxy(window.RTCPeerConnection, {{
+      construct(target, args, receiver) {{
+        const peer = Reflect.construct(target, args, receiver);
+        calls.add(peer);
+        peer.addEventListener('connectionstatechange', () => {{
+          if (['closed','failed'].includes(peer.connectionState)) calls.delete(peer);
+        }});
+        return peer;
+      }}
+    }});
+  }}
+  window.__avelloSleepPoint = () => {{
+    if (dirty || calls.size || document.readyState !== 'complete' ||
+        document.pictureInPictureElement || document.fullscreenElement ||
+        document.querySelector('iframe,frame') ||
+        [...__contexts].some(c => c.state === 'running') ||
+        [...document.querySelectorAll('audio,video')].some(el => !el.paused && !el.ended)) return null;
+    return [window.scrollX, window.scrollY];
+  }};
 
   function applyMediaMute(el) {{
     if (!el || el.nodeType !== 1) return;
@@ -625,8 +654,6 @@ impl AdBlocker {
         }} else if (el.dataset.__origMuted !== undefined) {{
           el.muted = el.dataset.__origMuted === '1';
           delete el.dataset.__origMuted;
-        }} else {{
-          el.muted = false;
         }}
       }} catch (_) {{}}
     }}
@@ -684,6 +711,7 @@ impl AdBlocker {
 
   window.__BROWSER_SET_MUTED__ = function(nextMuted) {{
     __muted = !!nextMuted;
+    observeMedia();
     scanMedia(document);
     syncAudioContexts();
     try {{
@@ -712,16 +740,17 @@ impl AdBlocker {
     }}
   }});
 
-  if (document.documentElement) {{
-    mediaObserver.observe(document.documentElement, {{ childList: true, subtree: true }});
-  }} else {{
-    window.addEventListener('DOMContentLoaded', () => {{
-      if (document.documentElement) {{
-        mediaObserver.observe(document.documentElement, {{ childList: true, subtree: true }});
-      }}
-      if (__muted) scanMedia(document);
-    }}, {{ once: true }});
+  function observeMedia() {{
+    mediaObserver.disconnect();
+    if (__muted && document.documentElement) {{
+      mediaObserver.observe(document.documentElement, {{ childList: true, subtree: true }});
+    }}
   }}
+  observeMedia();
+  window.addEventListener('DOMContentLoaded', () => {{
+    observeMedia();
+    if (__muted) scanMedia(document);
+  }}, {{ once: true }});
 
   if (__muted) {{
     window.addEventListener('DOMContentLoaded', () => scanMedia(document));
@@ -1014,16 +1043,21 @@ impl AdBlocker {
         }} catch (_) {{}}
       }};
 
-      const ytObserver = new MutationObserver(skipYtAds);
+      let pending = 0;
+      const schedule = () => {{
+        if (pending || document.hidden) return;
+        pending = setTimeout(() => {{ pending = 0; skipYtAds(); }}, 100);
+      }};
+      const ytObserver = new MutationObserver(schedule);
       const startYtObserver = () => {{
-        if (document.body) {{
-          ytObserver.observe(document.body, {{ childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }});
-        }}
-        skipYtAds();
+        ytObserver.disconnect();
+        if (document.hidden || !document.body) return;
+        ytObserver.observe(document.body, {{ childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }});
+        schedule();
       }};
       if (document.body) startYtObserver();
-      else window.addEventListener('DOMContentLoaded', startYtObserver, {{ once: true }});
-      setInterval(skipYtAds, 350);
+      else document.addEventListener('DOMContentLoaded', startYtObserver, {{ once: true }});
+      document.addEventListener('visibilitychange', startYtObserver);
     }}
   }}
 
@@ -1103,6 +1137,18 @@ impl AdBlocker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn indexed_rules_keep_exceptions_and_site_boundaries() {
+        let b = AdBlocker::new(true, &[]);
+        b.set_custom_rules(&["||unrelated.co.uk^$third-party".into(), "@@/allowed".into(), "/sponsor.gif".into()]);
+        let check = |url| b.should_block_subresource(url, Some("shop.example.co.uk"), false);
+        assert!(check("https://cdn.unrelated.co.uk/x"));
+        assert!(!check("https://cdn.unrelated.co.uk/allowed"));
+        assert!(!check("https://notunrelated.co.uk/x"));
+        assert!(check("https://example.org/sponsor.gif"));
+        b.set_custom_rules(&[]);
+        assert!(!check("https://cdn.unrelated.co.uk/x"));
+    }
 
     #[test]
     fn test_subresource_blocking_and_whitelist() {

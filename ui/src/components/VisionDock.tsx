@@ -34,6 +34,7 @@ interface VisionDockProps {
   onToggleAdblock: () => void;
   onCycleGlassStyle: () => void;
   onOpenThemes: () => void;
+  onOpenExtensions?: () => void;
   onOpenSettings: () => void;
   onIncognito: () => void;
   onExitVisionMode: () => void;
@@ -72,6 +73,7 @@ export const VisionDock: React.FC<VisionDockProps> = ({
   onToggleAdblock,
   onCycleGlassStyle,
   onOpenThemes,
+  onOpenExtensions,
   onOpenSettings,
   onIncognito,
   onExitVisionMode,
@@ -315,6 +317,20 @@ export const VisionDock: React.FC<VisionDockProps> = ({
             </span>
             <span className="vision-dock-label">Стиль</span>
           </button>
+
+          {onOpenExtensions && (
+            <button
+              type="button"
+              className="vision-dock-item"
+              onClick={onOpenExtensions}
+              title="Плагины и расширения"
+            >
+              <span className="vision-dock-icon">
+                <i className="fa-solid fa-puzzle-piece" aria-hidden="true" />
+              </span>
+              <span className="vision-dock-label">Плагины</span>
+            </button>
+          )}
 
           {onToggleSplitView && (
             <button

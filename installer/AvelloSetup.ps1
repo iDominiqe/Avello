@@ -160,6 +160,14 @@ function New-ShortcutFile {
     $lnk.Save()
 }
 
+function Test-AvelloPackageDigest {
+    param([string]$File, [string]$Manifest)
+    $leaf = [regex]::Escape([System.IO.Path]::GetFileName($File))
+    $rows = [regex]::Matches($Manifest, "(?m)^([a-fA-F0-9]{64})[ \t]+\*?$leaf[ \t]*\r?$")
+    if ($rows.Count -ne 1) { return $false }
+    return (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash -eq $rows[0].Groups[1].Value
+}
+
 function Download-FileWithProgress {
     param(
         [Parameter(Mandatory)][string]$Url,
@@ -170,7 +178,7 @@ function Download-FileWithProgress {
     )
     Set-Status "$Label..." $BaseProgress
     $req = [System.Net.HttpWebRequest]::Create($Url)
-    $req.UserAgent = 'Avello-Setup-Wizard/0.1.0'
+    $req.UserAgent = 'Avello-Setup-Wizard/0.2.0'
     $req.Timeout = 30000
     $req.AllowAutoRedirect = $true
     $resp = $req.GetResponse()
@@ -650,28 +658,40 @@ function Start-AvelloInstallation {
         $setupExe = Find-LocalInstaller
 
         if (-not $setupExe) {
+            $release = $null
             try {
                 Set-Status "Проверка последнего релиза на GitHub ($($script:RepoSlug))..." 55
-                $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$($script:RepoSlug)/releases/latest" -Headers @{ 'User-Agent' = 'Avello-Setup-Wizard/0.1.0'; 'Accept' = 'application/vnd.github+json' } -TimeoutSec 20
-                $asset = $release.assets | Where-Object { $_.name -match '(?i)setup.*\.exe$' -or $_.name -match '(?i)\.exe$' } | Select-Object -First 1
-                if ($asset) {
-                    $setupExe = Join-Path $tempDir $asset.name
-                    Download-FileWithProgress -Url $asset.browser_download_url -OutFile $setupExe -Label "Скачивание Avello $($release.tag_name)" -BaseProgress 58 -SpanProgress 24
-                }
+                $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$($script:RepoSlug)/releases/latest" -Headers @{ 'User-Agent' = 'Avello-Setup-Wizard/0.2.0'; 'Accept' = 'application/vnd.github+json' } -TimeoutSec 20
             } catch {
-                # Fallback to local portable binary if GitHub release isn't published yet
+                # Local builds can run when no remote release exists.
+            }
+            if ($release) {
+                $asset = $release.assets | Where-Object { $_.name -match '^Avello_[a-z0-9._-]+_x64-setup\.exe$' } | Select-Object -First 1
+                $sums = $release.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' } | Select-Object -First 1
+                if (-not $asset -or -not $sums) { throw 'В релизе отсутствует установщик x64 или SHA256SUMS.txt.' }
+                $manifest = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Uri $sums.browser_download_url).Content
+                if ($manifest -is [byte[]]) { $manifest = [Text.Encoding]::UTF8.GetString($manifest) }
+                $candidate = Join-Path $tempDir $asset.name
+                Download-FileWithProgress -Url $asset.browser_download_url -OutFile $candidate -Label "Скачивание Avello $($release.tag_name)" -BaseProgress 58 -SpanProgress 24
+                if (-not (Test-AvelloPackageDigest $candidate $manifest)) { throw 'Не удалось подтвердить SHA-256 установщика Avello.' }
+                $setupExe = $candidate
             }
         }
 
+        if (Get-Process -Name 'Avello', 'browser-app' -ErrorAction SilentlyContinue) {
+            throw 'Закройте Avello, чтобы завершить сохранение вкладок, и повторите установку.'
+        }
         # Step 4: Run NSIS installer OR deploy local release binary
         if ($setupExe -and (Test-Path $setupExe)) {
             Set-Status 'Установка Avello Browser в систему...' 84
-            # Stop running Avello before upgrading
-            Get-Process -Name 'Avello', 'browser-app' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Milliseconds 300
+            $localManifest = Join-Path (Split-Path -Parent $setupExe) 'SHA256SUMS.txt'
+            if ((Test-Path -LiteralPath $localManifest) -and -not (Test-AvelloPackageDigest $setupExe (Get-Content -LiteralPath $localManifest -Raw))) {
+                throw 'Локальный установщик не прошёл проверку SHA-256.'
+            }
 
             $proc = Start-Process -FilePath $setupExe -ArgumentList '/S' -PassThru
             while (-not $proc.HasExited) { Start-Sleep -Milliseconds 150; Invoke-UiPump }
+            if ($proc.ExitCode -ne 0) { throw "Установка не завершена. Код $($proc.ExitCode)." }
             $script:InstalledExe = Find-InstalledAvelloExe
         } else {
             $portableBin = Find-LocalPortableBinary
@@ -681,8 +701,6 @@ function Start-AvelloInstallation {
             Set-Status 'Копирование файлов Avello в %LOCALAPPDATA%\Avello...' 80
             $installDir = Join-Path $env:LOCALAPPDATA 'Avello'
             if (-not (Test-Path $installDir)) { New-Item -ItemType Directory -Path $installDir -Force | Out-Null }
-            Get-Process -Name 'Avello', 'browser-app' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Milliseconds 300
 
             $destExe = Join-Path $installDir 'Avello.exe'
             Copy-Item -Path $portableBin -Destination $destExe -Force

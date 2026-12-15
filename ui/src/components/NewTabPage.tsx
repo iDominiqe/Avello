@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { AvelloLogo } from './AvelloLogo';
 import { pickDisplayFavicon, usePrivacyFavicons } from '../utils/favicon';
+import { speedDialKey } from '../hooks/useLibrary';
 
 interface BookmarkItem {
   id: string;
@@ -32,11 +33,12 @@ interface BookmarkItem {
 interface NewTabPageProps {
   config: any;
   bookmarks: BookmarkItem[];
+  privateTab?: boolean;
   onNavigate: (url: string) => void;
   onAddBookmark: (bookmark: BookmarkItem) => void;
   onOpenCustomize?: () => void;
   onOpenSidebarPanel?: (panel: string) => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (section?: string) => void;
   visionMode?: boolean;
   onToggleVisionMode?: () => void;
 }
@@ -68,6 +70,7 @@ function getGreeting(hour: number): string {
 export const NewTabPage: React.FC<NewTabPageProps> = ({
   config,
   bookmarks,
+  privateTab = false,
   onNavigate,
   onAddBookmark: _onAddBookmark,
   onOpenCustomize,
@@ -80,7 +83,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
   const [now, setNow] = useState(() => new Date());
   const [speedDialSites, setSpeedDialSites] = useState<SpeedDialSite[]>(() => {
     try {
-      const saved = localStorage.getItem('browser_speed_dial_v1');
+      const saved = localStorage.getItem(speedDialKey());
       return saved ? JSON.parse(saved) : DEFAULT_SPEED_DIAL;
     } catch {
       return DEFAULT_SPEED_DIAL;
@@ -98,7 +101,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
 
   useEffect(() => {
     try {
-      localStorage.setItem('browser_speed_dial_v1', JSON.stringify(speedDialSites));
+      localStorage.setItem(speedDialKey(), JSON.stringify(speedDialSites));
     } catch {
       // ignore storage errors
     }
@@ -126,8 +129,8 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
 
   const faviconMap = usePrivacyFavicons([
     ...speedDialSites.map(s => s.url),
-    ...bookmarks.map(b => b.url),
-  ]);
+    ...bookmarks.slice(0, 6).map(b => b.url),
+  ], privateTab);
 
   const getFavicon = (url: string) =>
     pickDisplayFavicon(url, undefined, faviconMap, 64);
@@ -318,11 +321,19 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
               <i className="fa-solid fa-clock-rotate-left text-accent fa-lg" aria-hidden="true" />
               <span>История</span>
             </button>
+            <button className="quick-link-card" onClick={() => onOpenSettings?.('extensions')}>
+              <i className="fa-solid fa-puzzle-piece text-accent fa-lg" aria-hidden="true" />
+              <span>Плагины</span>
+            </button>
+            <button className="quick-link-card" onClick={() => onOpenSettings?.('import_export')}>
+              <i className="fa-solid fa-key text-accent fa-lg" aria-hidden="true" />
+              <span>Импорт и пароли</span>
+            </button>
             <button className="quick-link-card" onClick={onOpenCustomize}>
               <i className="fa-solid fa-wand-magic-sparkles text-accent fa-lg" aria-hidden="true" />
-              <span>Темы и стекло</span>
+              <span>Темы VisionOS</span>
             </button>
-            <button className="quick-link-card" onClick={onOpenSettings}>
+            <button className="quick-link-card" onClick={() => onOpenSettings?.('appearance')}>
               <i className="fa-solid fa-gear text-accent fa-lg" aria-hidden="true" />
               <span>Настройки</span>
             </button>

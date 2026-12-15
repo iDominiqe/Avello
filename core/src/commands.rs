@@ -12,7 +12,7 @@ use crate::engine::{BrowserEngine, NavigationRequest, WindowConfig, WindowBounds
 use crate::privacy::{TelemetryGuard, ConsentStatus, AuditLog};
 use crate::profile::{ProfileManager, Profile, ProfileSettings, StorageQuota};
 use crate::session::{
-    clear_session_at, load_session_from, save_session_to, session_file_path, SessionData,
+    clear_session_at, load_session_from, save_session_to, profile_session_path, SessionData,
 };
 use crate::AppState;
 
@@ -24,7 +24,9 @@ type CommandResult<T> = std::result::Result<T, String>;
 pub async fn get_config(
     state: State<'_, AppState<tauri::Wry>>,
 ) -> CommandResult<Config> {
-    Ok(state.config.read().clone())
+    let mut cfg = state.config.read().clone();
+    cfg.profile.active_profile = state.active_profile().map_err(|e|e.to_string())?.id.clone();
+    Ok(cfg)
 }
 
 #[tauri::command]
@@ -47,6 +49,29 @@ pub async fn update_config(
     }
     config.save().await.map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Apply one batch of settings changes without reloading the UI for each slider step.
+#[tauri::command]
+pub async fn update_config_batch(
+    state: State<'_, AppState<tauri::Wry>>,
+    changes: std::collections::BTreeMap<String, serde_json::Value>,
+) -> CommandResult<()> {
+    let next = {
+        let mut cfg = state.config.write();
+        let mut candidate = cfg.clone();
+        for (key, value) in &changes {
+            candidate.set_json(key, value.clone()).map_err(|e|e.to_string())?;
+        }
+        cfg.replace_settings(candidate.clone());
+        candidate
+    };
+    state.adblock.set_enabled(next.privacy.adblock_enabled);
+    state.adblock.set_trackers_enabled(next.privacy.block_trackers);
+    if changes.contains_key("privacy.adblock_custom_rules") {
+        state.adblock.set_custom_rules(&next.privacy.adblock_custom_rules);
+    }
+    next.save().await.map_err(|e|e.to_string())
 }
 
 #[tauri::command]
@@ -241,14 +266,18 @@ pub async fn set_active_profile(
     state: State<'_, AppState<tauri::Wry>>,
     id: String,
 ) -> CommandResult<()> {
+    let profile = state.profiles.get_profile(&id).map_err(|e|e.to_string())?;
+    if profile.incognito { return Err("Временный профиль недоступен".into()); }
+    let downloads = crate::downloads::DownloadManager::open(&profile).await.map_err(|e|e.to_string())?;
+    let mut cfg = state.config.read().clone();
+    cfg.profile.active_profile = id.clone();
+    cfg.save().await.map_err(|e|e.to_string())?;
     state.profiles.set_active(&id).await.map_err(|e| e.to_string())?;
+    state.config.write().profile.active_profile = id.clone();
+    *state.downloads.write() = Arc::new(downloads);
+    state.muted_tabs.clear();
+    state.telemetry.inspector().clear();
     let _ = state.profiles.touch_profile(&id).await;
-    let cfg_clone = {
-        let mut cfg = state.config.write();
-        cfg.profile.active_profile = id.clone();
-        cfg.clone()
-    };
-    let _ = cfg_clone.save().await;
 
     // Close existing child tab webviews so next activation mounts under the selected profile's storage directory.
     for entry in state.tab_webviews.iter() {
@@ -606,31 +635,28 @@ pub async fn navigate_tab(
         custom_ua
     };
     let is_incognito = incognito.unwrap_or(false);
-    let profile_data_dir = if !is_incognito && state.config.read().profile.isolated_storage {
-        state
-            .profiles
-            .get_active()
-            .ok()
-            .filter(|p| !p.is_default && !p.incognito)
-            .and_then(|p| state.profiles.profile_data_dir(&p.id).ok())
-    } else {
-        None
+    let profile = state.active_profile().map_err(|e|e.to_string())?;
+    let profile_data_dir = if is_incognito { None } else {
+        let data_dir = state.profiles.profile_data_dir(&profile.id).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&data_dir).map_err(|e|e.to_string())?;
+        Some(data_dir)
     };
-
-    let downloads_mgr = Arc::clone(&state.downloads);
+    let downloads_mgr = state.downloads.read().clone();
+    let profiles_for_dl = Arc::clone(&state.profiles);
     let app_for_dl = state.app_handle.clone();
     let userscripts_for_load = Arc::clone(&state.userscripts);
+    let extensions_for_load = Arc::clone(&state.extensions);
 
     let mut builder = tauri::webview::WebviewBuilder::new(
         format!("tab-{}", tab_id),
         tauri::WebviewUrl::External(parsed_url),
     )
     .incognito(is_incognito)
+    .browser_extensions_enabled(!is_incognito)
     .background_color(bg_color)
     .additional_browser_args(&browser_args)
     .user_agent(&ua_string);
     if let Some(ref data_dir) = profile_data_dir {
-        let _ = std::fs::create_dir_all(data_dir);
         builder = builder.data_directory(data_dir.clone());
     }
     if let Some(p_url) = proxy_url {
@@ -646,8 +672,11 @@ pub async fn navigate_tab(
                 .unwrap_or_else(|| std::ffi::OsString::from("download"));
             let dest_path = crate::downloads::default_download_dir().join(file_name);
             *destination = dest_path.clone();
+            if is_incognito { return true; }
             let entry = downloads_mgr.record_started(url.as_str(), &dest_path);
-            let _ = app_for_dl.emit("download-updated", &entry);
+            if profiles_for_dl.get_active().is_ok_and(|p| p.id == profile.id) {
+                let _ = app_for_dl.emit("download-updated", &entry);
+            }
             let dl_save = Arc::clone(&downloads_mgr);
             tauri::async_runtime::spawn(async move {
                 let _ = dl_save.save().await;
@@ -655,8 +684,11 @@ pub async fn navigate_tab(
             true
         }
         tauri::webview::DownloadEvent::Finished { url, path, success } => {
+            if is_incognito { return true; }
             if let Some(entry) = downloads_mgr.record_finished(url.as_str(), path.as_deref(), success) {
-                let _ = app_for_dl.emit("download-updated", &entry);
+                if profiles_for_dl.get_active().is_ok_and(|p| p.id == profile.id) {
+                    let _ = app_for_dl.emit("download-updated", &entry);
+                }
                 let dl_save = Arc::clone(&downloads_mgr);
                 tauri::async_runtime::spawn(async move {
                     let _ = dl_save.save().await;
@@ -685,7 +717,7 @@ pub async fn navigate_tab(
         } else if url_str.starts_with("http://") || url_str.starts_with("https://") {
             let _ = app_for_win.emit(
                 "tab-open-url",
-                serde_json::json!({ "url": url_str }),
+                serde_json::json!({ "url": url_str, "incognito": is_incognito, "opener": tab_id_win }),
             );
         }
         tauri::webview::NewWindowResponse::Deny
@@ -694,10 +726,15 @@ pub async fn navigate_tab(
         let loading = matches!(payload.event(), tauri::webview::PageLoadEvent::Started);
         let page_url = payload.url().to_string();
         let phase = if loading { "document-start" } else { "document-end" };
-        if let Some(js) = userscripts_for_load.matching_js_for_url(&page_url, phase) {
-            let _ = wv.eval(&js);
+        if !is_incognito {
+            if let Some(js) = userscripts_for_load.matching_js_for_url(&page_url, phase) {
+                let _ = wv.eval(&js);
+            }
         }
         if !loading {
+            if let Some(plugin_js) = (!is_incognito).then(|| extensions_for_load.matching_plugin_js_for_url(&page_url)).flatten() {
+                let _ = wv.eval(&plugin_js);
+            }
             if let Some(m) = muted_for_load.get(&tab_id_load) {
                 if *m.value() {
                     let _ = wv.eval("if (window.__BROWSER_SET_MUTED__) window.__BROWSER_SET_MUTED__(true);");
@@ -738,6 +775,9 @@ pub async fn navigate_tab(
         state.app_handle.clone(),
         js_enabled,
     );
+    if !is_incognito {
+        crate::webview2_native::sync_webview_extensions(&wv, Arc::clone(&state.extensions));
+    }
 
     let _ = wv.set_zoom(zoom);
     if !visible {
@@ -893,15 +933,18 @@ pub async fn sync_tab_views(
 
 /// Load persisted browser session (`session.json`) if available
 #[tauri::command]
-pub async fn load_session() -> CommandResult<Option<SessionData>> {
-    let path = session_file_path().map_err(|e| e.to_string())?;
+pub async fn load_session(state: State<'_, AppState<tauri::Wry>>) -> CommandResult<Option<SessionData>> {
+    let profile = state.active_profile().map_err(|e| e.to_string())?;
+    let path = profile_session_path(&profile);
     Ok(load_session_from(&path).await)
 }
 
 /// Save open non-incognito tabs, workspaces, and split state atomically
 #[tauri::command]
-pub async fn save_session(session: SessionData) -> CommandResult<()> {
-    let path = session_file_path().map_err(|e| e.to_string())?;
+pub async fn save_session(state: State<'_, AppState<tauri::Wry>>, profile_id:String, session: SessionData) -> CommandResult<()> {
+    let profile = state.active_profile().map_err(|e|e.to_string())?;
+    if profile.id != profile_id || state.config.read().privacy.clear_on_exit { return Ok(()); }
+    let path = profile_session_path(&profile);
     save_session_to(&path, &session)
         .await
         .map_err(|e| e.to_string())
@@ -909,8 +952,9 @@ pub async fn save_session(session: SessionData) -> CommandResult<()> {
 
 /// Delete persisted session file (`session.json`)
 #[tauri::command]
-pub async fn clear_session() -> CommandResult<()> {
-    let path = session_file_path().map_err(|e| e.to_string())?;
+pub async fn clear_session(state: State<'_, AppState<tauri::Wry>>) -> CommandResult<()> {
+    let profile = state.active_profile().map_err(|e|e.to_string())?;
+    let path = profile_session_path(&profile);
     clear_session_at(&path).await.map_err(|e| e.to_string())
 }
 
@@ -1061,14 +1105,11 @@ pub async fn clear_all_browsing_data(
     for entry in state.tab_webviews.iter() {
         let _ = entry.value().clear_all_browsing_data();
     }
-    if let Some(ui_wv) = state.app_handle.get_webview("ui") {
-        let _ = ui_wv.clear_all_browsing_data();
-    }
+    let profile = state.active_profile().map_err(|e|e.to_string())?;
+    crate::library::write(&profile.path.join("avello.sqlite"), "history", &[], &[]).map_err(|e|e.to_string())?;
     state.favicons.clear().await;
     state.telemetry.inspector().clear();
-    if let Ok(path) = session_file_path() {
-        let _ = clear_session_at(&path).await;
-    }
+    clear_session_at(&profile_session_path(&profile)).await.map_err(|e|e.to_string())?;
     Ok(())
 }
 
@@ -1183,6 +1224,24 @@ async fn eval_webview_json(
         .map_err(|_| "WebView script evaluation cancelled".to_string())?;
 
     Ok(serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::Value::String(raw)))
+}
+
+/// Restore the scroll offset when a discarded tab is reloaded.
+#[tauri::command]
+pub async fn restore_scroll(state:State<'_,AppState<tauri::Wry>>,tab_id:String,point:[f64;2])->CommandResult<()> {
+    let Some(wv) = state.tab_webviews.get(&tab_id).map(|w|w.value().clone()) else { return Ok(()) };
+    if point.iter().all(|v|v.is_finite()) {
+        wv.eval(format!("requestAnimationFrame(()=>window.scrollTo({},{}))",point[0],point[1])).map_err(|e|e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Return only scroll coordinates. An inaccessible or busy page cannot be unloaded.
+#[tauri::command]
+pub async fn prepare_tab_sleep(state: State<'_, AppState<tauri::Wry>>, tab_id: String) -> CommandResult<Option<[f64;2]>> {
+    let Some(wv) = state.tab_webviews.get(&tab_id).map(|w| w.value().clone()) else { return Ok(None) };
+    let result = eval_webview_json(&wv, "window.__avelloSleepPoint?.() ?? null").await?;
+    Ok(serde_json::from_value(result).ok())
 }
 
 /// Search text inside a tab's native child webview and return match counts
@@ -1350,7 +1409,7 @@ pub async fn tab_open_devtools(
 pub async fn list_downloads(
     state: State<'_, AppState<tauri::Wry>>,
 ) -> CommandResult<Vec<crate::downloads::DownloadEntry>> {
-    Ok(state.downloads.list())
+    Ok(state.downloads.read().list())
 }
 
 /// Remove completed/interrupted downloads from history
@@ -1358,8 +1417,9 @@ pub async fn list_downloads(
 pub async fn clear_completed_downloads(
     state: State<'_, AppState<tauri::Wry>>,
 ) -> CommandResult<()> {
-    state.downloads.clear_completed();
-    state.downloads.save().await.map_err(|e| e.to_string())
+    let downloads = state.downloads.read().clone();
+    downloads.clear_completed();
+    downloads.save().await.map_err(|e| e.to_string())
 }
 
 /// Remove a single download entry by ID
@@ -1368,8 +1428,9 @@ pub async fn remove_download(
     state: State<'_, AppState<tauri::Wry>>,
     id: String,
 ) -> CommandResult<()> {
-    state.downloads.remove(&id);
-    state.downloads.save().await.map_err(|e| e.to_string())
+    let downloads = state.downloads.read().clone();
+    downloads.remove(&id);
+    downloads.save().await.map_err(|e| e.to_string())
 }
 
 /// Reveal downloaded file in OS file explorer
@@ -1426,11 +1487,378 @@ pub async fn delete_userscript(
         .map_err(|e| e.to_string())
 }
 
+// ============================================================================
+// Extensions & Plugins Commands
+// ============================================================================
+
+/// List all installed Chromium extensions and built-in Avello plugins
+#[tauri::command]
+pub async fn list_extensions(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<Vec<crate::extensions::BrowserExtensionRecord>> {
+    Ok(state.extensions.list())
+}
+
+/// List curated built-in Avello plugins with install/enabled status
+#[tauri::command]
+pub async fn list_builtin_plugins(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<Vec<crate::extensions::BuiltinPluginCatalogEntry>> {
+    Ok(state.extensions.builtin_catalog())
+}
+
+/// Scan Chrome, Edge, Opera, Opera GX, Brave, Vivaldi, and Yandex for extensions
+#[tauri::command]
+pub async fn discover_external_extensions(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<Vec<crate::extensions::DiscoveredBrowserExtension>> {
+    let mgr = Arc::clone(&state.extensions);
+    tokio::task::spawn_blocking(move || mgr.discover_external_browser_extensions())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Install or enable a built-in Avello plugin
+#[tauri::command]
+pub async fn install_builtin_plugin(
+    state: State<'_, AppState<tauri::Wry>>,
+    plugin_id: String,
+) -> CommandResult<crate::extensions::BrowserExtensionRecord> {
+    state
+        .extensions
+        .install_builtin(&plugin_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Open native folder picker and install an unpacked Chrome/Edge extension
+#[tauri::command]
+pub async fn pick_and_install_extension_folder(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<Option<crate::extensions::BrowserExtensionRecord>> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = state.app_handle.dialog().file().blocking_pick_folder();
+    let Some(fp) = picked else {
+        return Ok(None);
+    };
+    let path = fp.into_path().map_err(|e| e.to_string())?;
+    let rec = state
+        .extensions
+        .install_from_folder(&path, "unpacked")
+        .await
+        .map_err(|e| e.to_string())?;
+    sync_extension_to_open_tabs(&state, &rec);
+    Ok(Some(rec))
+}
+
+/// Install an unpacked Chromium/Edge extension from a known folder path
+#[tauri::command]
+pub async fn install_extension_folder(
+    state: State<'_, AppState<tauri::Wry>>,
+    path: String,
+    source: Option<String>,
+) -> CommandResult<crate::extensions::BrowserExtensionRecord> {
+    let src = source.unwrap_or_else(|| "unpacked".to_string());
+    let rec = state
+        .extensions
+        .install_from_folder(std::path::Path::new(&path), &src)
+        .await
+        .map_err(|e| e.to_string())?;
+    sync_extension_to_open_tabs(&state, &rec);
+    Ok(rec)
+}
+
+/// Install a Chromium extension from `.zip` or `.crx` archive bytes uploaded from UI
+#[tauri::command]
+pub async fn install_extension_archive_bytes(
+    state: State<'_, AppState<tauri::Wry>>,
+    filename: String,
+    bytes: Vec<u8>,
+) -> CommandResult<crate::extensions::BrowserExtensionRecord> {
+    let ext_suffix = if filename.to_ascii_lowercase().ends_with(".crx") {
+        "crx"
+    } else {
+        "zip"
+    };
+    let tmp = std::env::temp_dir().join(format!("avello-upload-{}.{}", uuid::Uuid::new_v4(), ext_suffix));
+    tokio::fs::write(&tmp, &bytes).await.map_err(|e| e.to_string())?;
+    let res = state.extensions.install_from_archive(&tmp).await;
+    let _ = tokio::fs::remove_file(&tmp).await;
+    let rec = res.map_err(|e| e.to_string())?;
+    sync_extension_to_open_tabs(&state, &rec);
+    Ok(rec)
+}
+
+/// Enable or disable an extension or plugin by ID
+#[tauri::command]
+pub async fn toggle_extension(
+    state: State<'_, AppState<tauri::Wry>>,
+    id: String,
+    enabled: bool,
+) -> CommandResult<Option<crate::extensions::BrowserExtensionRecord>> {
+    let updated = state
+        .extensions
+        .toggle(&id, enabled)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(ref rec) = updated {
+        if rec.kind == "chromium_extension" {
+            for entry in state.tab_webviews.iter() {
+                crate::webview2_native::toggle_webview_extension(
+                    entry.value(),
+                    rec.id.clone(),
+                    rec.webview2_id.clone(),
+                    rec.name.clone(),
+                    rec.install_path.clone(),
+                    enabled,
+                    Arc::clone(&state.extensions),
+                );
+            }
+        }
+    }
+    Ok(updated)
+}
+
+/// Uninstall an extension or plugin by ID
+#[tauri::command]
+pub async fn remove_extension(
+    state: State<'_, AppState<tauri::Wry>>,
+    id: String,
+) -> CommandResult<()> {
+    let removed = state
+        .extensions
+        .remove(&id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(rec) = removed {
+        if rec.kind == "chromium_extension" {
+            for entry in state.tab_webviews.iter() {
+                crate::webview2_native::remove_webview_extension(
+                    entry.value(),
+                    rec.webview2_id.clone(),
+                    rec.name.clone(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sync_extension_to_open_tabs(
+    state: &AppState<tauri::Wry>,
+    rec: &crate::extensions::BrowserExtensionRecord,
+) {
+    if rec.kind != "chromium_extension" {
+        return;
+    }
+    for entry in state.tab_webviews.iter() {
+        crate::webview2_native::toggle_webview_extension(
+            entry.value(),
+            rec.id.clone(),
+            rec.webview2_id.clone(),
+            rec.name.clone(),
+            rec.install_path.clone(),
+            rec.enabled,
+            Arc::clone(&state.extensions),
+        );
+    }
+}
+
+// ============================================================================
+// Cross-Browser Import, Export & Password Vault Commands
+// ============================================================================
+
+/// Auto-detect Chrome, Edge, Opera, Opera GX, Brave, Vivaldi, Yandex, and Firefox profiles on this PC
+#[tauri::command]
+pub async fn detect_installed_browsers(
+) -> CommandResult<Vec<crate::browser_import::DetectedBrowserProfile>> {
+    tokio::task::spawn_blocking(crate::browser_import::detect_installed_browsers)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Import bookmarks, history, passwords, and/or extensions from a detected browser profile
+#[tauri::command]
+pub async fn import_browser_data(
+    state: State<'_, AppState<tauri::Wry>>,
+    options: crate::browser_import::BrowserImportOptions,
+) -> CommandResult<crate::browser_import::BrowserImportResult> {
+    let vault = Arc::clone(&state.vault);
+    let extensions = Arc::clone(&state.extensions);
+    let res = crate::browser_import::import_from_browser_profile(options, vault, extensions)
+        .await
+        .map_err(|e| e.to_string())?;
+    if res.extensions_imported > 0 {
+        for entry in state.tab_webviews.iter() {
+            crate::webview2_native::sync_webview_extensions(
+                entry.value(),
+                Arc::clone(&state.extensions),
+            );
+        }
+    }
+    Ok(res)
+}
+
+/// List all passwords stored in Avello's DPAPI-encrypted vault
+#[tauri::command]
+pub async fn list_saved_passwords(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<Vec<crate::vault::SavedPasswordEntry>> {
+    Ok(state.vault.list())
+}
+
+/// Create or update a password entry in Avello's vault
+#[tauri::command]
+pub async fn save_password_entry(
+    state: State<'_, AppState<tauri::Wry>>,
+    entry: crate::vault::SavedPasswordEntry,
+) -> CommandResult<crate::vault::SavedPasswordEntry> {
+    state.vault.upsert(entry).await.map_err(|e| e.to_string())
+}
+
+/// Delete a password entry by ID
+#[tauri::command]
+pub async fn delete_password_entry(
+    state: State<'_, AppState<tauri::Wry>>,
+    id: String,
+) -> CommandResult<bool> {
+    state.vault.remove(&id).await.map_err(|e| e.to_string())
+}
+
+/// Clear all passwords in Avello's vault
+#[tauri::command]
+pub async fn clear_password_vault(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<()> {
+    state.vault.clear().await.map_err(|e| e.to_string())
+}
+
+/// Export all Avello passwords as standard Chrome/Edge/Opera/Firefox CSV text
+#[tauri::command]
+pub async fn export_passwords_csv(
+    state: State<'_, AppState<tauri::Wry>>,
+) -> CommandResult<String> {
+    Ok(state.vault.export_csv())
+}
+
+/// Import passwords from Chrome/Edge/Opera/Firefox CSV text
+#[tauri::command]
+pub async fn import_passwords_csv(
+    state: State<'_, AppState<tauri::Wry>>,
+    csv_text: String,
+    source_browser: Option<String>,
+) -> CommandResult<serde_json::Value> {
+    let src = source_browser.unwrap_or_else(|| "csv".to_string());
+    let (added, skipped) = state
+        .vault
+        .import_csv(&csv_text, &src)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "added": added, "skipped": skipped }))
+}
+
+/// Export bookmarks as a standard Netscape HTML bookmarks file
+#[tauri::command]
+pub async fn export_bookmarks_html_text(
+    bookmarks: Vec<crate::browser_import::ImportedBookmark>,
+) -> CommandResult<String> {
+    Ok(crate::browser_import::export_bookmarks_html(&bookmarks))
+}
+
+/// Import bookmarks from a Netscape HTML bookmarks file
+#[tauri::command]
+pub async fn import_bookmarks_html_text(
+    html: String,
+) -> CommandResult<Vec<crate::browser_import::ImportedBookmark>> {
+    Ok(crate::browser_import::parse_bookmarks_html(&html))
+}
+
+/// Export full Avello backup JSON (config, passwords, bookmarks, history, speed dial, workspaces, userscripts, extensions)
+#[tauri::command]
+pub async fn export_full_avello_backup(
+    state: State<'_, AppState<tauri::Wry>>,
+    bookmarks: serde_json::Value,
+    history: serde_json::Value,
+    speed_dial: serde_json::Value,
+    workspaces: serde_json::Value,
+) -> CommandResult<String> {
+    let bundle = serde_json::json!({
+        "format": "avello-backup-v1",
+        "version": env!("CARGO_PKG_VERSION"),
+        "exported_at": chrono::Utc::now().to_rfc3339(),
+        "config": state.config.read().clone(),
+        "passwords": state.vault.list(),
+        "bookmarks": bookmarks,
+        "history": history,
+        "speed_dial": speed_dial,
+        "workspaces": workspaces,
+        "userscripts": state.userscripts.list(),
+        "extensions": state.extensions.list(),
+    });
+    serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())
+}
+
+/// Import full Avello backup JSON (restores config, passwords, userscripts, and returns UI state collections)
+#[tauri::command]
+pub async fn import_full_avello_backup(
+    state: State<'_, AppState<tauri::Wry>>,
+    json_text: String,
+) -> CommandResult<serde_json::Value> {
+    let val: serde_json::Value =
+        serde_json::from_str(&json_text).map_err(|e| format!("Invalid backup JSON: {}", e))?;
+
+    if let Some(cfg_val) = val.get("config") {
+        if let Ok(cfg_str) = serde_json::to_string(cfg_val) {
+            let new_cfg = {
+                let mut cfg = state.config.write();
+                let _ = cfg.import_json(&cfg_str);
+                cfg.clone()
+            };
+            let _ = new_cfg.save().await;
+        }
+    }
+
+    let mut passwords_added = 0usize;
+    if let Some(pw_val) = val.get("passwords") {
+        if let Ok(entries) = serde_json::from_value::<Vec<crate::vault::SavedPasswordEntry>>(pw_val.clone()) {
+            let (added, _) = state.vault.merge_bulk(entries).await.map_err(|e| e.to_string())?;
+            passwords_added = added;
+        }
+    }
+
+    let mut userscripts_added = 0usize;
+    if let Some(us_val) = val.get("userscripts") {
+        if let Ok(scripts) = serde_json::from_value::<Vec<crate::userscripts::Userscript>>(us_val.clone()) {
+            for sc in scripts {
+                if state.userscripts.upsert(sc).await.is_ok() {
+                    userscripts_added += 1;
+                }
+            }
+        }
+    }
+
+    Ok(serde_json::json!({
+        "passwords_added": passwords_added,
+        "userscripts_added": userscripts_added,
+        "bookmarks": val.get("bookmarks").cloned().unwrap_or(serde_json::Value::Null),
+        "history": val.get("history").cloned().unwrap_or(serde_json::Value::Null),
+        "speed_dial": val.get("speed_dial").cloned().unwrap_or(serde_json::Value::Null),
+        "workspaces": val.get("workspaces").cloned().unwrap_or(serde_json::Value::Null),
+    }))
+}
+
 /// Register all commands with Tauri
 pub fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder.invoke_handler(tauri::generate_handler![
+            crate::library::read_library,
+            crate::library::write_library,
+            crate::performance::resource_usage,
+            crate::performance::memory_pressure,
+            prepare_tab_sleep,
+            restore_scroll,
             get_config,
             update_config,
+            update_config_batch,
             reset_config,
             export_config,
             import_config,
@@ -1475,6 +1903,27 @@ pub fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
             save_userscript,
             toggle_userscript,
             delete_userscript,
+            list_extensions,
+            list_builtin_plugins,
+            discover_external_extensions,
+            install_builtin_plugin,
+            pick_and_install_extension_folder,
+            install_extension_folder,
+            install_extension_archive_bytes,
+            toggle_extension,
+            remove_extension,
+            detect_installed_browsers,
+            import_browser_data,
+            list_saved_passwords,
+            save_password_entry,
+            delete_password_entry,
+            clear_password_vault,
+            export_passwords_csv,
+            import_passwords_csv,
+            export_bookmarks_html_text,
+            import_bookmarks_html_text,
+            export_full_avello_backup,
+            import_full_avello_backup,
             list_profiles,
             create_profile,
             delete_profile,

@@ -58,17 +58,34 @@ pub struct PersistedTab {
 
 /// Serializable Split View layout state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "SplitWire")]
 pub struct PersistedSplit {
     /// Whether split view is currently active.
     pub enabled: bool,
     /// Split orientation: `"vertical"` (side-by-side) or `"horizontal"` (top/bottom).
     pub orientation: String,
-    /// Primary pane tab ID.
-    pub primary_tab_id: String,
-    /// Secondary pane tab ID.
-    pub secondary_tab_id: String,
+    /// Ordered tab IDs shared with the React client.
+    pub pane_ids: [String; 2],
     /// Split ratio in `[0.2, 0.8]`.
     pub ratio: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SplitWire {
+    Current { enabled: bool, orientation: String, pane_ids: [String; 2], ratio: f64 },
+    Legacy { enabled: bool, orientation: String, primary_tab_id: String, secondary_tab_id: String, ratio: f64 },
+}
+
+impl From<SplitWire> for PersistedSplit {
+    fn from(value: SplitWire) -> Self {
+        let (enabled, orientation, pane_ids, ratio) = match value {
+            SplitWire::Current { enabled, orientation, pane_ids, ratio } => (enabled, orientation, pane_ids, ratio),
+            SplitWire::Legacy { enabled, orientation, primary_tab_id, secondary_tab_id, ratio } =>
+                (enabled, orientation, [primary_tab_id, secondary_tab_id], ratio),
+        };
+        Self { enabled, orientation, pane_ids, ratio: ratio.clamp(0.22, 0.78) }
+    }
 }
 
 /// Full browser session snapshot stored on disk.
@@ -147,6 +164,14 @@ impl Default for SessionData {
     }
 }
 
+/// Keep the original default session path. Other profiles never read it.
+pub(crate) fn profile_session_path(profile: &crate::profile::Profile) -> PathBuf {
+    if profile.is_default {
+        if let Ok(path) = session_file_path() { return path; }
+    }
+    profile.path.join("session.json")
+}
+
 /// Resolve the path to `session.json` inside Avello's data directory.
 pub fn session_file_path() -> CrateResult<PathBuf> {
     let dirs = avello_project_dirs()?;
@@ -180,23 +205,29 @@ pub async fn load_session_from(path: &PathBuf) -> Option<SessionData> {
 
 /// Atomically persist `session` to `path` via write-to-temp + rename.
 pub async fn save_session_to(path: &PathBuf, session: &SessionData) -> CrateResult<()> {
+    static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = WRITER.lock().await;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).await?;
     }
     let mut sanitized = session.clone();
+    for tab in &mut sanitized.tabs {
+        tab.favicon = None;
+    }
+    sanitized.split = sanitized.split.filter(|split| {
+        split.enabled && split.pane_ids[0] != split.pane_ids[1]
+            && split.pane_ids.iter().all(|id| sanitized.tabs.iter().any(|t| &t.id == id))
+    });
     sanitized.saved_at = current_timestamp_ms();
     if sanitized.workspaces.is_empty() {
         sanitized.workspaces = default_workspaces();
     }
 
     let tmp_path = path.with_extension("json.tmp");
-    let json = serde_json::to_string_pretty(&sanitized).context("Failed to serialize session")?;
+    let json = serde_json::to_vec(&sanitized).context("Failed to serialize session")?;
     fs::write(&tmp_path, json).await.context("Failed to write temp session")?;
 
-    // On Windows `tokio::fs::rename` overwrites existing target atomically in modern std/Windows.
-    if path.exists() {
-        let _ = fs::remove_file(path).await;
-    }
+    // Replace in one operation. On failure keep the previous snapshot intact.
     fs::rename(&tmp_path, path)
         .await
         .context("Failed to finalize session.json")?;
@@ -223,6 +254,26 @@ fn current_timestamp_ms() -> u64 {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn split_roundtrips_current_and_legacy_without_inline_images() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("session.json");
+        for split in [
+            serde_json::json!({"enabled":true, "orientation":"vertical", "pane_ids":["a","b"], "ratio":0.4}),
+            serde_json::json!({"enabled":true, "orientation":"vertical", "primary_tab_id":"a","secondary_tab_id":"b", "ratio":0.4}),
+        ] {
+            let input: SessionData = serde_json::from_value(serde_json::json!({
+                "split":split, "tabs":[{"id":"a","url":"https://a.test","title":"A","favicon":"data:image/png;base64,TEST"},
+                 {"id":"b","url":"https://b.test","title":"B"}]
+            })).unwrap();
+            save_session_to(&path,&input).await.unwrap();
+            let loaded = load_session_from(&path).await.unwrap();
+            assert!(loaded.tabs[0].favicon.is_none());
+            let wire = serde_json::to_value(loaded).unwrap();
+            assert_eq!(wire["split"]["pane_ids"],serde_json::json!(["a","b"]));
+        }
+    }
 
     #[tokio::test]
     async fn test_session_roundtrip() {

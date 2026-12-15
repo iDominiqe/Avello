@@ -30,7 +30,7 @@ export function localMonogramFavicon(rawUrl: string, size = 32): string {
  * Never contacts external third-party favicon APIs and never fetches for incognito tabs.
  */
 export function fetchPrivacyFavicon(rawUrl: string, incognito = false): Promise<string | null> {
-  if (incognito || (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://'))) {
+  if ('__AVELLO_SELF_TEST__' in window || incognito || (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://'))) {
     return Promise.resolve(null);
   }
   const host = extractHost(rawUrl);
@@ -43,6 +43,10 @@ export function fetchPrivacyFavicon(rawUrl: string, incognito = false): Promise<
   const task = invoke<string | null>('fetch_favicon', { url: rawUrl, incognito: false })
     .then(uri => {
       const value = uri && uri.startsWith('data:image/') ? uri : null;
+      if (resolved.size >= 256) {
+        const oldest = resolved.keys().next().value;
+        if (oldest) resolved.delete(oldest);
+      }
       resolved.set(host, value);
       inflight.delete(host);
       return value;

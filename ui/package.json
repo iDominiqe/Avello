@@ -1,9 +1,10 @@
 {
   "name": "browser-ui",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
+    "test": "tsc --target es2022 --module esnext --skipLibCheck --outDir build/test src/utils/session.ts src/utils/tabPolicy.ts && node --test tests/browser.test.mjs",
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",

@@ -24,6 +24,7 @@ pub struct FaviconCache {
     mem: DashMap<String, Option<String>>,
     cache_dir: PathBuf,
     client: reqwest::Client,
+    permits: tokio::sync::Semaphore,
     telemetry: Arc<TelemetryGuard>,
 }
 
@@ -46,6 +47,7 @@ impl FaviconCache {
             mem: DashMap::new(),
             cache_dir,
             client,
+            permits: tokio::sync::Semaphore::new(4),
             telemetry,
         }
     }
@@ -66,7 +68,7 @@ impl FaviconCache {
         let disk_path = self.disk_path(&host);
         if let Ok(cached_uri) = tokio::fs::read_to_string(&disk_path).await {
             if cached_uri.starts_with("data:image/") {
-                self.mem.insert(host, Some(cached_uri.clone()));
+                self.remember(host, Some(cached_uri.clone()));
                 return Some(cached_uri);
             }
         }
@@ -90,8 +92,16 @@ impl FaviconCache {
         if let Some(ref data_uri) = fetched {
             let _ = tokio::fs::write(&disk_path, data_uri).await;
         }
-        self.mem.insert(host, fetched.clone());
+        self.remember(host, fetched.clone());
         fetched
+    }
+
+    fn remember(&self, host: String, icon: Option<String>) {
+        if self.mem.len() >= 256 {
+            let oldest = self.mem.iter().next().map(|entry| entry.key().clone());
+            if let Some(key) = oldest { self.mem.remove(&key); }
+        }
+        self.mem.insert(host, icon);
     }
 
     /// Clear both in-memory and disk favicon caches.
@@ -118,7 +128,8 @@ impl FaviconCache {
     }
 
     async fn fetch_origin_icon(&self, favicon_url: &str) -> anyhow::Result<Option<String>> {
-        let resp = self.client.get(favicon_url).send().await?;
+        let _permit = self.permits.acquire().await?;
+        let mut resp = self.client.get(favicon_url).send().await?;
         if !resp.status().is_success() {
             return Ok(None);
         }
@@ -135,7 +146,11 @@ impl FaviconCache {
             }
         }
 
-        let bytes = resp.bytes().await?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if bytes.len() + chunk.len() > MAX_FAVICON_BYTES { return Ok(None); }
+            bytes.extend_from_slice(&chunk);
+        }
         if bytes.is_empty() || bytes.len() > MAX_FAVICON_BYTES {
             return Ok(None);
         }

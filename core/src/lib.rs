@@ -11,10 +11,14 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod adblock;
+pub mod browser_import;
 pub mod chromium_fallback;
 pub mod config;
 pub mod downloads;
+mod library;
+mod performance;
 pub mod engine;
+pub mod extensions;
 pub mod favicons;
 pub mod privacy;
 pub mod profile;
@@ -23,14 +27,16 @@ pub mod sandbox;
 pub mod session;
 pub mod updater;
 pub mod userscripts;
+pub mod vault;
 pub mod webview2_native;
+pub mod win_interop;
 
 /// Type alias for crate-level Result
 pub type Result<T> = anyhow::Result<T>;
 
 use std::sync::Arc;
 
-use tauri::{Emitter, Manager, Runtime};
+use tauri::{Emitter, Listener, Manager, Runtime};
 use tracing::{debug, error, info};
 
 use chromium_fallback::EngineRuntimeStatus;
@@ -71,9 +77,13 @@ pub struct AppState<R: Runtime> {
     /// Privacy-first direct-origin favicon cache
     pub favicons: Arc<favicons::FaviconCache>,
     /// Persistent download tracker
-    pub downloads: Arc<downloads::DownloadManager>,
+    pub downloads: Arc<parking_lot::RwLock<Arc<downloads::DownloadManager>>>,
     /// Local JS userscripts store
     pub userscripts: Arc<userscripts::UserscriptManager>,
+    /// Native WebView2 Chromium extensions & built-in Avello plugins
+    pub extensions: Arc<extensions::ExtensionManager>,
+    /// DPAPI-encrypted password vault
+    pub vault: Arc<vault::PasswordVault>,
     /// GitHub Releases auto-updater
     pub updater: Arc<updater::UpdateManager<R>>,
     /// Native child webviews keyed by tab ID
@@ -99,6 +109,8 @@ impl<R: Runtime> Clone for AppState<R> {
             favicons: Arc::clone(&self.favicons),
             downloads: Arc::clone(&self.downloads),
             userscripts: Arc::clone(&self.userscripts),
+            extensions: Arc::clone(&self.extensions),
+            vault: Arc::clone(&self.vault),
             updater: Arc::clone(&self.updater),
             tab_webviews: Arc::clone(&self.tab_webviews),
             tab_view_cache: Arc::clone(&self.tab_view_cache),
@@ -129,8 +141,11 @@ impl<R: Runtime> AppState<R> {
         adblock.set_trackers_enabled(config.privacy.block_trackers);
         adblock.set_custom_rules(&config.privacy.adblock_custom_rules);
         let favicons = Arc::new(favicons::FaviconCache::new(Arc::clone(&telemetry)));
-        let downloads = Arc::new(downloads::DownloadManager::new().await);
+        let active = profiles.get_active()?;
+        let downloads = Arc::new(parking_lot::RwLock::new(Arc::new(downloads::DownloadManager::open(&active).await?)));
         let userscripts = Arc::new(userscripts::UserscriptManager::new().await);
+        let extensions = Arc::new(extensions::ExtensionManager::new().await);
+        let vault = Arc::new(vault::PasswordVault::new().await);
         let updater = Arc::new(
             updater::UpdateManager::new(app_handle.clone(), updater::GITHUB_REPO)?
                 .with_telemetry(Arc::clone(&telemetry)),
@@ -139,19 +154,8 @@ impl<R: Runtime> AppState<R> {
         engine_status.performance_mode = config.advanced.performance_mode;
         engine_status.browser_args = config.effective_browser_args();
 
-        // Initialize engine based on config
-        let engine: Arc<dyn BrowserEngine<R>> = if cfg!(feature = "cef") {
-            #[cfg(feature = "cef")]
-            {
-                Arc::new(engine::cef::CefEngine::new(&app_handle).await?)
-            }
-            #[cfg(not(feature = "cef"))]
-            {
-                unreachable!("CEF feature not enabled")
-            }
-        } else {
-            Arc::new(WryEngine::new(&app_handle).await?)
-        };
+        // The experimental CEF controller cannot create windows yet.
+        let engine: Arc<dyn BrowserEngine<R>> = Arc::new(WryEngine::new(&app_handle).await?);
 
         info!("Browser core initialized with engine: {}", engine.name());
 
@@ -164,6 +168,8 @@ impl<R: Runtime> AppState<R> {
             favicons,
             downloads,
             userscripts,
+            extensions,
+            vault,
             updater,
             tab_webviews: Arc::new(dashmap::DashMap::new()),
             tab_view_cache: Arc::new(dashmap::DashMap::new()),
@@ -272,6 +278,12 @@ fn read_preboot_flags() -> (PerformanceMode, bool, u32, u32, bool, String) {
 
 /// Run the Tauri browser application with the given context
 pub fn run(context: tauri::Context<tauri::Wry>) -> tauri::Result<()> {
+    let self_test = std::env::args_os().any(|arg| arg == "--self-test");
+    if self_test {
+        let dir = std::env::temp_dir().join(format!("avello-check-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).expect("Cannot create isolated profile");
+        config::TEST_ROOT.set(dir).expect("Self-test already running");
+    }
     init_tracing();
     info!("Starting Avello Browser v{}", env!("CARGO_PKG_VERSION"));
 
@@ -293,6 +305,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) -> tauri::Result<()> {
         std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", &engine_status.browser_args);
     }
     if !engine_status.webview2_installed && !engine_status.using_bundled_runtime {
+        if self_test { std::process::exit(3); }
         if chromium_fallback::launch_fallback_if_no_webview(&engine_status) {
             return Ok(());
         }
@@ -306,14 +319,15 @@ pub fn run(context: tauri::Context<tauri::Wry>) -> tauri::Result<()> {
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_updater::Builder::new().build());
+    let builder = if self_test { builder } else {
+        builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_window("main") {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
             }
         }))
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_window_state::Builder::new()
                 .with_state_flags(
@@ -323,11 +337,21 @@ pub fn run(context: tauri::Context<tauri::Wry>) -> tauri::Result<()> {
                         | tauri_plugin_window_state::StateFlags::FULLSCREEN,
                 )
                 .build(),
-        );
+        )
+    };
 
     commands::register_commands(builder)
         .setup(move |app| {
             let app_handle = app.handle().clone();
+            if self_test {
+                let ready = app_handle.clone();
+                app.once("avello-ready", move |_| ready.exit(0));
+                let timeout = app_handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(45));
+                    timeout.exit(2);
+                });
+            }
 
             let browser_args_for_ui = match tauri::async_runtime::block_on(initialize_core(
                 app_handle.clone(),
@@ -351,7 +375,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) -> tauri::Result<()> {
                 .min_inner_size(800.0, 600.0)
                 .background_color(tauri::window::Color(9, 13, 22, 255))
                 .decorations(false)
-                .visible(true)
+                .visible(!self_test)
                 .resizable(true);
             if let Some(icon) = app_handle.default_window_icon().cloned() {
                 win_builder = win_builder.icon(icon)?;
@@ -365,19 +389,25 @@ pub fn run(context: tauri::Context<tauri::Wry>) -> tauri::Result<()> {
                 .inner_size()
                 .unwrap_or(tauri::PhysicalSize::new(1200, 800));
 
-            let _ui_webview = main_window.add_child(
-                tauri::webview::WebviewBuilder::new("ui", tauri::WebviewUrl::App("index.html".into()))
+            let mut shell = tauri::webview::WebviewBuilder::new("ui", tauri::WebviewUrl::App("index.html".into()))
                     .disable_drag_drop_handler()
                     .additional_browser_args(&browser_args_for_ui)
-                    .background_color(tauri::window::Color(9, 13, 22, 255)),
+                    .background_color(tauri::window::Color(9, 13, 22, 255));
+            if let Some(dir) = config::TEST_ROOT.get() {
+                shell = shell.data_directory(dir.join("shell")).initialization_script("window.__AVELLO_SELF_TEST__ = true;");
+            }
+            let _ui_webview = main_window.add_child(
+                shell,
                 tauri::PhysicalPosition::new(0, 0),
                 actual_size,
             )?;
 
             setup_window_handlers(&main_window, app_handle.clone());
-            let _ = main_window.unminimize();
-            let _ = main_window.show();
-            let _ = main_window.set_focus();
+            if !self_test {
+                let _ = main_window.unminimize();
+                let _ = main_window.show();
+                let _ = main_window.set_focus();
+            }
 
             Ok(())
         })
@@ -413,7 +443,9 @@ async fn start_background_tasks<R: Runtime>(state: AppState<R>) {
     });
 
     // Start automatic GitHub Releases update checker
-    Arc::clone(&state.updater).start_auto_check(Arc::clone(&state.config));
+    if config::TEST_ROOT.get().is_none() {
+        Arc::clone(&state.updater).start_auto_check(Arc::clone(&state.config));
+    }
 
     let state_clone = state.clone();
     tokio::spawn(async move {
@@ -486,16 +518,13 @@ fn setup_window_handlers<R: Runtime>(window: &tauri::Window<R>, app_handle: taur
                         for entry in state.tab_webviews.iter() {
                             let _ = entry.value().clear_all_browsing_data();
                         }
-                        if let Some(ui_wv) = app_handle.get_webview("ui") {
-                            let _ = ui_wv.clear_all_browsing_data();
+                        if let Ok(profile) = state.active_profile() {
+                            let path = session::profile_session_path(&profile);
+                            let _ = std::fs::remove_file(path);
+                            let _ = library::write(&profile.path.join("avello.sqlite"), "history", &[], &[]);
                         }
                         let fav = Arc::clone(&state.favicons);
-                        tauri::async_runtime::spawn(async move {
-                            fav.clear().await;
-                            if let Ok(path) = session::session_file_path() {
-                                let _ = session::clear_session_at(&path).await;
-                            }
-                        });
+                        tauri::async_runtime::spawn(async move { fav.clear().await; });
                     }
                 }
             }

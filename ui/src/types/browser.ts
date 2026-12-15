@@ -61,6 +61,10 @@ export interface ThemeConfig {
   glow_intensity?: number;
   loading_style?: string;
   page_transition_zoom?: boolean;
+  density?: 'relaxed' | 'standard' | 'tight';
+  bold_focus_rings?: boolean;
+  compact_sidebar_icons?: boolean;
+  show_grid_lines?: boolean;
 }
 
 export interface ProfileConfig {
@@ -429,6 +433,106 @@ export interface Userscript {
   created_at: number;
 }
 
+export interface BrowserExtensionRecord {
+  id: string;
+  webview2_id?: string | null;
+  name: string;
+  version: string;
+  description: string;
+  enabled: boolean;
+  kind: 'chromium_extension' | 'avello_plugin' | string;
+  source: string;
+  install_path: string;
+  permissions: string[];
+  host_permissions: string[];
+  manifest_version: number;
+  popup_page?: string | null;
+  options_page?: string | null;
+  icon_data_url?: string | null;
+  plugin_js?: string | null;
+  plugin_css?: string | null;
+  matches: string[];
+  installed_at: number;
+}
+
+export interface BuiltinPluginCatalogEntry {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  category: string;
+  icon_class: string;
+  installed: boolean;
+  enabled: boolean;
+}
+
+export interface DiscoveredBrowserExtension {
+  browser_id: string;
+  browser_name: string;
+  profile_name: string;
+  external_id: string;
+  name: string;
+  version: string;
+  description: string;
+  path: string;
+  icon_data_url?: string | null;
+  permissions: string[];
+}
+
+export interface DetectedBrowserProfile {
+  id: string;
+  browser_id: string;
+  browser_name: string;
+  engine_kind: 'chromium' | 'firefox' | string;
+  profile_name: string;
+  profile_path: string;
+  local_state_path?: string | null;
+  has_bookmarks: boolean;
+  has_history: boolean;
+  has_passwords: boolean;
+  has_extensions: boolean;
+  estimated_bookmarks: number;
+  estimated_history: number;
+  estimated_passwords: number;
+  estimated_extensions: number;
+}
+
+export interface ImportedBookmark {
+  title: string;
+  url: string;
+  created_at: number;
+}
+
+export interface ImportedHistoryEntry {
+  title: string;
+  url: string;
+  visited_at: number;
+}
+
+export interface BrowserImportResult {
+  browser_name: string;
+  profile_name: string;
+  bookmarks: ImportedBookmark[];
+  history: ImportedHistoryEntry[];
+  passwords_imported: number;
+  passwords_skipped_duplicates: number;
+  passwords_app_bound_locked: number;
+  extensions_imported: number;
+  warnings: string[];
+}
+
+export interface SavedPasswordEntry {
+  id: string;
+  origin_url: string;
+  name: string;
+  username: string;
+  password: string;
+  note: string;
+  source_browser: string;
+  created_at: number;
+  updated_at: number;
+}
+
 // ============================================================================
 // UI State, Workspace, Split View & Session Types
 // ============================================================================
@@ -677,16 +781,15 @@ export const TAB_POSITIONS: { value: TabPosition; label: string; description: st
 ];
 
 export const DEFAULT_ACCENT_COLORS = [
-  { name: 'Blue', value: '#3b82f6' },
-  { name: 'Purple', value: '#8b5cf6' },
-  { name: 'Pink', value: '#ec4899' },
-  { name: 'Red', value: '#ef4444' },
-  { name: 'Orange', value: '#f97316' },
-  { name: 'Yellow', value: '#eab308' },
-  { name: 'Green', value: '#22c55e' },
-  { name: 'Teal', value: '#14b8a6' },
+  { name: 'Electric Blue', value: '#3b82f6' },
+  { name: 'Emerald', value: '#22c55e' },
+  { name: 'Amber', value: '#eab308' },
+  { name: 'Tangerine', value: '#f97316' },
+  { name: 'Crimson', value: '#ef4444' },
+  { name: 'Orchid', value: '#d946ef' },
+  { name: 'Violet', value: '#a855f7' },
   { name: 'Cyan', value: '#06b6d4' },
-  { name: 'Indigo', value: '#6366f1' },
+  { name: 'Coral', value: '#fb6c57' },
 ];
 
 export const PRESET_BACKGROUNDS = [
@@ -808,6 +911,37 @@ export const READY_THEMES: ReadyThemePreset[] = [
       border_color: '#1e3a5f',
       background_opacity: 0.75,
       background_blur: 6,
+    },
+  },
+  {
+    id: 'vision-coral-studio',
+    name: 'Coral Spatial',
+    description: 'Тёплое коралловое свечение на глубоком матовом стекле',
+    mode: 'custom',
+    accent_hex: '#fb6c57',
+    background_image: PRESET_BACKGROUNDS[10].value,
+    background_opacity: 0.62,
+    background_blur: 10,
+    tab_position: 'vision',
+    glass_enabled: true,
+    glass_style: 'frosted',
+    glass_opacity: 0.68,
+    glass_blur: 26,
+    glow_enabled: true,
+    glow_intensity: 0.74,
+    custom_theme: {
+      id: 'vision-coral-studio',
+      name: 'Coral Spatial',
+      accent_hex: '#fb6c57',
+      bg_primary: '#0c0f16',
+      bg_secondary: '#141923',
+      bg_tertiary: '#1e2432',
+      text_primary: '#f8fafc',
+      text_secondary: '#e2e8f0',
+      text_muted: '#94a3b8',
+      border_color: '#2e3547',
+      background_opacity: 0.62,
+      background_blur: 10,
     },
   },
   {

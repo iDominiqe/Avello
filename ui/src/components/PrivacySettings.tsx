@@ -647,7 +647,7 @@ export const PrivacySettings: React.FC = () => {
     try {
       setSaving(true);
       await invoke('clear_all_browsing_data');
-      localStorage.removeItem('browser_history_v1');
+      window.dispatchEvent(new Event('avello-clear-history'));
       setEntries([]);
       setConfirmWipe(false);
       setNotice('Кэш, куки WebView2, иконки и сохранённая сессия полностью очищены.');

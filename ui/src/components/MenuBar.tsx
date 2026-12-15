@@ -210,6 +210,14 @@ export const MenuBar: React.FC<MenuBarProps> = ({
           <Palette className="w-5 h-5" />
         </button>
         <button
+          className="toolbar-btn"
+          onClick={() => onSettings('extensions')}
+          title="Расширения и плагины"
+          aria-label="Extensions"
+        >
+          <i className="fa-solid fa-puzzle-piece" aria-hidden="true" />
+        </button>
+        <button
           className={clsx('toolbar-btn', sidebarOpen && sidebarPanel === 'bookmarks' && 'active')}
           onClick={() => onOpenSidebarPanel('bookmarks')}
           title="Закладки (Ctrl+Shift+B)"

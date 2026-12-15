@@ -4,6 +4,7 @@
 // ============================================================================
 
 import React, { useEffect, useState } from 'react';
+import { switchProfile } from '../hooks/useLibrary';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import {
@@ -78,7 +79,7 @@ interface SidebarProps {
   activePanel: string;
   onPanelChange: (panel: string) => void;
   onClose?: () => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (section?: string) => void;
   profiles: Profile[];
   activeProfile: Profile | null;
   bookmarks: BookmarkItem[];
@@ -130,6 +131,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRefreshProfiles,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [pageSize, setPageSize] = useState(80);
+  useEffect(() => setPageSize(80), [searchQuery, activePanel]);
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   const [userscripts, setUserscripts] = useState<Userscript[]>([]);
   const [creatingProfile, setCreatingProfile] = useState(false);
@@ -177,14 +180,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
-  const handleSwitchProfile = async (id: string) => {
-    try {
-      await invoke('set_active_profile', { id });
-      await onRefreshProfiles?.();
-    } catch {
-      // ignore
-    }
-  };
+  const handleSwitchProfile = switchProfile;
 
   const handleDeleteProfile = async (id: string) => {
     try {
@@ -237,7 +233,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     b.url.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  const filteredHistory = history.filter(h =>
+  const filteredHistory = activePanel !== 'history' ? [] : history.filter(h =>
     h.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
     h.url.toLowerCase().includes(searchQuery.toLowerCase())
   );
@@ -339,7 +335,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   )}
                 </div>
                 <div className="history-list">
-                  {filteredHistory.map(item => (
+                  {filteredHistory.slice(0, pageSize).map(item => (
                     <button
                       key={item.id}
                       className="history-item"
@@ -353,6 +349,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </div>
                     </button>
                   ))}
+                  {filteredHistory.length > pageSize && (
+                    <button className="btn btn-secondary" onClick={() => setPageSize(n => n + 80)}>Показать ещё</button>
+                  )}
                 </div>
               </>
             )}
@@ -537,20 +536,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="extensions-panel">
             <div className="profiles-header">
               <h3>{tr(language, 'extensions')}</h3>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => {
-                  setEditingScript(null);
-                  setScriptName('');
-                  setScriptMatches('*://*/*');
-                  setScriptCode("console.log('Avello script active on', location.href);");
-                  setAddingScript(s => !s);
-                }}
-              >
-                <Plus className="w-4 h-4 mr-1" />
-                {tr(language, 'addUserscript')}
-              </button>
+              <div className="flex gap-1.5">
+                {onOpenSettings && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => onOpenSettings('extensions')}
+                    title="Установить .zip / .crx или из Chrome/Edge/Opera"
+                  >
+                    <i className="fa-solid fa-puzzle-piece mr-1" aria-hidden="true" />
+                    Магазин
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => {
+                    setEditingScript(null);
+                    setScriptName('');
+                    setScriptMatches('*://*/*');
+                    setScriptCode("console.log('Avello script active on', location.href);");
+                    setAddingScript(s => !s);
+                  }}
+                >
+                  <Plus className="w-4 h-4 mr-1" />
+                  {tr(language, 'addUserscript')}
+                </button>
+              </div>
             </div>
 
             {addingScript && (

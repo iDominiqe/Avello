@@ -11,7 +11,7 @@ import React, {
   Fragment,
 } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen, UnlistenFn } from '@tauri-apps/api/event';
+import { emit, listen, UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import clsx from 'clsx';
 import './styles/browser.scss';
@@ -21,7 +21,7 @@ import { Sidebar } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
 import { MenuBar } from './components/MenuBar';
 import { NewTabPage } from './components/NewTabPage';
-import { SettingsModal } from './components/SettingsModal';
+const SettingsModal = React.lazy(() => import('./components/SettingsModal').then(m => ({ default: m.SettingsModal })));
 import { PageLoadIndicator } from './components/PageLoadIndicator';
 import { AddressBar } from './components/AddressBar';
 import { VisionDock } from './components/VisionDock';
@@ -32,6 +32,10 @@ import { ReaderView } from './components/ReaderView';
 import { TabContextMenu } from './components/TabContextMenu';
 import { useTabDragReorder } from './hooks/useTabDragReorder';
 import { fetchPrivacyFavicon, pickDisplayFavicon } from './utils/favicon';
+import { speedDialKey, useCloseGuard, useLibrary, useWriter } from './hooks/useLibrary';
+import { useSessionSave } from './hooks/useSessionSave';
+import { useTabSleep } from './hooks/useTabSleep';
+import { recordVisit } from './utils/tabPolicy';
 import {
   READY_THEMES,
   AppConfig as Config,
@@ -47,6 +51,8 @@ import {
   TabViewSpec,
   ReaderArticle,
   FindState,
+  ImportedBookmark,
+  ImportedHistoryEntry,
 } from './types/browser';
 
 const DEFAULT_WORKSPACES: Workspace[] = [
@@ -68,7 +74,6 @@ function useConfig() {
     try {
       const cfg = await invoke<Config>('get_config');
       setConfig(cfg);
-      applyTheme(cfg);
     } catch (e) {
       console.error('Failed to load config:', e);
     } finally {
@@ -98,35 +103,55 @@ function useConfig() {
     };
   }, [loadConfig]);
 
+  const changes = useRef(new Map<string, unknown>());
+  const writeTimer = useRef<number>();
+  const inflight = useRef(Promise.resolve());
+  const flushConfig = useCallback(() => {
+    window.clearTimeout(writeTimer.current);
+    const task = inflight.current.catch(() => {}).then(async () => {
+      if (!changes.current.size) return;
+      const batch = new Map(changes.current);
+      await invoke('update_config_batch', { changes: Object.fromEntries(batch) });
+      for (const [key, value] of batch) {
+        if (changes.current.get(key) === value) changes.current.delete(key);
+      }
+    });
+    inflight.current = task;
+    return task;
+  }, []);
+  useWriter(flushConfig);
+
   const updateConfig = useCallback(async (key: string, value: any) => {
     setConfig(prev => {
       if (!prev) return prev;
       const parts = key.split('.');
-      const next: any = structuredClone(prev);
+      const next: any = { ...prev };
       let cursor = next;
       for (let i = 0; i < parts.length - 1; i++) {
-        if (cursor[parts[i]] == null) cursor[parts[i]] = {};
+        cursor[parts[i]] = { ...cursor[parts[i]] };
         cursor = cursor[parts[i]];
       }
       cursor[parts[parts.length - 1]] = value;
-      applyTheme(next);
       return next;
     });
-    try {
-      await invoke('update_config', { key, value });
-    } catch (e) {
-      console.error('Failed to update config:', e);
-    }
-  }, []);
+    changes.current.set(key, value);
+    window.clearTimeout(writeTimer.current);
+    writeTimer.current = window.setTimeout(() => {
+      flushConfig().catch(e => console.error('Ошибка записи настроек', e));
+    }, 180);
+  }, [flushConfig]);
+
+  useEffect(() => { if (config) applyTheme(config); }, [config]);
 
   const resetConfig = useCallback(async () => {
     try {
+      await flushConfig();
       await invoke('reset_config');
       await loadConfig();
     } catch (e) {
       console.error('Failed to reset config:', e);
     }
-  }, [loadConfig]);
+  }, [loadConfig, flushConfig]);
 
   return { config, loading, updateConfig, resetConfig, loadConfig };
 }
@@ -234,6 +259,15 @@ function applyTheme(config: Config) {
   root.setAttribute('data-glass', (theme.glass_enabled ?? true) ? 'on' : 'off');
   root.setAttribute('data-glass-style', theme.glass_style || 'frosted');
   root.setAttribute('data-glow', (theme.glow_enabled ?? true) ? 'on' : 'off');
+  const density = theme.density || 'standard';
+  root.setAttribute('data-density', density);
+  root.setAttribute('data-bold-focus', theme.bold_focus_rings ? 'on' : 'off');
+  root.setAttribute('data-compact-sidebar', theme.compact_sidebar_icons ? 'on' : 'off');
+  root.setAttribute('data-grid-lines', (theme.show_grid_lines ?? true) ? 'on' : 'off');
+  root.style.setProperty(
+    '--density-scale',
+    density === 'relaxed' ? '1.15' : density === 'tight' ? '0.86' : '1'
+  );
   root.style.setProperty('--accent', theme.accent_hex);
   const effectiveAccent = (theme.mode === 'custom' && theme.custom_theme?.accent_hex) || theme.accent_hex;
   const accentRgb = hexToRgb(effectiveAccent) || [59, 130, 246];
@@ -370,7 +404,7 @@ const DEFAULT_BOOKMARKS: BookmarkItem[] = [
 ];
 
 export const App: React.FC = () => {
-  const { config, loading: configLoading, updateConfig, resetConfig } = useConfig();
+  const { config, loading: configLoading, updateConfig, resetConfig, loadConfig } = useConfig();
   const { windowState } = useWindowState();
   const { profiles, activeProfile, refreshProfiles } = useProfiles(config?.profile.active_profile);
 
@@ -395,7 +429,13 @@ export const App: React.FC = () => {
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>('personal');
   const [splitLayout, setSplitLayout] = useState<SplitPaneLayout | null>(null);
   const [closedTabs, setClosedTabs] = useState<ClosedTabEntry[]>([]);
-  const sessionInitializedRef = useRef(false);
+  const [sessionReady, setSessionReady] = useState(false);
+  useEffect(() => {
+    if (sessionReady && '__AVELLO_SELF_TEST__' in window && viewportRef.current) {
+      void Promise.all([invoke('resource_usage'), invoke('list_downloads')])
+        .then(() => emit('avello-ready'));
+    }
+  }, [sessionReady]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarPanel, setSidebarPanel] = useState('bookmarks');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -403,24 +443,14 @@ export const App: React.FC = () => {
   const [addressDropdownOpen, setAddressDropdownOpen] = useState(false);
   const [zenMode, setZenMode] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
-  const [incognito, setIncognito] = useState(false);
   const [zoom, setZoom] = useState(1);
-  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>(() => {
-    try {
-      const saved = localStorage.getItem('browser_bookmarks_v1');
-      return saved ? JSON.parse(saved) : DEFAULT_BOOKMARKS;
-    } catch {
-      return DEFAULT_BOOKMARKS;
-    }
-  });
-  const [history, setHistory] = useState<HistoryEntry[]>(() => {
-    try {
-      const saved = localStorage.getItem('browser_history_v1');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const profileId = config?.profile.active_profile;
+  const marks = useLibrary<BookmarkItem>(profileId, 'bookmarks', DEFAULT_BOOKMARKS);
+  const visits = useLibrary<HistoryEntry>(profileId, 'history', [], config?.privacy.clear_on_exit);
+  const { items: bookmarks, setItems: setBookmarks } = marks;
+  const { items: history, setItems: setHistory } = visits;
+  const ready = marks.ready && visits.ready;
+  useCloseGuard();
   const [showBookmarksBar, setShowBookmarksBar] = useState(true);
   const [visionDockExpanded, setVisionDockExpanded] = useState(false);
   const [visionDockHovered, setVisionDockHovered] = useState(false);
@@ -510,20 +540,10 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('browser_bookmarks_v1', JSON.stringify(bookmarks));
-    } catch {
-      // ignore storage errors
-    }
-  }, [bookmarks]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('browser_history_v1', JSON.stringify(history));
-    } catch {
-      // ignore storage errors
-    }
-  }, [history]);
+    const onClear = () => { setHistory([]); setClosedTabs([]); };
+    window.addEventListener('avello-clear-history', onClear);
+    return () => window.removeEventListener('avello-clear-history', onClear);
+  }, [setHistory]);
 
   // Sync initial fullscreen state only (never clobber user's open tabs)
   const initialWindowId = windowState?.id;
@@ -544,6 +564,11 @@ export const App: React.FC = () => {
 
   const workspaceTabs = tabs.filter(t => (t.workspaceId || 'personal') === activeWorkspaceId);
   const activeTab = tabs.find(t => t.id === activeTabId) || null;
+  const incognito = !!activeTab?.incognito;
+  const liveTabs = useRef(tabs);
+  liveTabs.current = tabs;
+  const currentSpace = useRef(activeWorkspaceId);
+  currentSpace.current = activeWorkspaceId;
   const activeSplit = Boolean(
     splitLayout?.enabled &&
       tabs.some(t => t.id === splitLayout.paneIds[0]) &&
@@ -671,8 +696,8 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const activeIncognitoRef = useRef(false);
-  activeIncognitoRef.current = Boolean(activeTab?.incognito || incognito);
+  const onResize = useRef(syncViewport);
+  onResize.current = syncViewport;
 
   useEffect(() => {
     syncViewport();
@@ -687,112 +712,47 @@ export const App: React.FC = () => {
   ]);
 
   useEffect(() => {
+    if (!ready) return;
     const el = viewportRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => syncViewport());
+    const ro = new ResizeObserver(() => onResize.current());
     ro.observe(el);
 
     const handleDomResize = () => {
-      syncViewport();
+      onResize.current();
     };
     const handleVisibilityOrFocus = () => {
+      document.documentElement.dataset.hidden = String(document.hidden);
       if (document.visibilityState === 'visible') {
         lastViewportSigRef.current = '';
-        syncViewport();
+        onResize.current();
       }
     };
     window.addEventListener('resize', handleDomResize);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
-    let unlistenWinResize: UnlistenFn | null = null;
-    let unlistenMax: UnlistenFn | null = null;
-
     getCurrentWindow().isMaximized().then(setIsMaximized).catch(() => {});
-    listen('window-resized', () => {
-      handleDomResize();
-    }).then(fn => {
-      unlistenWinResize = fn;
-    });
-    listen<boolean>('window-maximized-changed', event => {
+    const stop = listen<boolean>('window-maximized-changed', event => {
       setIsMaximized(Boolean(event.payload));
-      lastViewportSigRef.current = '';
       handleDomResize();
-    }).then(fn => {
-      unlistenMax = fn;
     });
 
     return () => {
       ro.disconnect();
       window.removeEventListener('resize', handleDomResize);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
-      if (unlistenWinResize) unlistenWinResize();
-      if (unlistenMax) unlistenMax();
+      void stop.then(unlisten => unlisten());
     };
-  }, [syncViewport]);
+  }, [ready]);
 
-  // Automatic background tab sleeping for Optimal / Eco modes
-  useEffect(() => {
-    const perfMode = config?.advanced.performance_mode || 'optimal';
-    const sleepEnabled = config?.advanced.tab_sleeping_enabled ?? true;
-    if (perfMode === 'maximum' || !sleepEnabled) return;
-
-    const baseTimeoutMins = config?.advanced.tab_sleep_timeout_mins ?? 15;
-    const effectiveTimeoutMs =
-      (perfMode === 'eco' ? Math.min(baseTimeoutMins, 5) : baseTimeoutMins) * 60_000;
-    const baseMax = config?.advanced.max_active_webviews ?? 8;
-    const maxActive = perfMode === 'eco' ? Math.min(baseMax, 4) : baseMax;
-
-    const timer = setInterval(() => {
-      const now = Date.now();
-      setTabs(prev => {
-        const protectedIds = new Set<string>();
-        if (activeTabId) protectedIds.add(activeTabId);
-        if (splitLayout?.enabled) {
-          protectedIds.add(splitLayout.paneIds[0]);
-          protectedIds.add(splitLayout.paneIds[1]);
-        }
-        const activeWebTabs = prev
-          .filter(
-            t =>
-              !protectedIds.has(t.id) &&
-              !t.pinned &&
-              !t.sleeping &&
-              !t.url.startsWith('about:') &&
-              !t.url.startsWith('browser:')
-          )
-          .sort((a, b) => (a.lastAccessedAt || 0) - (b.lastAccessedAt || 0));
-
-        const toSleep = new Set<string>();
-        activeWebTabs.forEach((t, idx) => {
-          const idleMs = now - (t.lastAccessedAt || now);
-          const overLimit = activeWebTabs.length + protectedIds.size - idx > maxActive;
-          if (idleMs >= effectiveTimeoutMs || overLimit) {
-            toSleep.add(t.id);
-          }
-        });
-
-        if (toSleep.size === 0) return prev;
-        toSleep.forEach(id => {
-          invoke('close_tab_webview', { tabId: id }).catch(() => {});
-        });
-        return prev.map(t => (toSleep.has(t.id) ? { ...t, sleeping: true, loading: false } : t));
-      });
-    }, 30_000);
-
-    return () => clearInterval(timer);
-  }, [
-    activeTabId,
-    splitLayout,
-    config?.advanced.performance_mode,
-    config?.advanced.tab_sleeping_enabled,
-    config?.advanced.tab_sleep_timeout_mins,
-    config?.advanced.max_active_webviews,
-  ]);
+  const { sleep: handleSleepTab, restorePosition } = useTabSleep(tabs, setTabs, visibleTabs, config?.advanced);
+  const startup = useRef(config);
+  if (ready && !startup.current) startup.current = config;
 
   // Apply startup behavior (restore / homepage / tabs / blank) once config loads
   useEffect(() => {
-    if (!config || sessionInitializedRef.current) return;
-    sessionInitializedRef.current = true;
+    const config = startup.current;
+    if (!ready || !config) return;
     let cancelled = false;
 
     const boot = async () => {
@@ -800,7 +760,7 @@ export const App: React.FC = () => {
       const now = Date.now();
       const fullRect = getViewportRect();
 
-      if (behavior === 'restore') {
+      if (behavior === 'restore' && !config.privacy.clear_on_exit) {
         try {
           const saved = await invoke<SessionData | null>('load_session');
           if (!cancelled && saved && saved.tabs.length > 0) {
@@ -815,7 +775,8 @@ export const App: React.FC = () => {
                 ? saved.active_tab_id
                 : saved.tabs[0].id;
             const validSplit =
-              saved.split?.enabled &&
+              saved.split?.enabled && Array.isArray(saved.split.pane_ids) &&
+              saved.split.pane_ids.includes(restoredActiveId) &&
               saved.tabs.some(t => t.id === saved.split?.pane_ids[0]) &&
               saved.tabs.some(t => t.id === saved.split?.pane_ids[1])
                 ? {
@@ -961,63 +922,12 @@ export const App: React.FC = () => {
       }
     };
 
-    boot();
-    return () => {
-      cancelled = true;
-    };
-  }, [config, getViewportRect]);
+    void boot().finally(() => { if (!cancelled) setSessionReady(true); });
+    return () => { cancelled = true; };
+  }, [ready, getViewportRect]);
 
-  // Debounced atomic session persistence (never saves incognito tabs)
-  useEffect(() => {
-    if (!sessionInitializedRef.current || !config) return;
-    if (config.privacy.clear_on_exit) return;
-
-    const timer = setTimeout(() => {
-      const persistedTabs = tabs
-        .filter(t => !t.incognito)
-        .map((t, idx) => ({
-          id: t.id,
-          url: t.url,
-          title: t.title,
-          favicon: t.favicon || null,
-          pinned: t.pinned,
-          muted: t.muted,
-          workspace_id: t.workspaceId || activeWorkspaceId,
-          index: idx,
-        }));
-
-      const activePersistedId = persistedTabs.some(t => t.id === activeTabId)
-        ? activeTabId
-        : persistedTabs[0]?.id || null;
-
-      const persistedSplit =
-        splitLayout?.enabled &&
-        persistedTabs.some(t => t.id === splitLayout.paneIds[0]) &&
-        persistedTabs.some(t => t.id === splitLayout.paneIds[1])
-          ? {
-              enabled: true,
-              orientation: splitLayout.orientation,
-              pane_ids: splitLayout.paneIds,
-              ratio: splitLayout.ratio,
-            }
-          : null;
-
-      const session: SessionData = {
-        version: 1,
-        active_tab_id: activePersistedId,
-        active_workspace_id: activeWorkspaceId,
-        workspaces,
-        tabs: persistedTabs,
-        split: persistedSplit,
-        saved_at: Date.now(),
-      };
-      invoke('save_session', { session }).catch(err =>
-        console.warn('save_session failed:', err)
-      );
-    }, 800);
-
-    return () => clearTimeout(timer);
-  }, [tabs, activeTabId, workspaces, activeWorkspaceId, splitLayout, config]);
+  useSessionSave(sessionReady && !config?.privacy.clear_on_exit, profileId, tabs, activeTabId,
+    workspaces, activeWorkspaceId, splitLayout);
 
   // Listen to native child webview page load, document title, and new-tab link events
   useEffect(() => {
@@ -1030,31 +940,16 @@ export const App: React.FC = () => {
       setTabs(prev =>
         prev.map(t => (t.id === tab_id ? { ...t, url, loading } : t))
       );
-      if (!loading && url.startsWith('http')) {
-        setTabs(curr => {
-          const tab = curr.find(t => t.id === tab_id);
-          if (tab && !tab.incognito) {
-            fetchPrivacyFavicon(url, false).then(iconUri => {
-              if (iconUri) {
-                setTabs(latest =>
-                  latest.map(item => (item.id === tab_id ? { ...item, favicon: iconUri } : item))
-                );
-              }
-            });
-            setHistory(prev => {
-              const entry: HistoryEntry = {
-                id: crypto.randomUUID(),
-                url,
-                title: tab.title || url,
-                visitedAt: Date.now(),
-              };
-              const filtered = prev.filter((h, i) => !(i === 0 && h.url === url));
-              return [entry, ...filtered].slice(0, 200);
-            });
-          }
-          return curr;
-        });
-      }
+      if (loading || !/^https?:/.test(url)) return;
+      restorePosition(tab_id, url);
+      const tab = liveTabs.current.find(t => t.id === tab_id);
+      if (!tab || tab.incognito) return;
+      fetchPrivacyFavicon(url).then(icon => {
+        if (icon) setTabs(prev => prev.map(t =>
+          t.id === tab_id && t.url === url ? { ...t, favicon: icon } : t));
+      });
+      const entry = { id: crypto.randomUUID(), url, title: tab.title || url, visitedAt: Date.now() };
+      setHistory(prev => recordVisit(prev, entry));
     }).then(fn => {
       unlistenLoad = fn;
     });
@@ -1062,24 +957,22 @@ export const App: React.FC = () => {
     listen<{ tab_id: string; title: string }>('tab-title-changed', event => {
       const { tab_id, title } = event.payload;
       if (!title) return;
-      setTabs(prev => {
-        const target = prev.find(t => t.id === tab_id);
-        if (target && !target.incognito && target.url.startsWith('http')) {
-          setHistory(hist => {
-            const idx = hist.findIndex(h => h.url === target.url);
-            if (idx === -1) return hist;
-            const copy = [...hist];
-            copy[idx] = { ...copy[idx], title };
-            return copy;
-          });
-        }
-        return prev.map(t => (t.id === tab_id ? { ...t, title } : t));
-      });
+      const target = liveTabs.current.find(t => t.id === tab_id);
+      if (target && !target.incognito && target.url.startsWith('http')) {
+        setHistory(hist => {
+          const idx = hist.findIndex(h => h.url === target.url);
+          if (idx === -1 || hist[idx].title === title) return hist;
+          const copy = [...hist];
+          copy[idx] = { ...copy[idx], title };
+          return copy;
+        });
+      }
+      setTabs(prev => prev.map(t => t.id === tab_id ? { ...t, title } : t));
     }).then(fn => {
       unlistenTitle = fn;
     });
 
-    listen<{ url: string }>('tab-open-url', event => {
+    listen<{ url: string; incognito: boolean; opener: string }>('tab-open-url', event => {
       const targetUrl = event.payload?.url;
       if (!targetUrl) return;
       const newTabId = crypto.randomUUID();
@@ -1089,7 +982,9 @@ export const App: React.FC = () => {
       } catch {
         // fallback to url
       }
-      const inheritIncognito = activeIncognitoRef.current;
+      const inheritIncognito = event.payload.incognito;
+      const workspaceId = liveTabs.current.find(t => t.id === event.payload.opener)?.workspaceId || currentSpace.current;
+      setActiveWorkspaceId(workspaceId);
       setTabs(prev => [
         ...prev,
         {
@@ -1100,7 +995,7 @@ export const App: React.FC = () => {
           loading: true,
           pinned: false,
           muted: false,
-          incognito: inheritIncognito,
+          incognito: inheritIncognito, workspaceId,
           lastAccessedAt: Date.now(),
           index: prev.length,
         },
@@ -1127,7 +1022,7 @@ export const App: React.FC = () => {
       if (unlistenTitle) unlistenTitle();
       if (unlistenOpenUrl) unlistenOpenUrl();
     };
-  }, [getViewportRect]);
+  }, [getViewportRect, restorePosition, setHistory]);
 
   // Handlers
   const handleNewTab = useCallback(async () => {
@@ -1139,13 +1034,13 @@ export const App: React.FC = () => {
       loading: false,
       pinned: false,
       muted: false,
-      incognito: incognito,
+      incognito: false,
       workspaceId: activeWorkspaceId,
       index: tabs.length,
     };
     setTabs(prev => [...prev, newTab]);
     setActiveTabId(newTab.id);
-  }, [windowState, incognito, activeWorkspaceId, tabs.length]);
+  }, [windowState, activeWorkspaceId, tabs.length]);
 
   const handleTabClick = useCallback((id: string) => {
     const now = Date.now();
@@ -1217,6 +1112,7 @@ export const App: React.FC = () => {
         const sameWsNext = next.filter(t => (t.workspaceId || activeWorkspaceId) === activeWorkspaceId);
         const pool = sameWsNext.length > 0 ? sameWsNext : next;
         const newActive = pool[idx] || pool[idx - 1] || pool[0] || next[0] || null;
+        if (newActive?.workspaceId) setActiveWorkspaceId(newActive.workspaceId);
         setActiveTabId(newActive?.id || null);
       }
       return next;
@@ -1464,13 +1360,13 @@ export const App: React.FC = () => {
       pinned: false,
       muted: false,
       incognito: true,
+      workspaceId: activeWorkspaceId,
       lastAccessedAt: Date.now(),
       index: tabs.length,
     };
-    setIncognito(true);
     setTabs(prev => [...prev, privateTab]);
     setActiveTabId(newTabId);
-  }, [windowState, tabs.length]);
+  }, [windowState, tabs.length, activeWorkspaceId]);
 
   const openSettingsSection = useCallback((section = 'general') => {
     setSettingsSection(section);
@@ -1487,15 +1383,15 @@ export const App: React.FC = () => {
 
   const handleAddBookmark = useCallback((bookmark: BookmarkItem) => {
     setBookmarks(prev => [...prev, bookmark]);
-  }, []);
+  }, [setBookmarks]);
 
   const handleRemoveBookmark = useCallback((id: string) => {
     setBookmarks(prev => prev.filter(b => b.id !== id));
-  }, []);
+  }, [setBookmarks]);
 
   const handleUpdateBookmark = useCallback((id: string, title: string, url: string) => {
     setBookmarks(prev => prev.map(b => (b.id === id ? { ...b, title, url } : b)));
-  }, []);
+  }, [setBookmarks]);
 
   const isCurrentBookmarked = Boolean(
     activeTab && !activeTab.url.startsWith('about:') && bookmarks.some(b => b.url === activeTab.url)
@@ -1519,11 +1415,64 @@ export const App: React.FC = () => {
         },
       ]);
     }
-  }, [activeTab, bookmarks]);
+  }, [activeTab, bookmarks, setBookmarks]);
 
   const handleClearHistory = useCallback(() => {
     setHistory([]);
-  }, []);
+  }, [setHistory]);
+
+  const handleImportBookmarks = useCallback((items: ImportedBookmark[]) => {
+    const seen = new Set(bookmarks.map(b => b.url));
+    const fresh: BookmarkItem[] = [];
+    for (const item of items) {
+      if (!item.url || seen.has(item.url)) continue;
+      seen.add(item.url);
+      fresh.push({ id: crypto.randomUUID(), title: item.title || item.url, url: item.url,
+        created_at: item.created_at || Date.now(), order: bookmarks.length + fresh.length, type: 'bookmark' });
+    }
+    setBookmarks(prev => [...prev, ...fresh]);
+    return fresh.length;
+  }, [bookmarks, setBookmarks]);
+
+  const handleImportHistory = useCallback((items: ImportedHistoryEntry[]) => {
+    const seen = new Set(history.map(h => h.url));
+    const fresh: HistoryEntry[] = [];
+    for (const item of items) {
+      if (!item.url || seen.has(item.url)) continue;
+      seen.add(item.url);
+      fresh.push({ id: crypto.randomUUID(), url: item.url, title: item.title || item.url,
+        visitedAt: item.visited_at || Date.now() });
+    }
+    setHistory(prev => [...fresh, ...prev].sort((a, b) => b.visitedAt - a.visitedAt));
+    return fresh.length;
+  }, [history, setHistory]);
+
+  const handleRestoreBackup = useCallback(
+    (payload: {
+      bookmarks?: BookmarkItem[] | null;
+      history?: HistoryEntry[] | null;
+      speed_dial?: unknown;
+      workspaces?: Workspace[] | null;
+    }) => {
+      if (Array.isArray(payload.bookmarks)) {
+        setBookmarks(payload.bookmarks);
+      }
+      if (Array.isArray(payload.history)) {
+        setHistory(payload.history);
+      }
+      if (Array.isArray(payload.workspaces) && payload.workspaces.length > 0) {
+        setWorkspaces(payload.workspaces);
+      }
+      if (Array.isArray(payload.speed_dial)) {
+        try {
+          localStorage.setItem(speedDialKey(), JSON.stringify(payload.speed_dial));
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [setHistory, setBookmarks]
+  );
 
   const wakeTabIfNeeded = useCallback(
     (tab: Tab, splitCtx?: SplitPaneLayout | null) => {
@@ -1548,6 +1497,11 @@ export const App: React.FC = () => {
     },
     [getViewportRect, zoom]
   );
+
+  // Closing a foreground tab can select a discarded one without a click.
+  useEffect(() => {
+    if (activeTab?.sleeping) wakeTabIfNeeded(activeTab, splitLayout);
+  }, [activeTab, splitLayout, wakeTabIfNeeded]);
 
   const handleSelectWorkspace = useCallback(
     (wsId: string) => {
@@ -1697,10 +1651,6 @@ export const App: React.FC = () => {
     [tabs, getViewportRect, overlayOpen, zoom, getKeepVisibleTabIds]
   );
 
-  const handleSleepTab = useCallback((tabId: string) => {
-    invoke('close_tab_webview', { tabId }).catch(() => {});
-    setTabs(prev => prev.map(t => (t.id === tabId ? { ...t, sleeping: true, loading: false } : t)));
-  }, []);
 
   const handleMoveTabToWorkspace = useCallback(
     (tabId: string, wsId: string) => {
@@ -1836,6 +1786,22 @@ export const App: React.FC = () => {
 
   const commandActions: CommandPaletteAction[] = [
     {
+      id: 'resources',
+      label: 'Монитор ресурсов',
+      subtitle: 'Загрузка процессора, память и число загруженных страниц',
+      icon: 'settings',
+      run: () => openSettingsSection('performance'),
+    },
+    {
+      id: 'sleep-idle',
+      label: 'Освободить память',
+      subtitle: 'Усыпить неактивные вкладки без ввода, звонков и воспроизведения',
+      icon: 'zen',
+      run: async () => {
+        for (const tab of tabs) await handleSleepTab(tab.id);
+      },
+    },
+    {
       id: 'new-tab',
       label: 'Новая вкладка',
       subtitle: 'Открыть стартовую страницу в текущем пространстве',
@@ -1917,10 +1883,22 @@ export const App: React.FC = () => {
       run: () => openSettingsSection('privacy'),
     },
     {
+      id: 'extensions',
+      label: 'Плагины и расширения (WebView2 / .crx / .zip)',
+      icon: 'settings',
+      run: () => openSettingsSection('extensions'),
+    },
+    {
+      id: 'import-export',
+      label: 'Импорт и экспорт паролей и данных браузеров',
+      icon: 'settings',
+      run: () => openSettingsSection('import_export'),
+    },
+    {
       id: 'settings',
       label: 'Открыть настройки Avello',
       icon: 'settings',
-      run: () => openSettingsSection('general'),
+      run: () => openSettingsSection('appearance'),
     },
   ];
 
@@ -2030,7 +2008,13 @@ export const App: React.FC = () => {
     openSidebarPanel,
   ]);
 
-  if (configLoading) {
+  if (marks.error || visits.error) {
+    return <div className="browser-app flex-center" role="alert">
+      Не удалось сохранить или загрузить библиотеку. {marks.error || visits.error}
+      <button className="btn" onClick={() => window.location.reload()}>Повторить</button>
+    </div>;
+  }
+  if (configLoading || (config && !ready)) {
     return (
       <div className="browser-app flex-center">
         <span className="tab-spinner-ring tab-spinner-lg" aria-hidden="true" />
@@ -2062,16 +2046,25 @@ export const App: React.FC = () => {
 
   return (
     <Fragment>
+      {settingsOpen && <React.Suspense fallback={<div className="native-loading-pill">Открываем настройки…</div>}>
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         config={config}
         updateConfig={updateConfig}
         onResetConfig={resetConfig}
+        onReloadConfig={loadConfig}
         initialSection={settingsSection}
         profiles={profiles}
         onProfilesChanged={refreshProfiles}
+        bookmarks={bookmarks}
+        history={history}
+        workspaces={workspaces}
+        onImportBookmarks={handleImportBookmarks}
+        onImportHistory={handleImportHistory}
+        onRestoreBackup={handleRestoreBackup}
       />
+      </React.Suspense>}
 
       <CommandPalette
         open={commandPaletteOpen}
@@ -2488,7 +2481,8 @@ export const App: React.FC = () => {
               onToggleAdblock={handleToggleAdblock}
               onCycleGlassStyle={handleCycleGlassStyle}
               onOpenThemes={() => openSettingsSection('appearance')}
-              onOpenSettings={() => openSettingsSection('general')}
+              onOpenExtensions={() => openSettingsSection('extensions')}
+              onOpenSettings={() => openSettingsSection('appearance')}
               onIncognito={handleIncognito}
               onExitVisionMode={handleToggleVisionMode}
               workspaces={workspaces}
@@ -2507,7 +2501,7 @@ export const App: React.FC = () => {
               activePanel={sidebarPanel}
               onPanelChange={setSidebarPanel}
               onClose={() => setSidebarOpen(false)}
-              onOpenSettings={() => openSettingsSection('general')}
+              onOpenSettings={sec => openSettingsSection(sec || 'appearance')}
               profiles={profiles}
               activeProfile={activeProfile}
               bookmarks={bookmarks}
@@ -2648,7 +2642,7 @@ export const App: React.FC = () => {
                         style={styleObj}
                         onMouseDown={() => setActiveTabId(pid)}
                       >
-                        <NewTabPage
+                        <NewTabPage privateTab={pt?.incognito}
                           config={config}
                           bookmarks={bookmarks}
                           onNavigate={url => {
@@ -2658,7 +2652,7 @@ export const App: React.FC = () => {
                           onAddBookmark={handleAddBookmark}
                           onOpenCustomize={() => openSettingsSection('appearance')}
                           onOpenSidebarPanel={openSidebarPanel}
-                          onOpenSettings={() => openSettingsSection('general')}
+                          onOpenSettings={sec => openSettingsSection(sec || 'appearance')}
                           visionMode={isVisionMode}
                           onToggleVisionMode={handleToggleVisionMode}
                         />
@@ -2687,14 +2681,14 @@ export const App: React.FC = () => {
                 </>
               )}
               {!readerArticle && !activeSplit && !isWebTab && (
-                <NewTabPage
+                <NewTabPage privateTab={incognito}
                   config={config}
                   bookmarks={bookmarks}
                   onNavigate={handleNavigate}
                   onAddBookmark={handleAddBookmark}
                   onOpenCustomize={() => openSettingsSection('appearance')}
                   onOpenSidebarPanel={openSidebarPanel}
-                  onOpenSettings={() => openSettingsSection('general')}
+                  onOpenSettings={sec => openSettingsSection(sec || 'appearance')}
                   visionMode={isVisionMode}
                   onToggleVisionMode={handleToggleVisionMode}
                 />

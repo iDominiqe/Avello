@@ -1,9 +1,12 @@
 // ============================================================================
-// Settings Modal Component
-// Beautiful settings modal with all customization options
+// Settings Modal Component — VisionOS Spatial Glass Shell
+// Two-column frosted interface with left pill navigation + live badges,
+// spacious right canvas, floating close orb, and live confirmation toast.
 // ============================================================================
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { switchProfile } from '../hooks/useLibrary';
+import { PerformanceMonitor } from './PerformanceMonitor';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import {
@@ -22,11 +25,22 @@ import {
   BatteryCharging,
   CheckCircle,
   AlertTriangle,
+  Puzzle,
+  ArrowLeftRight,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { ThemeEditor } from './ThemeEditor';
 import { PrivacySettings } from './PrivacySettings';
+import { ExtensionsPanel } from './ExtensionsPanel';
+import { ImportExportPanel } from './ImportExportPanel';
 import { AvelloLogo } from './AvelloLogo';
+import {
+  BookmarkItem,
+  HistoryEntry,
+  ImportedBookmark,
+  ImportedHistoryEntry,
+  Workspace,
+} from '../types/browser';
 
 interface Config {
   layout: any;
@@ -55,9 +69,21 @@ interface SettingsModalProps {
   config: Config;
   updateConfig: (key: string, value: any) => void;
   onResetConfig?: () => Promise<void>;
+  onReloadConfig?: () => Promise<void>;
   initialSection?: string;
   profiles: Profile[];
   onProfilesChanged?: () => Promise<void> | void;
+  bookmarks?: BookmarkItem[];
+  history?: HistoryEntry[];
+  workspaces?: Workspace[];
+  onImportBookmarks?: (items: ImportedBookmark[]) => number;
+  onImportHistory?: (items: ImportedHistoryEntry[]) => number;
+  onRestoreBackup?: (payload: {
+    bookmarks?: BookmarkItem[] | null;
+    history?: HistoryEntry[] | null;
+    speed_dial?: unknown;
+    workspaces?: Workspace[] | null;
+  }) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -66,11 +92,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   config,
   updateConfig,
   onResetConfig,
+  onReloadConfig,
   initialSection = 'appearance',
   profiles,
   onProfilesChanged,
+  bookmarks = [],
+  history = [],
+  workspaces = [],
+  onImportBookmarks = () => 0,
+  onImportHistory = () => 0,
+  onRestoreBackup,
 }) => {
   const [activeSection, setActiveSection] = useState(initialSection);
+  const [extCount, setExtCount] = useState(0);
+  const [pwCount, setPwCount] = useState(0);
+  const [toastText, setToastText] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToastText(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToastText(null);
+    }, 2200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (open && initialSection) {
@@ -78,22 +134,60 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }, [open, initialSection]);
 
+  const refreshCounts = useCallback(() => {
+    invoke<any[]>('list_extensions')
+      .then(list => setExtCount(list.filter(x => x.enabled).length))
+      .catch(() => {});
+    invoke<any[]>('list_saved_passwords')
+      .then(list => setPwCount(list.length))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (open) {
+      refreshCounts();
+    }
+  }, [open, refreshCounts]);
+
   if (!open) return null;
 
-  const sections = [
-    { id: 'general', label: 'General', icon: <SlidersHorizontal className="w-5 h-5" /> },
-    { id: 'appearance', label: 'Appearance', icon: <Palette className="w-5 h-5" /> },
-    { id: 'performance', label: 'Производительность', icon: <Zap className="w-5 h-5" /> },
-    { id: 'layout', label: 'Layout', icon: <Layout className="w-5 h-5" /> },
-    { id: 'privacy', label: 'Privacy', icon: <Shield className="w-5 h-5" /> },
-    { id: 'profiles', label: 'Profiles', icon: <Users className="w-5 h-5" /> },
-    { id: 'advanced', label: 'Advanced', icon: <Cpu className="w-5 h-5" /> },
+  const sections: Array<{
+    id: string;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number | string;
+  }> = [
+    { id: 'appearance', label: 'Темы и стиль', icon: <Palette className="w-4 h-4" /> },
+    { id: 'general', label: 'Основные', icon: <SlidersHorizontal className="w-4 h-4" /> },
+    { id: 'layout', label: 'Пространство', icon: <Layout className="w-4 h-4" /> },
+    { id: 'privacy', label: 'Приватность', icon: <Shield className="w-4 h-4" /> },
+    {
+      id: 'extensions',
+      label: 'Расширения',
+      icon: <Puzzle className="w-4 h-4" />,
+      badge: extCount > 0 ? extCount : undefined,
+    },
+    {
+      id: 'import_export',
+      label: 'Импорт и пароли',
+      icon: <ArrowLeftRight className="w-4 h-4" />,
+      badge: pwCount > 0 ? pwCount : undefined,
+    },
+    {
+      id: 'profiles',
+      label: 'Профили',
+      icon: <Users className="w-4 h-4" />,
+      badge: profiles.length > 0 ? profiles.length : undefined,
+    },
+    { id: 'performance', label: 'Движок и скорость', icon: <Zap className="w-4 h-4" /> },
+    { id: 'advanced', label: 'Дополнительно', icon: <Cpu className="w-4 h-4" /> },
   ];
 
   const handleResetConfig = async () => {
-    if (confirm('Reset all settings to defaults? This cannot be undone.')) {
+    if (confirm('Сбросить все настройки Avello к значениям по умолчанию?')) {
       try {
         await onResetConfig?.();
+        showToast('Настройки сброшены');
       } catch (e) {
         console.error('Failed to reset config:', e);
       }
@@ -107,9 +201,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `browser-config-${Date.now()}.json`;
+      a.download = `avello-config-${Date.now()}.json`;
       a.click();
       URL.revokeObjectURL(url);
+      showToast('Конфигурация экспортирована');
     } catch (e) {
       console.error('Failed to export config:', e);
     }
@@ -128,6 +223,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             updateConfig(`${section}.${key}`, value);
           });
         });
+        showToast('Конфигурация применена');
       } catch (err) {
         console.error('Failed to import config:', err);
       }
@@ -136,60 +232,141 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-labelledby="settings-title">
-      <div className="settings-modal" onClick={e => e.stopPropagation()}>
-        <div className="settings-header">
-          <h2 id="settings-title" className="settings-title">Settings</h2>
-          <div className="settings-header-actions">
-            <button className="btn btn-secondary btn-sm" onClick={handleExportConfig} title="Export settings">
-              <Download className="w-4 h-4 mr-1" />
-              Export
-            </button>
-            <label className="btn btn-secondary btn-sm" title="Import settings">
-              <Upload className="w-4 h-4 mr-1" />
-              Import
-              <input type="file" accept=".json" onChange={handleImportConfig} style={{ display: 'none' }} />
-            </label>
-            <button className="btn btn-secondary btn-sm" onClick={handleResetConfig} title="Reset to defaults">
-              <RotateCcw className="w-4 h-4 mr-1" />
-              Reset
-            </button>
-            <button className="modal-close" onClick={onClose} aria-label="Close settings">
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-        </div>
+    <div
+      className="modal-overlay vision-settings-overlay"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settings-title"
+    >
+      <div className="settings-modal vision-settings-window" onClick={e => e.stopPropagation()}>
+        <button
+          type="button"
+          className="vision-settings-close-orb"
+          onClick={onClose}
+          aria-label="Закрыть настройки"
+          title="Закрыть (Esc)"
+        >
+          <X className="w-4 h-4" />
+        </button>
 
-        <div className="settings-body">
-          <nav className="settings-nav" aria-label="Settings sections">
-            {sections.map(section => (
+        <div className="settings-body vision-settings-layout">
+          {/* Left Frosted Navigation Rail */}
+          <aside className="vision-settings-sidebar">
+            <div className="vision-settings-brand">
+              <AvelloLogo size={24} />
+              <div>
+                <h2 id="settings-title" className="vision-settings-brand-title">Avello</h2>
+                <span className="vision-settings-brand-sub">VisionOS Settings</span>
+              </div>
+            </div>
+
+            <nav className="settings-nav vision-settings-nav" aria-label="Settings sections">
+              {sections.map(section => (
+                <button
+                  key={section.id}
+                  type="button"
+                  className={clsx(
+                    'settings-nav-item vision-nav-item',
+                    activeSection === section.id && 'active'
+                  )}
+                  onClick={() => setActiveSection(section.id)}
+                >
+                  <span className="settings-nav-icon">{section.icon}</span>
+                  <span className="settings-nav-label">{section.label}</span>
+                  {section.badge !== undefined && (
+                    <span className="vision-nav-badge">{section.badge}</span>
+                  )}
+                </button>
+              ))}
+            </nav>
+
+            <div className="vision-sidebar-footer-actions">
               <button
-                key={section.id}
-                className={clsx('settings-nav-item', activeSection === section.id && 'active')}
-                onClick={() => setActiveSection(section.id)}
+                type="button"
+                className="vision-sidebar-mini-btn"
+                onClick={handleExportConfig}
+                title="Экспорт настроек"
               >
-                <span className="settings-nav-icon">{section.icon}</span>
-                <span className="settings-nav-label">{section.label}</span>
+                <Download className="w-3.5 h-3.5" />
+                <span>Экспорт</span>
               </button>
-            ))}
-          </nav>
+              <label className="vision-sidebar-mini-btn" title="Импорт настроек">
+                <Upload className="w-3.5 h-3.5" />
+                <span>Импорт</span>
+                <input type="file" accept=".json" onChange={handleImportConfig} style={{ display: 'none' }} />
+              </label>
+              <button
+                type="button"
+                className="vision-sidebar-mini-btn is-danger"
+                onClick={handleResetConfig}
+                title="Сбросить настройки"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </aside>
 
-          <div className="settings-content">
-            {activeSection === 'general' && <GeneralSettings config={config} updateConfig={updateConfig} />}
-            {activeSection === 'appearance' && <ThemeEditor config={config.theme} onUpdateConfig={updateConfig} />}
-            {activeSection === 'performance' && <PerformanceSettings config={config} updateConfig={updateConfig} />}
-            {activeSection === 'layout' && <LayoutSettings config={config} updateConfig={updateConfig} />}
+          {/* Right Spacious Glass Content Area */}
+          <div className="settings-content vision-settings-canvas">
+            {activeSection === 'appearance' && (
+              <ThemeEditor
+                config={config.theme}
+                onUpdateConfig={updateConfig}
+                onNotify={showToast}
+              />
+            )}
+            {activeSection === 'general' && (
+              <GeneralSettings config={config} updateConfig={updateConfig} onNotify={showToast} />
+            )}
+            {activeSection === 'layout' && (
+              <LayoutSettings config={config} updateConfig={updateConfig} onNotify={showToast} />
+            )}
             {activeSection === 'privacy' && <PrivacySettings />}
+            {activeSection === 'extensions' && (
+              <ExtensionsPanel
+                onCountChanged={setExtCount}
+                onNotify={showToast}
+              />
+            )}
+            {activeSection === 'import_export' && (
+              <ImportExportPanel
+                bookmarks={bookmarks}
+                history={history}
+                workspaces={workspaces}
+                onImportBookmarks={onImportBookmarks}
+                onImportHistory={onImportHistory}
+                onRestoreBackup={onRestoreBackup}
+                onReloadConfig={onReloadConfig}
+                onPasswordsCountChanged={setPwCount}
+                onExtensionsChanged={refreshCounts}
+                onNotify={showToast}
+              />
+            )}
             {activeSection === 'profiles' && (
               <ProfileSettings
                 profiles={profiles}
                 activeProfileId={config.profile.active_profile}
                 onProfilesChanged={onProfilesChanged}
+                onNotify={showToast}
               />
             )}
-            {activeSection === 'advanced' && <AdvancedSettings config={config} updateConfig={updateConfig} />}
+            {activeSection === 'performance' && (
+              <PerformanceSettings config={config} updateConfig={updateConfig} />
+            )}
+            {activeSection === 'advanced' && (
+              <AdvancedSettings config={config} updateConfig={updateConfig} />
+            )}
           </div>
         </div>
+
+        {/* Floating Bottom-Right Toast */}
+        {toastText && (
+          <div className="vision-settings-toast" role="status">
+            <span className="vision-settings-toast-dot" />
+            <span>{toastText}</span>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -199,115 +376,112 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 // Settings Sections
 // ============================================================================
 
-const GeneralSettings: React.FC<{ config: Config; updateConfig: (key: string, value: any) => void }> = ({ config, updateConfig }) => {
+const GeneralSettings: React.FC<{
+  config: Config;
+  updateConfig: (key: string, value: any) => void;
+  onNotify?: (msg: string) => void;
+}> = ({ config, updateConfig, onNotify }) => {
+  const setAndNotify = (k: string, v: any) => {
+    updateConfig(k, v);
+    onNotify?.('Настройки сохранены');
+  };
+
   return (
-    <div className="settings-section">
-      <h3 className="settings-section-title">Startup</h3>
-      <p className="settings-section-description">Choose what happens when you open the browser</p>
-
-      <div className="settings-group">
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">On startup</span>
-            <span className="settings-row-description">Choose what pages to open when starting the browser</span>
-          </div>
-          <select
-            className="select settings-row-control"
-            value={config.startup.behavior}
-            onChange={e => updateConfig('startup.behavior', e.target.value)}
-          >
-            <option value="restore">Restore previous session</option>
-            <option value="homepage">Open homepage</option>
-            <option value="tabs">Open specific tabs</option>
-            <option value="blank">Open new tab page</option>
-          </select>
-        </div>
-
-        {config.startup.behavior === 'homepage' && (
-          <div className="settings-row">
-            <div className="settings-row-label">
-              <span className="settings-row-title">Homepage</span>
-            </div>
-            <input
-              className="input settings-row-control"
-              value={config.startup.homepage}
-              onChange={e => updateConfig('startup.homepage', e.target.value)}
-              placeholder="https://example.com"
-            />
-          </div>
-        )}
-
-        {config.startup.behavior === 'tabs' && (
-          <div className="settings-row">
-            <div className="settings-row-label">
-              <span className="settings-row-title">Startup tabs</span>
-              <span className="settings-row-description">One URL per line</span>
-            </div>
-            <textarea
-              className="input settings-row-control"
-              value={config.startup.startup_tabs.join('\n')}
-              onChange={e => updateConfig('startup.startup_tabs', e.target.value.split('\n').filter(Boolean))}
-              placeholder="https://example.com&#10;https://another.com"
-              rows={4}
-            />
-          </div>
-        )}
-      </div>
-
-      <h3 className="settings-section-title">Search Engine</h3>
-      <p className="settings-section-description">Choose your default search engine</p>
-
-      <div className="settings-group">
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Search engine</span>
-          </div>
-          <select
-            className="select settings-row-control"
-            value={config.advanced.search_engine || 'duckduckgo'}
-            onChange={e => updateConfig('advanced.search_engine', e.target.value)}
-          >
-            <option value="duckduckgo">DuckDuckGo</option>
-            <option value="google">Google</option>
-            <option value="bing">Bing</option>
-            <option value="brave">Brave Search</option>
-            <option value="startpage">Startpage</option>
-          </select>
-        </div>
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Язык интерфейса / Language</span>
-            <span className="settings-row-description">Переключение подписей панелей Avello</span>
-          </div>
-          <select
-            className="select settings-row-control"
-            value={config.advanced.language || 'ru'}
-            onChange={e => updateConfig('advanced.language', e.target.value)}
-          >
-            <option value="ru">Русский</option>
-            <option value="en">English</option>
-          </select>
+    <div className="settings-section vision-panel-flow">
+      <div className="vision-section-hero">
+        <div>
+          <h3 className="vision-hero-title">Основные</h3>
+          <p className="vision-hero-subtitle">
+            Поведение при запуске, поисковая система, язык интерфейса и автообновления Avello.
+          </p>
         </div>
       </div>
 
-      <h3 className="settings-section-title">Performance</h3>
-      <p className="settings-section-description">Browser performance settings</p>
-
-      <div className="settings-group">
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Hardware acceleration</span>
-            <span className="settings-row-description">Use GPU for rendering (requires restart)</span>
+      <div className="vision-glass-card">
+        <h4 className="vision-card-title">Запуск браузера</h4>
+        <div className="settings-group" style={{ marginTop: 10 }}>
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">При старте Avello</span>
+              <span className="settings-row-description">Какие вкладки открывать при запуске</span>
+            </div>
+            <select
+              className="vision-glass-select settings-row-control"
+              value={config.startup.behavior}
+              onChange={e => setAndNotify('startup.behavior', e.target.value)}
+            >
+              <option value="restore">Восстановить прошлую сессию</option>
+              <option value="homepage">Открыть домашнюю страницу</option>
+              <option value="tabs">Открыть заданные URL</option>
+              <option value="blank">Открыть новую вкладку</option>
+            </select>
           </div>
-          <label className="switch">
-            <input
-              type="checkbox"
-              className="switch-input"
-              checked={config.advanced.hardware_acceleration}
-              onChange={e => updateConfig('advanced.hardware_acceleration', e.target.checked)}
-            />
-            <span className="switch-slider" />
-          </label>
+
+          {config.startup.behavior === 'homepage' && (
+            <div className="settings-row">
+              <div className="settings-row-label">
+                <span className="settings-row-title">Домашняя страница</span>
+              </div>
+              <input
+                className="input settings-row-control"
+                value={config.startup.homepage}
+                onChange={e => updateConfig('startup.homepage', e.target.value)}
+                placeholder="https://example.com"
+              />
+            </div>
+          )}
+
+          {config.startup.behavior === 'tabs' && (
+            <div className="settings-row">
+              <div className="settings-row-label">
+                <span className="settings-row-title">Стартовые вкладки</span>
+                <span className="settings-row-description">По одному URL на строку</span>
+              </div>
+              <textarea
+                className="input settings-row-control"
+                value={config.startup.startup_tabs.join('\n')}
+                onChange={e => updateConfig('startup.startup_tabs', e.target.value.split('\n').filter(Boolean))}
+                placeholder="https://example.com&#10;https://another.com"
+                rows={4}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="vision-glass-card">
+        <h4 className="vision-card-title">Поиск и язык</h4>
+        <div className="settings-group" style={{ marginTop: 10 }}>
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Поисковая система по умолчанию</span>
+            </div>
+            <select
+              className="vision-glass-select settings-row-control"
+              value={config.advanced.search_engine || 'duckduckgo'}
+              onChange={e => setAndNotify('advanced.search_engine', e.target.value)}
+            >
+              <option value="duckduckgo">DuckDuckGo</option>
+              <option value="google">Google</option>
+              <option value="bing">Bing</option>
+              <option value="brave">Brave Search</option>
+              <option value="startpage">Startpage</option>
+            </select>
+          </div>
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Язык интерфейса / Language</span>
+              <span className="settings-row-description">Локализация панелей Avello</span>
+            </div>
+            <select
+              className="vision-glass-select settings-row-control"
+              value={config.advanced.language || 'ru'}
+              onChange={e => setAndNotify('advanced.language', e.target.value)}
+            >
+              <option value="ru">Русский</option>
+              <option value="en">English</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -396,30 +570,27 @@ const GitHubUpdatesCard: React.FC<{
   };
 
   return (
-    <>
-      <h3 className="settings-section-title" style={{ marginTop: 20 }}>
-        Обновления (GitHub Releases)
-      </h3>
-      <p className="settings-section-description">
-        Автоматическая проверка и установка новых версий Avello из репозитория iDominiqe/Avello
+    <div className="vision-glass-card">
+      <h4 className="vision-card-title">Обновления (GitHub Releases)</h4>
+      <p className="vision-hero-subtitle" style={{ marginTop: 4 }}>
+        Автоматическая проверка и установка новых версий Avello из iDominiqe/Avello
       </p>
 
-      <div className="settings-group">
+      <div className="settings-group" style={{ marginTop: 12 }}>
         <div className="settings-row">
           <div className="settings-row-label">
             <span className="settings-row-title">Автообновление через GitHub</span>
             <span className="settings-row-description">
-              Автоматически проверять новые релизы при запуске и каждые 6 часов
+              Проверять новые релизы при запуске и каждые 6 часов
             </span>
           </div>
-          <label className="switch">
+          <label className="vision-switch">
             <input
               type="checkbox"
-              className="switch-input"
               checked={config.advanced.auto_update ?? true}
               onChange={e => updateConfig('advanced.auto_update', e.target.checked)}
             />
-            <span className="switch-slider" />
+            <span className="vision-switch-track" />
           </label>
         </div>
 
@@ -427,14 +598,14 @@ const GitHubUpdatesCard: React.FC<{
           <div className="update-card-header">
             <div className="update-card-meta">
               <span className="update-version-pill">
-                <i className="fa-brands fa-github" aria-hidden="true" /> Avello v{result?.current_version || '0.1.0'}
+                <i className="fa-brands fa-github" aria-hidden="true" /> Avello v{result?.current_version || '0.2.0'}
               </span>
               <span className="update-repo-label">iDominiqe/Avello</span>
             </div>
             <div className="update-card-actions">
               <button
                 type="button"
-                className="btn btn-secondary btn-sm"
+                className="vision-pill-btn"
                 onClick={handleCheck}
                 disabled={checking || installing}
               >
@@ -444,7 +615,7 @@ const GitHubUpdatesCard: React.FC<{
               {result?.update_available && (
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
+                  className="vision-pill-btn is-primary"
                   onClick={handleInstall}
                   disabled={installing || !result.asset_url}
                 >
@@ -473,116 +644,130 @@ const GitHubUpdatesCard: React.FC<{
           {errorMsg && <p className="update-error-text">{errorMsg}</p>}
         </div>
       </div>
-    </>
+    </div>
   );
 };
 
-const LayoutSettings: React.FC<{ config: Config; updateConfig: (key: string, value: any) => void }> = ({ config, updateConfig }) => {
+const LayoutSettings: React.FC<{
+  config: Config;
+  updateConfig: (key: string, value: any) => void;
+  onNotify?: (msg: string) => void;
+}> = ({ config, updateConfig, onNotify }) => {
   return (
-    <div className="settings-section">
-      <h3 className="settings-section-title">Tab Bar</h3>
-      <p className="settings-section-description">Choose tab bar position and style</p>
+    <div className="settings-section vision-panel-flow">
+      <div className="vision-section-hero">
+        <div>
+          <h3 className="vision-hero-title">Пространство и макет</h3>
+          <p className="vision-hero-subtitle">
+            Расположение панели вкладок, боковой панели, закладок и элементов окна.
+          </p>
+        </div>
+      </div>
 
-      <div className="settings-group">
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Tab position</span>
-          </div>
-          <div className="settings-row-control">
-            <div className="layout-options">
-              {[
-                { value: 'top', label: 'Top', icon: '⬆️' },
-                { value: 'left', label: 'Left', icon: '⬅️' },
-                { value: 'compact', label: 'Compact', icon: '📏' },
-                { value: 'vision', label: 'Vision Pro', icon: '🥽' },
-              ].map(option => (
-                <button
-                  key={option.value}
-                  className={clsx('layout-option', config.layout.tab_position === option.value && 'active')}
-                  onClick={() => updateConfig('layout.tab_position', option.value)}
-                >
-                  <span className="layout-option-icon">{option.icon}</span>
-                  <span className="layout-option-label">{option.label}</span>
-                </button>
-              ))}
+      <div className="vision-glass-card">
+        <h4 className="vision-card-title">Режим вкладок</h4>
+        <div className="layout-options" style={{ marginTop: 12 }}>
+          {[
+            { value: 'vision', label: 'VisionOS Spatial', icon: 'fa-solid fa-glasses' },
+            { value: 'top', label: 'Сверху (Классика)', icon: 'fa-solid fa-window-maximize' },
+            { value: 'left', label: 'Вертикально слева', icon: 'fa-solid fa-table-columns' },
+            { value: 'compact', label: 'Компактный', icon: 'fa-solid fa-compress' },
+          ].map(option => (
+            <button
+              key={option.value}
+              type="button"
+              className={clsx('layout-option', config.layout.tab_position === option.value && 'active')}
+              onClick={() => {
+                updateConfig('layout.tab_position', option.value);
+                onNotify?.(`Режим: ${option.label}`);
+              }}
+            >
+              <span className="layout-option-icon">
+                <i className={option.icon} aria-hidden="true" />
+              </span>
+              <span className="layout-option-label">{option.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="vision-glass-card">
+        <div className="settings-group">
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Панель закладок</span>
+              <span className="settings-row-description">Показывать полосу закладок под адресной строкой</span>
             </div>
+            <label className="vision-switch">
+              <input
+                type="checkbox"
+                checked={config.layout.show_bookmarks_bar}
+                onChange={e => updateConfig('layout.show_bookmarks_bar', e.target.checked)}
+              />
+              <span className="vision-switch-track" />
+            </label>
           </div>
-        </div>
 
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Show bookmarks bar</span>
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Zen Mode (фокус)</span>
+              <span className="settings-row-description">Скрывать верхние панели и показывать при наведении</span>
+            </div>
+            <label className="vision-switch">
+              <input
+                type="checkbox"
+                checked={config.layout.zen_mode}
+                onChange={e => updateConfig('layout.zen_mode', e.target.checked)}
+              />
+              <span className="vision-switch-track" />
+            </label>
           </div>
-          <label className="switch">
+
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Ширина боковой панели</span>
+              <span className="settings-row-description">{config.layout.sidebar_width}px</span>
+            </div>
             <input
-              type="checkbox"
-              className="switch-input"
-              checked={config.layout.show_bookmarks_bar}
-              onChange={e => updateConfig('layout.show_bookmarks_bar', e.target.checked)}
+              type="range"
+              className="slider settings-row-control"
+              min="220"
+              max="420"
+              step="10"
+              value={config.layout.sidebar_width}
+              onChange={e => updateConfig('layout.sidebar_width', parseInt(e.target.value, 10))}
             />
-            <span className="switch-slider" />
-          </label>
-        </div>
-
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Zen mode (minimal UI)</span>
           </div>
-          <label className="switch">
+
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Высота панели вкладок</span>
+              <span className="settings-row-description">{config.layout.tab_bar_height}px</span>
+            </div>
             <input
-              type="checkbox"
-              className="switch-input"
-              checked={config.layout.zen_mode}
-              onChange={e => updateConfig('layout.zen_mode', e.target.checked)}
+              type="range"
+              className="slider settings-row-control"
+              min="30"
+              max="48"
+              step="2"
+              value={config.layout.tab_bar_height}
+              onChange={e => updateConfig('layout.tab_bar_height', parseInt(e.target.value, 10))}
             />
-            <span className="switch-slider" />
-          </label>
-        </div>
-
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Sidebar width</span>
-            <span className="settings-row-description">{config.layout.sidebar_width}px</span>
           </div>
-          <input
-            type="range"
-            className="slider settings-row-control"
-            min="200"
-            max="400"
-            step="10"
-            value={config.layout.sidebar_width}
-            onChange={e => updateConfig('layout.sidebar_width', parseInt(e.target.value))}
-          />
-        </div>
 
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Tab bar height</span>
-            <span className="settings-row-description">{config.layout.tab_bar_height}px</span>
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Кнопки окна (Свернуть / Закрыть)</span>
+            </div>
+            <select
+              className="vision-glass-select settings-row-control"
+              value={config.layout.window_controls}
+              onChange={e => updateConfig('layout.window_controls', e.target.value)}
+            >
+              <option value="right">Справа (Windows / Linux)</option>
+              <option value="left">Слева (macOS)</option>
+            </select>
           </div>
-          <input
-            type="range"
-            className="slider settings-row-control"
-            min="28"
-            max="48"
-            step="2"
-            value={config.layout.tab_bar_height}
-            onChange={e => updateConfig('layout.tab_bar_height', parseInt(e.target.value))}
-          />
-        </div>
-
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Window controls position</span>
-          </div>
-          <select
-            className="select settings-row-control"
-            value={config.layout.window_controls}
-            onChange={e => updateConfig('layout.window_controls', e.target.value)}
-          >
-            <option value="right">Right (Windows/Linux)</option>
-            <option value="left">Left (macOS)</option>
-          </select>
         </div>
       </div>
     </div>
@@ -593,7 +778,8 @@ const ProfileSettings: React.FC<{
   profiles: Profile[];
   activeProfileId?: string;
   onProfilesChanged?: () => Promise<void> | void;
-}> = ({ profiles, activeProfileId, onProfilesChanged }) => {
+  onNotify?: (msg: string) => void;
+}> = ({ profiles, activeProfileId, onProfilesChanged, onNotify }) => {
   const [newName, setNewName] = useState('');
   const [adding, setAdding] = useState(false);
   const [quotas, setQuotas] = useState<Record<string, number>>({});
@@ -614,16 +800,15 @@ const ProfileSettings: React.FC<{
     setNewName('');
     setAdding(false);
     await onProfilesChanged?.();
+    onNotify?.('Профиль создан');
   };
 
-  const handleSwitch = async (id: string) => {
-    await invoke('set_active_profile', { id });
-    await onProfilesChanged?.();
-  };
+  const handleSwitch = switchProfile;
 
   const handleDelete = async (id: string) => {
     await invoke('delete_profile', { id });
     await onProfilesChanged?.();
+    onNotify?.('Профиль удалён');
   };
 
   const handleSaveEdit = async (profile: Profile) => {
@@ -637,23 +822,29 @@ const ProfileSettings: React.FC<{
     });
     setEditingId(null);
     await onProfilesChanged?.();
+    onNotify?.('Профиль обновлён');
   };
 
   return (
-    <div className="settings-section">
-      <div className="settings-section-header">
-        <h3 className="settings-section-title">Profiles</h3>
+    <div className="settings-section vision-panel-flow">
+      <div className="vision-section-hero">
+        <div>
+          <h3 className="vision-hero-title">Профили</h3>
+          <p className="vision-hero-subtitle">
+            Изолированные хранилища cookies, сессий, кеша и расширений для разных задач.
+          </p>
+        </div>
         <button
           type="button"
-          className="btn btn-primary btn-sm"
+          className="vision-pill-btn is-primary"
           onClick={() => setAdding(a => !a)}
         >
-          Add Profile
+          Добавить профиль
         </button>
       </div>
 
       {adding && (
-        <div className="settings-group" style={{ padding: 12, marginBottom: 14 }}>
+        <div className="vision-glass-card">
           <div className="flex gap-2 items-center">
             <input
               type="text"
@@ -663,9 +854,9 @@ const ProfileSettings: React.FC<{
               onKeyDown={e => {
                 if (e.key === 'Enter') handleAdd();
               }}
-              placeholder="Имя нового профиля (напр. Work)"
+              placeholder="Имя нового профиля (напр. Work, Gaming)..."
             />
-            <button type="button" className="btn btn-primary btn-sm" onClick={handleAdd}>
+            <button type="button" className="vision-pill-btn is-primary" onClick={handleAdd}>
               Создать
             </button>
           </div>
@@ -680,14 +871,14 @@ const ProfileSettings: React.FC<{
             <div key={profile.id} className={clsx('profile-card', isCurrent && 'active')}>
               <div className="profile-card-header">
                 <div className="profile-avatar">
-                  {profile.incognito ? <Shield className="w-8 h-8" /> : <Users className="w-8 h-8" />}
+                  {profile.incognito ? <Shield className="w-7 h-7" /> : <Users className="w-7 h-7" />}
                 </div>
                 <div className="profile-info">
                   <h4 className="profile-name">
                     {profile.name} {isCurrent ? '• Активен' : ''}
                   </h4>
                   <p className="profile-meta">
-                    {profile.incognito ? 'Incognito' : 'Regular'} • {usedMb} MB
+                    {profile.incognito ? 'Инкогнито' : 'Изолированный'} • {usedMb} MB
                   </p>
                 </div>
               </div>
@@ -702,7 +893,7 @@ const ProfileSettings: React.FC<{
                   />
                   <button
                     type="button"
-                    className="btn btn-primary btn-xs"
+                    className="vision-pill-btn is-primary"
                     onClick={() => handleSaveEdit(profile)}
                   >
                     OK
@@ -713,30 +904,30 @@ const ProfileSettings: React.FC<{
                 {!isCurrent && (
                   <button
                     type="button"
-                    className="btn btn-primary btn-sm"
+                    className="vision-pill-btn is-primary"
                     onClick={() => handleSwitch(profile.id)}
                   >
-                    Switch
+                    Активировать
                   </button>
                 )}
                 {!profile.is_default && !isCurrent && (
                   <button
                     type="button"
-                    className="btn btn-danger btn-sm"
+                    className="vision-pill-btn"
                     onClick={() => handleDelete(profile.id)}
                   >
-                    Delete
+                    Удалить
                   </button>
                 )}
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm"
+                  className="vision-pill-btn"
                   onClick={() => {
                     setEditingId(editingId === profile.id ? null : profile.id);
                     setEditHomepage(profile.settings?.homepage || 'about:newtab');
                   }}
                 >
-                  Edit
+                  Изменить
                 </button>
               </div>
             </div>
@@ -747,108 +938,96 @@ const ProfileSettings: React.FC<{
   );
 };
 
-const AdvancedSettings: React.FC<{ config: Config; updateConfig: (key: string, value: any) => void }> = ({ config, updateConfig }) => {
+const AdvancedSettings: React.FC<{ config: Config; updateConfig: (key: string, value: any) => void }> = ({
+  config,
+  updateConfig,
+}) => {
   return (
-    <div className="settings-section">
-      <h3 className="settings-section-title">Performance</h3>
-      <p className="settings-section-description">Configure hardware acceleration and resource usage</p>
-
-      <div className="settings-group">
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Hardware acceleration</span>
-            <span className="settings-row-description">Use GPU for rendering (requires restart)</span>
-          </div>
-          <label className="switch">
-            <input
-              type="checkbox"
-              className="switch-input"
-              checked={config.advanced.hardware_acceleration}
-              onChange={e => updateConfig('advanced.hardware_acceleration', e.target.checked)}
-            />
-            <span className="switch-slider" />
-          </label>
-        </div>
-
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">WebRTC</span>
-            <span className="settings-row-description">Enable WebRTC for video calls and screen sharing</span>
-          </div>
-          <label className="switch">
-            <input
-              type="checkbox"
-              className="switch-input"
-              checked={config.advanced.webrtc_enabled}
-              onChange={e => updateConfig('advanced.webrtc_enabled', e.target.checked)}
-            />
-            <span className="switch-slider" />
-          </label>
-        </div>
-
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Default zoom</span>
-            <span className="settings-row-description">{Math.round(config.advanced.default_zoom * 100)}%</span>
-          </div>
-          <input
-            type="range"
-            className="slider settings-row-control"
-            min="0.5"
-            max="2"
-            step="0.1"
-            value={config.advanced.default_zoom}
-            onChange={e => updateConfig('advanced.default_zoom', parseFloat(e.target.value))}
-          />
+    <div className="settings-section vision-panel-flow">
+      <div className="vision-section-hero">
+        <div>
+          <h3 className="vision-hero-title">Дополнительно</h3>
+          <p className="vision-hero-subtitle">
+            Контент-настройки веб-платформы, масштаб, WebRTC и сведения о сборке Avello.
+          </p>
         </div>
       </div>
 
-      <h3 className="settings-section-title">Content Settings</h3>
-      <p className="settings-section-description">Control what websites can do</p>
-
-      <div className="settings-group">
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">JavaScript</span>
-            <span className="settings-row-description">Allow sites to run JavaScript</span>
+      <div className="vision-glass-card">
+        <div className="settings-group">
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">WebRTC</span>
+              <span className="settings-row-description">Видеозвонки и трансляция экрана в веб-приложениях</span>
+            </div>
+            <label className="vision-switch">
+              <input
+                type="checkbox"
+                checked={config.advanced.webrtc_enabled}
+                onChange={e => updateConfig('advanced.webrtc_enabled', e.target.checked)}
+              />
+              <span className="vision-switch-track" />
+            </label>
           </div>
-          <label className="switch">
-            <input
-              type="checkbox"
-              className="switch-input"
-              checked={config.advanced.javascript_enabled}
-              onChange={e => updateConfig('advanced.javascript_enabled', e.target.checked)}
-            />
-            <span className="switch-slider" />
-          </label>
-        </div>
 
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">WebAssembly</span>
-            <span className="settings-row-description">Allow sites to run WebAssembly</span>
-          </div>
-          <label className="switch">
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Масштаб страниц по умолчанию</span>
+              <span className="settings-row-description">{Math.round(config.advanced.default_zoom * 100)}%</span>
+            </div>
             <input
-              type="checkbox"
-              className="switch-input"
-              checked={config.advanced.wasm_enabled}
-              onChange={e => updateConfig('advanced.wasm_enabled', e.target.checked)}
+              type="range"
+              className="slider settings-row-control"
+              min="0.5"
+              max="2"
+              step="0.1"
+              value={config.advanced.default_zoom}
+              onChange={e => updateConfig('advanced.default_zoom', parseFloat(e.target.value))}
             />
-            <span className="switch-slider" />
-          </label>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">JavaScript</span>
+              <span className="settings-row-description">Разрешить сайтам выполнение JavaScript</span>
+            </div>
+            <label className="vision-switch">
+              <input
+                type="checkbox"
+                checked={config.advanced.javascript_enabled}
+                onChange={e => updateConfig('advanced.javascript_enabled', e.target.checked)}
+              />
+              <span className="vision-switch-track" />
+            </label>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">WebAssembly</span>
+              <span className="settings-row-description">Поддержка WASM в веб-приложениях и играх</span>
+            </div>
+            <label className="vision-switch">
+              <input
+                type="checkbox"
+                checked={config.advanced.wasm_enabled}
+                onChange={e => updateConfig('advanced.wasm_enabled', e.target.checked)}
+              />
+              <span className="vision-switch-track" />
+            </label>
+          </div>
         </div>
       </div>
 
-      <h3 className="settings-section-title">About</h3>
-      <div className="about-card">
+      <div className="about-card vision-glass-card">
         <div className="about-logo">
-          <AvelloLogo size={56} />
+          <AvelloLogo size={54} />
         </div>
         <div className="about-info">
-          <h4 className="about-name">Avello</h4>
-          <p className="about-version">Version 0.1.0</p>
-          <p className="about-description">Spatial VisionOS-inspired Browser • Rust + Tauri + Chromium</p>
+          <h4 className="about-name">Avello Browser</h4>
+          <p className="about-version">Version 0.2.0 • VisionOS Spatial Edition</p>
+          <p className="about-description">
+            Rust + Tauri 2 + Edge WebView2 • Native Extensions • DPAPI Password Vault
+          </p>
         </div>
       </div>
     </div>
@@ -873,8 +1052,8 @@ const PerformanceSettings: React.FC<{
   const [engineStatus, setEngineStatus] = useState<EngineRuntimeStatus | null>(null);
   const currentMode = config.advanced.performance_mode || 'optimal';
   const sleepEnabled = config.advanced.tab_sleeping_enabled ?? true;
-  const sleepTimeout = config.advanced.tab_sleep_timeout_mins ?? 15;
-  const maxActive = config.advanced.max_active_webviews ?? 8;
+  const sleepTimeout = Math.min(currentMode === 'eco' ? 3 : 60, config.advanced.tab_sleep_timeout_mins ?? 10);
+  const maxActive = Math.min(currentMode === 'eco' ? 4 : 20, config.advanced.max_active_webviews ?? 8);
 
   useEffect(() => {
     invoke<EngineRuntimeStatus>('get_engine_status')
@@ -899,8 +1078,8 @@ const PerformanceSettings: React.FC<{
     {
       id: 'maximum',
       title: 'Максимальная',
-      badge: 'Максимум FPS',
-      desc: 'Все GPU/Zero-Copy флаги Chromium, вкладки всегда активны в памяти.',
+      badge: 'Для активной работы',
+      desc: 'Больше вкладок остаётся в памяти. Фоновые страницы по-прежнему могут засыпать.',
       icon: <Zap className="w-6 h-6 text-warning" />,
     },
     {
@@ -913,18 +1092,31 @@ const PerformanceSettings: React.FC<{
   ];
 
   return (
-    <div className="settings-section">
-      <h3 className="settings-section-title">Режим производительности</h3>
-      <p className="settings-section-description">
-        Выберите профиль работы движка Chromium и управления памятью вкладок
-      </p>
+    <div className="settings-section vision-panel-flow">
+      <div className="vision-section-hero">
+        <div>
+          <h3 className="vision-hero-title">Движок и производительность</h3>
+          <p className="vision-hero-subtitle">
+            Выберите режим и настройте его под себя. При нехватке памяти Avello раньше усыпит неактивные вкладки.
+          </p>
+        </div>
+      </div>
+
+      <PerformanceMonitor />
 
       <div className="perf-mode-grid">
         {modes.map(mode => (
           <button
             key={mode.id}
+            type="button"
             className={clsx('perf-mode-card', currentMode === mode.id && 'active')}
-            onClick={() => updateConfig('advanced.performance_mode', mode.id)}
+            onClick={() => {
+              if (mode.id === currentMode) return;
+              const [limit, timeout] = mode.id === 'eco' ? [4, 3] : mode.id === 'maximum' ? [16, 30] : [8, 10];
+              updateConfig('advanced.performance_mode', mode.id);
+              updateConfig('advanced.tab_sleep_timeout_mins', timeout);
+              updateConfig('advanced.max_active_webviews', limit);
+            }}
           >
             <div className="perf-mode-header">
               {mode.icon}
@@ -936,135 +1128,120 @@ const PerformanceSettings: React.FC<{
         ))}
       </div>
 
-      <h3 className="settings-section-title" style={{ marginTop: 20 }}>
-        Управление памятью и GPU
-      </h3>
-      <div className="settings-group">
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Аппаратное ускорение GPU</span>
-            <span className="settings-row-description">
-              Аппаратная растеризация и композитинг Chromium (новые вкладки и перезапуск)
-            </span>
+      <div className="vision-glass-card">
+        <h4 className="vision-card-title">Управление памятью и GPU</h4>
+        <div className="settings-group" style={{ marginTop: 10 }}>
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Аппаратное ускорение GPU</span>
+              <span className="settings-row-description">Аппаратная растеризация Chromium</span>
+            </div>
+            <label className="vision-switch">
+              <input
+                type="checkbox"
+                checked={config.advanced.hardware_acceleration}
+                onChange={e => updateConfig('advanced.hardware_acceleration', e.target.checked)}
+              />
+              <span className="vision-switch-track" />
+            </label>
           </div>
-          <label className="switch">
+
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Сон фоновых вкладок</span>
+              <span className="settings-row-description">Выгружает неактивные вкладки из ОЗУ</span>
+            </div>
+            <label className="vision-switch">
+              <input
+                type="checkbox"
+                checked={sleepEnabled}
+                onChange={e => updateConfig('advanced.tab_sleeping_enabled', e.target.checked)}
+              />
+              <span className="vision-switch-track" />
+            </label>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Время до сна: {sleepTimeout} мин</span>
+            </div>
             <input
-              type="checkbox"
-              className="switch-input"
-              checked={config.advanced.hardware_acceleration}
-              onChange={e => updateConfig('advanced.hardware_acceleration', e.target.checked)}
+              type="range"
+              className="slider settings-row-control"
+              min={1}
+              max={currentMode === 'eco' ? 3 : 60}
+              step={1}
+              value={sleepTimeout}
+              disabled={!sleepEnabled}
+              onChange={e => updateConfig('advanced.tab_sleep_timeout_mins', parseInt(e.target.value, 10))}
             />
-            <span className="switch-slider" />
-          </label>
-        </div>
-
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Автоматический сон фоновых вкладок</span>
-            <span className="settings-row-description">
-              Выгружает неактивные вкладки из ОЗУ (кроме закреплённых и режима «Максимальная»)
-            </span>
           </div>
-          <label className="switch">
+
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Макс. активных WebView: {maxActive}</span>
+            </div>
             <input
-              type="checkbox"
-              className="switch-input"
-              checked={sleepEnabled}
-              disabled={currentMode === 'maximum'}
-              onChange={e => updateConfig('advanced.tab_sleeping_enabled', e.target.checked)}
+              type="range"
+              className="slider settings-row-control"
+              min={2}
+              max={currentMode === 'eco' ? 4 : 20}
+              step={1}
+              value={maxActive}
+              disabled={!sleepEnabled}
+              onChange={e => updateConfig('advanced.max_active_webviews', parseInt(e.target.value, 10))}
             />
-            <span className="switch-slider" />
-          </label>
-        </div>
-
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Время до сна вкладки: {sleepTimeout} мин</span>
-            <span className="settings-row-description">Через сколько минут простоя усыплять фоновую вкладку</span>
           </div>
-          <input
-            type="range"
-            className="slider settings-row-control"
-            min={3}
-            max={60}
-            step={1}
-            value={sleepTimeout}
-            disabled={!sleepEnabled || currentMode === 'maximum'}
-            onChange={e => updateConfig('advanced.tab_sleep_timeout_mins', parseInt(e.target.value, 10))}
-          />
-        </div>
 
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Макс. активных вкладок в памяти: {maxActive}</span>
-            <span className="settings-row-description">Лимит одновременно работающих WebView-процессов</span>
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Лимит памяти JavaScript (V8)</span>
+              <span className="settings-row-description">Относится к куче V8. Общий расход памяти браузера может быть выше.</span>
+            </div>
+            <select
+              className="vision-glass-select settings-row-control"
+              value={String(config.advanced.memory_limit_mb ?? 4096)}
+              onChange={e => updateConfig('advanced.memory_limit_mb', parseInt(e.target.value, 10))}
+            >
+              <option value="0">Авто (Chromium Default)</option>
+              <option value="2048">2 ГБ (Экономный)</option>
+              <option value="4096">4 ГБ (Оптимальный)</option>
+              <option value="8192">8 ГБ (Максимум)</option>
+            </select>
           </div>
-          <input
-            type="range"
-            className="slider settings-row-control"
-            min={2}
-            max={20}
-            step={1}
-            value={maxActive}
-            disabled={!sleepEnabled || currentMode === 'maximum'}
-            onChange={e => updateConfig('advanced.max_active_webviews', parseInt(e.target.value, 10))}
-          />
-        </div>
 
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Лимит ОЗУ на вкладку (V8 Heap)</span>
-            <span className="settings-row-description">Выделение дополнительной памяти для тяжёлых сайтов и видео (после перезапуска)</span>
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Потоки растеризации</span>
+            </div>
+            <select
+              className="vision-glass-select settings-row-control"
+              value={String(config.advanced.raster_threads ?? 4)}
+              onChange={e => updateConfig('advanced.raster_threads', parseInt(e.target.value, 10))}
+            >
+              <option value="2">2 потока</option>
+              <option value="4">4 потока</option>
+              <option value="8">8 потоков</option>
+            </select>
           </div>
-          <select
-            className="select settings-row-control"
-            value={String(config.advanced.memory_limit_mb ?? 4096)}
-            onChange={e => updateConfig('advanced.memory_limit_mb', parseInt(e.target.value, 10))}
-          >
-            <option value="0">Авто (Chromium Default)</option>
-            <option value="2048">2 ГБ (Экономный)</option>
-            <option value="4096">4 ГБ (Оптимальный)</option>
-            <option value="8192">8 ГБ (Максимум / Тяжёлые веб-приложения)</option>
-          </select>
-        </div>
 
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Потоки растеризации ЦП/GPU</span>
-            <span className="settings-row-description">Больше потоков — плавнее скролл и быстрее отрисовка сложных страниц</span>
+          <div className="settings-row">
+            <div className="settings-row-label">
+              <span className="settings-row-title">Плавная инерционная прокрутка</span>
+            </div>
+            <label className="vision-switch">
+              <input
+                type="checkbox"
+                checked={config.advanced.smooth_scrolling ?? true}
+                onChange={e => updateConfig('advanced.smooth_scrolling', e.target.checked)}
+              />
+              <span className="vision-switch-track" />
+            </label>
           </div>
-          <select
-            className="select settings-row-control"
-            value={String(config.advanced.raster_threads ?? 4)}
-            onChange={e => updateConfig('advanced.raster_threads', parseInt(e.target.value, 10))}
-          >
-            <option value="2">2 потока (Тихий)</option>
-            <option value="4">4 потока (Стандарт)</option>
-            <option value="8">8 потоков (Максимум CPU)</option>
-          </select>
-        </div>
-
-        <div className="settings-row">
-          <div className="settings-row-label">
-            <span className="settings-row-title">Плавная инерционная прокрутка</span>
-            <span className="settings-row-description">Chromium Smooth Scrolling + плавные скроллбары Fluent</span>
-          </div>
-          <label className="switch">
-            <input
-              type="checkbox"
-              className="switch-input"
-              checked={config.advanced.smooth_scrolling ?? true}
-              onChange={e => updateConfig('advanced.smooth_scrolling', e.target.checked)}
-            />
-            <span className="switch-slider" />
-          </label>
         </div>
       </div>
 
-      <h3 className="settings-section-title" style={{ marginTop: 20 }}>
-        Движок Chromium / WebView2
-      </h3>
-      <div className="engine-status-card">
+      <div className="engine-status-card vision-glass-card">
         {engineStatus ? (
           <div className="engine-status-grid">
             <div className="engine-status-row">

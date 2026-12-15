@@ -88,7 +88,7 @@ export const BookmarksPanel: React.FC<BookmarksPanelProps> = ({
     setEditingBookmark(null);
   };
 
-  const faviconMap = usePrivacyFavicons(bookmarks.map(b => b.url));
+  const faviconMap = usePrivacyFavicons(bookmarks.slice(0, 16).map(b => b.url));
 
   const getFavicon = (bookmark: BookmarkItem) =>
     pickDisplayFavicon(bookmark.url, bookmark.favicon, faviconMap, 16);

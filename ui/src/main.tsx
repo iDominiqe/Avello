@@ -8,6 +8,7 @@ import '@fortawesome/fontawesome-free/css/all.min.css';
 import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import './styles/browser.scss';
+import './components/PerformanceMonitor.scss';
 
 // Initialize React app
 const root = ReactDOM.createRoot(

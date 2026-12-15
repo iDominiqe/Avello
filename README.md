@@ -10,19 +10,18 @@
 ├─────────────────────────────────────────────────────────────┤
 │  Frontend (React + TypeScript + SCSS)                       │
 │  ├── UI Shell (tabs, toolbar, sidebar, settings)            │
-│  ├── Theme Engine (CSS variables, 120 FPS transitions)      │
+│  ├── Theme Engine (CSS variables, reduced motion)           │
 │  ├── Privacy Settings (consent, inspector log viewer)       │
 │  └── Tauri IPC (invoke, listen)                             │
 ├─────────────────────────────────────────────────────────────┤
 │  Backend (Rust + Tauri)                                     │
 │  ├── Config Manager (TOML, live reload, import/export)      │
 │  ├── Engine Abstraction (BrowserEngine trait)               │
-│  │   ├── WRY Engine (WebView2/WKWebView/WebKitGTK)          │
-│  │   └── CEF Engine (Chromium Embedded - feature-gated)     │
-│  ├── Profile Manager (isolated storage, incognito)          │
+│  │   └── WRY Engine (WebView2 on Windows)                  │
+│  ├── Profiles (SQLite library and session snapshots)        │
 │  ├── Privacy Guard (TelemetryGuard, OutgoingInspector)      │
 │  ├── Sandbox Executor (secure process execution)            │
-│  └── Auto-Updater (signature verification)                  │
+│  └── Auto-Updater (SHA-256 integrity check)                │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -40,12 +39,12 @@
 - **Zero Telemetry by Default**: `telemetry_enabled = false` out of the box
 - **Explicit Opt-In**: Clear consent dialog explaining what data is shared
 - **Crash Reports**: Separate opt-in, requires telemetry enabled
-- **Outgoing Inspector**: Ring buffer logging all network/diagnostic attempts with:
+- **Outgoing Inspector** records diagnostic attempts reported to the privacy guard.
   - Timestamp, target URL, purpose, method, headers (sanitized), body size
   - Status: Allowed | Blocked | Redacted | Failed
   - Block/allow reason
 - **Live Inspector UI**: Filter by status/purpose, search, export audit log (JSON)
-- **Zero Background Connections**: No pings, no analytics, no tracking endpoints
+- **Background traffic** can include update checks, favicon requests and requests from websites.
 
 ### 🏗️ Engine Abstraction
 - **BrowserEngine Trait**: Clean interface for rendering backends
@@ -53,10 +52,14 @@
   - Windows: WebView2 (Chromium-based)
   - macOS: WKWebView (WebKit)
   - Linux: WebKitGTK
-- **CEF Engine** (Optional): Full Chromium Embedded Framework
-  - Feature-gated: `cargo build --features cef`
-  - Extensions, PWA, DevTools Protocol, Offscreen rendering
-- **Profile Isolation**: Separate storage per profile (cookies, cache, localStorage, IndexedDB)
+- Windows builds use WebView2. The CEF backend is experimental and unavailable in the packaged browser.
+- Each profile has a separate library and saved session. Incognito tabs are excluded from session restore and the download log. Downloads still leave files in the selected folder.
+
+### Changes in 0.2.0
+- History and bookmarks migrate from the default profile’s local storage to SQLite. A new visit preserves imported history beyond the previous 200-entry limit.
+- Split View restores both panes. Session files omit inline favicon data.
+- The tab sleep policy checks for editing, media playback and calls. The performance panel samples process memory and CPU on demand.
+- The updater checks the exact installer filename against `SHA256SUMS.txt`. A checksum detects corrupted downloads. Verifying the publisher requires a separate code signature.
 
 ### ⚙️ Configuration System
 - **TOML Config**: Human-readable `config.toml` with live reload
@@ -120,8 +123,8 @@ browser/
 ## 🚀 Getting Started
 
 ### Prerequisites
-- **Rust**: 1.75+ (`rustup default stable`)
-- **Node.js**: 20+ (`nvm use 20`)
+- **Rust** stable
+- **Node.js** 22
 - **System Dependencies**:
   - **Windows**: WebView2 Runtime (included in Windows 11, installable on 10)
   - **macOS**: Xcode Command Line Tools
@@ -130,40 +133,24 @@ browser/
 ### Development
 
 ```bash
-# Clone and enter directory
-cd browser
-
-# Install frontend dependencies
-cd ui && npm install && cd ..
-
-# Run development server (hot reload for both Rust and React)
-cd ui && npm run tauri dev
-
-# Or run separately:
-# Terminal 1: cd ui && npm run dev
-# Terminal 2: cargo run --manifest-path core/Cargo.toml
+# Run from the repository root
+npm --prefix ui ci
+npm --prefix ui run build
+cargo run -p browser-app
 ```
 
-### Building
+### Building for Windows x64
 
 ```bash
-# Debug build
-cd ui && npm run tauri build
-
-# Release build with optimizations
-cd ui && npm run tauri build -- --release
-
-# With CEF engine (requires CEF binaries)
-cargo build --manifest-path core/Cargo.toml --release --features cef
-cd ui && npm run tauri build -- --release
+npm --prefix ui run tauri -- build --bundles nsis
 ```
+
+The installer is generated in `target/release/bundle/nsis/`. Run `./installer/Package-Windows.ps1` in PowerShell after a successful build to collect the installer, standalone ZIP and SHA-256 manifest in `dist/Avello-<version>/`. Use `-OutputDirectory` for another build of the same version.
 
 ## 🔧 Configuration
 
 ### Config File Location
-- **Linux**: `~/.config/browser/config.toml`
-- **macOS**: `~/Library/Application Support/browser/config.toml`
-- **Windows**: `%APPDATA%\browser\config.toml`
+- **Windows** uses `%APPDATA%\avello\Avello\config\config.toml`. The default library is in `%APPDATA%\avello\Avello\data\profiles\default\avello.sqlite`.
 
 ### Environment Variable Overrides
 ```bash
@@ -195,12 +182,11 @@ export BROWSER__THEME__ACCENT_HEX="#ff6b6b"
 |---------|---------|-----------------|-----------|
 | Telemetry | ❌ Disabled | ✅ Yes | Anonymous usage stats |
 | Crash Reports | ❌ Disabled | ✅ Yes | Crash dumps (minidump) |
-| Update Checks | ✅ Enabled | ❌ No | Version number only |
-| Safe Browsing | ✅ Enabled | ❌ No | Hash prefixes (local) |
+| Update Checks | ✅ Enabled | ❌ No | GitHub release request |
 | DoH | ❌ Disabled | ✅ Yes | DNS queries (encrypted) |
 
 ### Inspector Log
-The **Outgoing Inspector** captures every network request initiated by the browser for diagnostics:
+The **Outgoing Inspector** shows events recorded by the Rust privacy guard. Individual web page requests may be absent.
 
 ```json
 {
@@ -232,23 +218,23 @@ Export complete audit log as JSON:
 
 ## 🧪 Testing
 
-```bash
-# Rust tests
-cargo test --workspace
+```powershell
+cargo test --workspace --lib
+npm --prefix ui run lint
+npm --prefix ui test
+npm --prefix ui run build
 
-# Frontend tests
-cd ui && npm run test
-
-# E2E tests (requires built app)
-cd ui && npm run test:e2e
+# After a Windows release build
+$check = Start-Process .\target\release\browser-app.exe -ArgumentList '--self-test' -WindowStyle Hidden -Wait -PassThru
+if ($check.ExitCode -ne 0) { throw "Startup check failed ($($check.ExitCode))" }
 ```
+
+The startup check uses a fresh temporary profile and hidden WebView2 window. It waits for the React shell, profile library and native commands to initialize.
 
 ## 📦 Distribution
 
 ### Platform Targets
-- **Windows**: `.msi` installer, portable `.exe`
-- **macOS**: `.dmg` (universal binary), `.app` bundle
-- **Linux**: `.AppImage`, `.deb`, `.rpm`, `.tar.gz`
+The current release configuration builds a Windows NSIS installer. For a standalone Windows archive, place `WebView2Loader.dll` alongside the executable. The WebView2 Runtime must be installed. Both distributions use the same Windows user profile.
 
 ### Signing
 Configure in `ui/src-tauri/tauri.conf.json`:
@@ -270,9 +256,8 @@ Configure in `ui/src-tauri/tauri.conf.json`:
 5. Open Pull Request
 
 ### Code Style
-- **Rust**: `rustfmt` + `clippy` (enforced in CI)
-- **TypeScript**: ESLint + Prettier (run `npm run format` in `ui/`)
-- **SCSS**: Stylelint with SCSS config
+- **Rust** uses rustfmt and Clippy.
+- **TypeScript** uses ESLint and Prettier.
 
 ## 📄 License
 

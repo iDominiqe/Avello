@@ -20,8 +20,13 @@ use tracing::{debug, error, info, warn};
 
 use crate::Result as CrateResult;
 
+pub(crate) static TEST_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 /// Canonical `ProjectDirs` for Avello Browser (`config`, `data`, `cache`).
 pub fn avello_project_dirs() -> CrateResult<ProjectDirs> {
+    if let Some(dir) = TEST_ROOT.get() {
+        return ProjectDirs::from_path(dir.clone()).context("Cannot create isolated test profile");
+    }
     ProjectDirs::from("dev", "avello", "Avello")
         .context("Failed to resolve Avello project directories")
 }
@@ -33,7 +38,7 @@ pub fn resolve_config_dir_sync() -> CrateResult<PathBuf> {
     std::fs::create_dir_all(&config_dir)?;
 
     let target_file = config_dir.join("config.toml");
-    if !target_file.exists() {
+    if TEST_ROOT.get().is_none() && !target_file.exists() {
         // Migrate from legacy `dev.browser.browser` directories if they exist.
         if let Some(legacy_dirs) = ProjectDirs::from("dev", "browser", "browser") {
             let legacy_file = legacy_dirs.config_dir().join("config.toml");
@@ -308,6 +313,22 @@ pub struct ThemeConfig {
     /// Enable smooth page entrance transition when web pages load
     #[serde(default)]
     pub page_transition_zoom: bool,
+
+    /// UI spacing density ("relaxed" | "standard" | "tight")
+    #[serde(default = "default_density")]
+    pub density: String,
+
+    /// Stronger accessible accent focus rings across layers and controls
+    #[serde(default)]
+    pub bold_focus_rings: bool,
+
+    /// Compact icon-only sidebar layout where applicable
+    #[serde(default)]
+    pub compact_sidebar_icons: bool,
+
+    /// Subtle architectural grid lines on spatial surfaces
+    #[serde(default = "default_true")]
+    pub show_grid_lines: bool,
 }
 
 /// Custom user theme palette
@@ -356,6 +377,10 @@ fn default_loading_style() -> String {
     "progress".to_string()
 }
 
+fn default_density() -> String {
+    "standard".to_string()
+}
+
 fn default_theme_mode() -> ThemeMode {
     ThemeMode::Custom
 }
@@ -387,7 +412,7 @@ fn default_vision_custom_theme() -> CustomTheme {
 }
 
 fn default_border_radius() -> u32 {
-    8
+    12
 }
 
 fn default_ui_scale() -> f32 {
@@ -730,7 +755,7 @@ impl PerformanceMode {
                     String::new()
                 };
                 format!(
-                    "--enable-gpu-rasterization --enable-accelerated-2d-canvas --enable-quic --num-raster-threads={threads} --disable-renderer-backgrounding --disable-background-timer-throttling --enable-features=FluentOverlayScrollbar,ParallelDownloading,BackForwardCache{smooth_flag}{js_mem}"
+                    "--enable-gpu-rasterization --enable-accelerated-2d-canvas --enable-quic --num-raster-threads={threads} --enable-features=FluentOverlayScrollbar,ParallelDownloading,BackForwardCache{smooth_flag}{js_mem}"
                 )
             }
             PerformanceMode::Optimal => {
@@ -765,7 +790,7 @@ fn default_search_engine() -> String {
 }
 
 fn default_sleep_timeout() -> u32 {
-    15
+    10
 }
 
 fn default_max_active_webviews() -> u32 {
@@ -896,6 +921,10 @@ impl Default for ThemeConfig {
             glow_intensity: default_glow_intensity(),
             loading_style: default_loading_style(),
             page_transition_zoom: false,
+            density: default_density(),
+            bold_focus_rings: false,
+            compact_sidebar_icons: false,
+            show_grid_lines: true,
         }
     }
 }
@@ -1001,7 +1030,7 @@ impl Config {
             .set_default("layout.window_controls", "right")?
             .set_default("theme.mode", "custom")?
             .set_default("theme.accent_hex", "#a855f7")?
-            .set_default("theme.border_radius_px", 8)?
+            .set_default("theme.border_radius_px", 12)?
             .set_default("theme.ui_scale", 1.0)?
             .set_default("theme.font_family", "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif")?
             .set_default("theme.font_size_base", 14)?
@@ -1018,6 +1047,10 @@ impl Config {
             .set_default("theme.glow_intensity", default_glow_intensity())?
             .set_default("theme.loading_style", default_loading_style())?
             .set_default("theme.page_transition_zoom", false)?
+            .set_default("theme.density", default_density())?
+            .set_default("theme.bold_focus_rings", false)?
+            .set_default("theme.compact_sidebar_icons", false)?
+            .set_default("theme.show_grid_lines", true)?
             .set_default("profile.active_profile", "default")?
             .set_default("profile.isolated_storage", true)?
             .set_default("profile.profile_dir", "profiles")?
@@ -1049,7 +1082,7 @@ impl Config {
             .set_default("advanced.search_engine", "google")?
             .set_default("advanced.performance_mode", "optimal")?
             .set_default("advanced.tab_sleeping_enabled", true)?
-            .set_default("advanced.tab_sleep_timeout_mins", 15)?
+            .set_default("advanced.tab_sleep_timeout_mins", 10)?
             .set_default("advanced.max_active_webviews", 8)?
             .set_default("advanced.memory_limit_mb", 4096)?
             .set_default("advanced.raster_threads", 4)?
@@ -1091,7 +1124,7 @@ impl Config {
         let config_dir = resolve_config_dir_sync()?;
         let target_file = config_dir.join("config.toml");
 
-        if !target_file.exists() {
+        if TEST_ROOT.get().is_none() && !target_file.exists() {
             if let Ok(tauri_dir) = app_handle.path().app_config_dir() {
                 let legacy = tauri_dir.join("config.toml");
                 if legacy.is_file() {
@@ -1105,11 +1138,15 @@ impl Config {
 
     /// Save configuration to file
     pub async fn save(&self) -> CrateResult<()> {
+        static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _guard = SAVING.lock().await;
         if let Some(path) = &self.config_path {
             let toml = toml::to_string_pretty(self)
                 .context("Failed to serialize config")?;
 
-            tokio::fs::write(path, toml).await
+            let temp = path.with_extension("toml.tmp");
+            tokio::fs::write(&temp, toml).await?;
+            tokio::fs::rename(&temp, path).await
                 .context("Failed to write config file")?;
 
             debug!("Configuration saved to: {}", path.display());
@@ -1165,6 +1202,10 @@ impl Config {
             "theme.glow_intensity" => serde_json::to_value(self.theme.glow_intensity)?,
             "theme.loading_style" => serde_json::to_value(&self.theme.loading_style)?,
             "theme.page_transition_zoom" => serde_json::to_value(self.theme.page_transition_zoom)?,
+            "theme.density" => serde_json::to_value(&self.theme.density)?,
+            "theme.bold_focus_rings" => serde_json::to_value(self.theme.bold_focus_rings)?,
+            "theme.compact_sidebar_icons" => serde_json::to_value(self.theme.compact_sidebar_icons)?,
+            "theme.show_grid_lines" => serde_json::to_value(self.theme.show_grid_lines)?,
             "profile.active_profile" => serde_json::to_value(&self.profile.active_profile)?,
             "profile.isolated_storage" => serde_json::to_value(self.profile.isolated_storage)?,
             "privacy.telemetry_enabled" => serde_json::to_value(self.privacy.telemetry_enabled)?,
@@ -1208,7 +1249,7 @@ impl Config {
     }
 
     /// Set configuration value from JSON
-    fn set_json(&mut self, key: &str, value: serde_json::Value) -> CrateResult<()> {
+    pub(crate) fn set_json(&mut self, key: &str, value: serde_json::Value) -> CrateResult<()> {
         match key {
             "layout.tab_position" => self.layout.tab_position = serde_json::from_value(value)?,
             "layout.show_bookmarks_bar" => self.layout.show_bookmarks_bar = serde_json::from_value(value)?,
@@ -1238,6 +1279,10 @@ impl Config {
             "theme.glow_intensity" => self.theme.glow_intensity = serde_json::from_value(value)?,
             "theme.loading_style" => self.theme.loading_style = serde_json::from_value(value)?,
             "theme.page_transition_zoom" => self.theme.page_transition_zoom = serde_json::from_value(value)?,
+            "theme.density" => self.theme.density = serde_json::from_value(value)?,
+            "theme.bold_focus_rings" => self.theme.bold_focus_rings = serde_json::from_value(value)?,
+            "theme.compact_sidebar_icons" => self.theme.compact_sidebar_icons = serde_json::from_value(value)?,
+            "theme.show_grid_lines" => self.theme.show_grid_lines = serde_json::from_value(value)?,
             "profile.active_profile" => self.profile.active_profile = serde_json::from_value(value)?,
             "profile.isolated_storage" => self.profile.isolated_storage = serde_json::from_value(value)?,
             "privacy.telemetry_enabled" => self.privacy.telemetry_enabled = serde_json::from_value(value)?,
@@ -1401,22 +1446,32 @@ impl Config {
     }
 
     /// Import configuration from JSON
+    pub(crate) fn replace_settings(&mut self, mut next: Self) {
+        next.config_path = self.config_path.take();
+        next.change_tx = self.change_tx.take();
+        next.watcher = self.watcher.take();
+        next.profile.active_profile = self.profile.active_profile.clone();
+        next.profile.profile_dir = self.profile.profile_dir.clone();
+        *self = next;
+    }
+
+    /// Import settings without switching the active storage directory.
     pub fn import_json(&mut self, json: &str) -> CrateResult<()> {
         let imported: Config = serde_json::from_str(json)?;
-        *self = imported;
+        self.replace_settings(imported);
         Ok(())
     }
 
     /// Import configuration from TOML
     pub fn import_toml(&mut self, toml_str: &str) -> CrateResult<()> {
         let imported: Config = toml::from_str(toml_str)?;
-        *self = imported;
+        self.replace_settings(imported);
         Ok(())
     }
 
     /// Reset to defaults
     pub fn reset(&mut self) -> CrateResult<()> {
-        *self = Config::default();
+        self.replace_settings(Config::default());
         Ok(())
     }
 
@@ -1592,6 +1647,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reset_preserves_storage_and_profile() {
+        let mut cfg = Config::default();
+        cfg.profile.active_profile = "work".into();
+        cfg.config_path = Some("settings.toml".into());
+        cfg.reset().unwrap();
+        assert_eq!(cfg.profile.active_profile, "work");
+        assert_eq!(cfg.config_path, Some("settings.toml".into()));
+    }
+
+    #[test]
     fn test_default_config() {
         let config = Config::default();
         assert_eq!(config.layout.tab_position, TabPosition::Vision);
@@ -1604,7 +1669,7 @@ mod tests {
         let config = Config::default();
         let css = config.css_variables();
         assert!(css.contains("--accent: #a855f7"));
-        assert!(css.contains("--radius: 8px"));
+        assert!(css.contains("--radius: 12px"));
     }
 
     #[test]

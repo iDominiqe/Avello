@@ -5,10 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
-use tokio::fs;
-use tracing::{debug, warn};
-
-use crate::config::avello_project_dirs;
+use tracing::debug;
+use crate::profile::Profile;
 use crate::Result as CrateResult;
 
 /// Single download entry tracked across sessions.
@@ -39,24 +37,35 @@ pub struct DownloadEntry {
 pub struct DownloadManager {
     items: DashMap<String, DownloadEntry>,
     store_path: PathBuf,
+    writer: tokio::sync::Mutex<()>,
 }
 
 impl DownloadManager {
-    /// Create a new [`DownloadManager`] loading persisted history from `downloads.json`.
-    pub async fn new() -> Self {
-        let store_path = avello_project_dirs()
-            .map(|d| d.data_dir().join("downloads.json"))
-            .unwrap_or_else(|_| std::env::temp_dir().join("avello-downloads.json"));
-
-        let items = DashMap::new();
-        if let Ok(raw) = fs::read_to_string(&store_path).await {
-            if let Ok(list) = serde_json::from_str::<Vec<DownloadEntry>>(&raw) {
-                for entry in list {
-                    items.insert(entry.id.clone(), entry);
+    /// Use separate stores and import the old shared log only in the default profile.
+    pub async fn open(profile: &Profile) -> CrateResult<Self> {
+        let store_path = profile.path.join("avello.sqlite");
+        let path = store_path.clone();
+        let legacy = profile.is_default;
+        let items = tokio::task::spawn_blocking(move || -> CrateResult<_> {
+            let list = match crate::library::read(&path,"downloads")? {
+                Some(rows) => rows,
+                None if legacy => {
+                    let old = crate::config::avello_project_dirs()?.data_dir().join("downloads.json");
+                    if old.is_file() { serde_json::from_slice(&std::fs::read(old)?)? } else { vec![] }
                 }
+                None => vec![],
+            };
+            let items = DashMap::new();
+            for value in list {
+                let mut entry:DownloadEntry = serde_json::from_value(value)?;
+                if entry.state == "in_progress" { entry.state = "interrupted".into(); }
+                items.insert(entry.id.clone(), entry);
             }
-        }
-        Self { items, store_path }
+            Ok(items)
+        }).await??;
+        let manager = Self { items, store_path, writer: tokio::sync::Mutex::new(()) };
+        manager.save().await?;
+        Ok(manager)
     }
 
     /// Return all tracked downloads sorted newest-first.
@@ -84,7 +93,7 @@ impl DownloadManager {
             total_bytes: 0,
         };
         self.items.insert(entry.id.clone(), entry.clone());
-        debug!("Download started: {} -> {}", entry.url, entry.path);
+        debug!("Download started");
         entry
     }
 
@@ -137,14 +146,14 @@ impl DownloadManager {
 
     /// Persist download history to disk.
     pub async fn save(&self) -> CrateResult<()> {
-        if let Some(parent) = self.store_path.parent() {
-            fs::create_dir_all(parent).await?;
-        }
-        let data = serde_json::to_string_pretty(&self.list())?;
-        if let Err(e) = fs::write(&self.store_path, data).await {
-            warn!("Failed to save downloads.json: {}", e);
-        }
-        Ok(())
+        let _writer = self.writer.lock().await;
+        let path = self.store_path.clone();
+        let items = self.list();
+        tokio::task::spawn_blocking(move || {
+            let ids = items.iter().map(|item|item.id.clone()).collect::<Vec<_>>();
+            let data = items.into_iter().map(serde_json::to_value).collect::<Result<Vec<_>,_>>()?;
+            crate::library::write(&path,"downloads",&ids,&data)
+        }).await?
     }
 }
 
@@ -196,6 +205,7 @@ mod tests {
         let mgr = DownloadManager {
             items: DashMap::new(),
             store_path: std::env::temp_dir().join("test-dl-unused.json"),
+            writer: tokio::sync::Mutex::new(()),
         };
         let started = mgr.record_started(
             "https://example.com/file.zip",

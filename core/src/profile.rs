@@ -147,6 +147,9 @@ impl ProfileManager {
 
         // Ensure default profile exists
         manager.ensure_default_profile().await?;
+        if manager.get_active().is_err() {
+            manager.set_active("default").await?;
+        }
 
         info!("Profile manager initialized with {} profiles", manager.profiles.read().len());
         Ok(manager)
@@ -171,7 +174,10 @@ impl ProfileManager {
                 let profile_json = path.join("profile.json");
                 if profile_json.exists() {
                     let content = fs::read_to_string(&profile_json).await?;
-                    if let Ok(profile) = serde_json::from_str::<Profile>(&content) {
+                    if let Ok(mut profile) = serde_json::from_str::<Profile>(&content) {
+                        if path.file_name().and_then(|n| n.to_str()) != Some(&profile.id) { continue; }
+                        profile.path = path.clone();
+                        profile.is_default = profile.id == "default";
                         profiles.insert(profile.id.clone(), Arc::new(profile));
                     }
                 }

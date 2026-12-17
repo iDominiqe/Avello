@@ -50,6 +50,7 @@ fn sleep_and_resume() {
         let flag = ready.clone();
         let view = WebViewBuilder::new_with_web_context(&mut context)
             .with_visible(false)
+            .with_browser_extensions_enabled(true)
             .with_initialization_script(include_str!("guard.js"))
             .with_html("<input id='draft'>")
             .with_on_page_load_handler(move |event, _| {
@@ -106,7 +107,60 @@ fn sleep_and_resume() {
             .unwrap();
         pump(|| ready.load(Ordering::SeqCst));
         assert!(!tab.sleeping());
+        tab.web.as_ref().unwrap().set_visible(true).unwrap();
+        SetWindowPos(
+            h,
+            HWND_BOTTOM,
+            -30000,
+            -30000,
+            640,
+            480,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        web::thumbnail(&tab, h);
+        pump(|| {
+            QUEUE.with(|q|matches!(q.borrow_mut().pop_front(),Some(Event::Thumbnail(1,_,web::Thumb(_,w,h))) if w>0 && h>0 && w<=264 && h<=112))
+        });
+        passwords::verify(tab.web.as_ref().unwrap(), h, |kind| {
+            pump(|| {
+                QUEUE.with(|q| match q.borrow_mut().pop_front() {
+                    Some(Event::Cleared(k, ok)) => {
+                        assert_eq!(k, kind);
+                        assert!(ok);
+                        true
+                    }
+                    _ => false,
+                })
+            });
+        });
+        let view = tab.web.as_ref().unwrap();
+        let injected = ready.clone();
+        ready.store(false, Ordering::SeqCst);
+        view.evaluate_script_with_callback(
+            "document.body.innerHTML=\"<form><input id='u' type='text'><input id='p' type='password'></form>\";",
+            move |_| injected.store(true, Ordering::SeqCst),
+        )
+        .unwrap();
+        pump(|| ready.load(Ordering::SeqCst));
+        assert!(passwords::fill_tab(view, "avello_user", "S3cret!Pass"));
+        let filled = ready.clone();
+        ready.store(false, Ordering::SeqCst);
+        view.evaluate_script_with_callback(
+            "document.getElementById('u').value + ':' + document.getElementById('p').value",
+            move |s| filled.store(s.contains("avello_user:S3cret!Pass"), Ordering::SeqCst),
+        )
+        .unwrap();
+        pump(|| ready.load(Ordering::SeqCst));
+        let ext_dir = dir.join("test-mv3-ext");
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        std::fs::write(
+            ext_dir.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Avello Test Ext","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        extensions::verify_runtime(view, h, &ext_dir, |pred| pump(pred));
         drop(tab);
+        shield::verify_runtime(&mut context, h, |flag| pump(|| flag.load(Ordering::SeqCst)));
         drop(context);
         DestroyWindow(h);
         CoUninitialize();

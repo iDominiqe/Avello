@@ -48,7 +48,11 @@ impl Saved {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Prefs {
+    pub shield: shield::Config,
+    pub passwords: bool,
+    pub forms: bool,
     pub light: bool,
+    pub dock: dock::Config,
     pub restore: bool,
     pub history: bool,
     pub engine: usize,
@@ -56,6 +60,7 @@ pub struct Prefs {
     pub icons: bool,
     pub shortcuts: bool,
     pub saver: bool,
+    pub google_tips: bool,
     pub mode: policy::Mode,
     pub exceptions: Vec<String>,
     pub sleep_minutes: u64,
@@ -63,6 +68,7 @@ pub struct Prefs {
     pub motion: bool,
     pub glass: bool,
     pub wallpaper: usize,
+    pub auto_update: bool,
 }
 impl Prefs {
     pub fn delay(&self) -> u64 {
@@ -75,7 +81,11 @@ impl Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
+            shield: Default::default(),
+            passwords: true,
+            forms: true,
             light: false,
+            dock: Default::default(),
             restore: true,
             history: true,
             engine: 0,
@@ -83,6 +93,7 @@ impl Default for Prefs {
             icons: true,
             shortcuts: true,
             saver: true,
+            google_tips: false,
             mode: Default::default(),
             exceptions: vec![],
             sleep_minutes: 5,
@@ -90,6 +101,7 @@ impl Default for Prefs {
             motion: true,
             glass: true,
             wallpaper: 0,
+            auto_update: true,
         }
     }
 }
@@ -118,8 +130,9 @@ impl Profile {
                 }
                 Self::default()
             });
-        data.prefs.accent %= 4;
-        data.prefs.wallpaper %= 3;
+        data.prefs.dock.validate();
+        data.prefs.accent %= design::ACCENTS;
+        data.prefs.wallpaper %= landscape::WALLPAPERS;
         data.prefs.engine %= ENGINES.len();
         data.prefs.zoom = data.prefs.zoom.clamp(5, 20);
         data.history.retain(|(_, s)| safe_url(s));

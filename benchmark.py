@@ -19,6 +19,9 @@ document.onvisibilitychange=()=>{let t=Date.now();report(document.hidden?'hidden
 setInterval(()=>{feed.firstChild.dataset.tick=Date.now();report('tick')},2000);
 </script>"""
 events=[]
+class LabServer(ThreadingHTTPServer):
+    request_queue_size=128
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     def do_GET(self):
@@ -57,8 +60,7 @@ def measure(p):
 
 def trial(name,n,wait):
     events.clear()
-    server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
-    server.request_queue_size=64
+    server=LabServer(('127.0.0.1',0),Handler)
     threading.Thread(target=server.serve_forever,daemon=True).start()
     with tempfile.TemporaryDirectory(prefix='AvelloLab-',ignore_cleanup_errors=True) as temp:
         env=os.environ.copy()
@@ -102,4 +104,7 @@ def trial(name,n,wait):
 if __name__=='__main__':
     for job in sys.argv[1:]:
         name,n,*delay=job.split(':')
-        trial(name,int(n),int(delay[0]) if delay else 0)
+        try:
+            trial(name,int(n),int(delay[0]) if delay else 0)
+        except psutil.NoSuchProcess:
+            print(name, 'closed before sampling completed',flush=True)

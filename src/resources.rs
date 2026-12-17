@@ -194,9 +194,9 @@ impl Browser {
             self.monitor.update(&self.tabs);
             unsafe {
                 let rect = RECT {
-                    left: self.px(60),
-                    top: self.px(144),
-                    right: self.px(300),
+                    left: self.px(self.geometry().drawer.0),
+                    top: self.px(self.geometry().drawer.1),
+                    right: self.px(self.geometry().drawer.0 + self.geometry().drawer.2),
                     bottom: self.px(self.hgt),
                 };
                 InvalidateRect(self.h, &rect, 0);

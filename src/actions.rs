@@ -1,5 +1,5 @@
 use super::*;
-fn choose(h: HWND, items: &[(&str, A)]) -> A {
+pub(crate) fn choose(h: HWND, items: &[(&str, A)]) -> A {
     unsafe {
         let menu = CreatePopupMenu();
         if menu.is_null() {
@@ -102,6 +102,12 @@ impl Browser {
                     ("Новая вкладка\tCtrl+T", A::New),
                     ("Вернуть закрытую\tCtrl+Shift+T", undo),
                     ("", A::None),
+                    ("Показать / скрыть панель\tCtrl+Shift+B", A::Option(18)),
+                    ("Вертикальные вкладки\tCtrl+Shift+Y", A::Option(21)),
+                    ("Avello Shield", A::Panel(7)),
+                    ("Пароли и формы\tCtrl+Shift+P", A::Panel(8)),
+                    ("Расширения\tCtrl+Shift+E", A::Panel(9)),
+                    ("Профили\tCtrl+Shift+U", A::Panel(10)),
                     ("Все вкладки", A::Panel(3)),
                     ("Диспетчер задач\tShift+Esc", A::Panel(6)),
                     ("Закладки", A::Panel(1)),
@@ -112,6 +118,7 @@ impl Browser {
                     ("Уменьшить\tCtrl+-", A::Zoom(-1)),
                     ("Сбросить масштаб\tCtrl+0", A::Zoom(0)),
                     ("", A::None),
+                    ("Обновление браузера", A::Panel(11)),
                     ("Настройки\tCtrl+,", A::Panel(5)),
                     ("Выход", A::Quit),
                 ],
@@ -155,13 +162,13 @@ impl Browser {
             ("Очистить историю", format!("{}", self.history.len())),
             (
                 "Акцент",
-                ["Мята", "Сирень", "Небо", "Персик"][self.prefs.accent].into(),
+                design::ACCENT_NAMES[self.prefs.accent % design::ACCENTS].into(),
             ),
             ("Анимации", check(self.prefs.motion)),
             ("Стекло", check(self.prefs.glass)),
             (
                 "Пейзаж",
-                ["Сумерки", "Лагуна", "Янтарь"][self.prefs.wallpaper].into(),
+                landscape::WALLPAPER_NAMES[self.prefs.wallpaper % landscape::WALLPAPERS].into(),
             ),
             (
                 "Сон вкладок",
@@ -173,6 +180,19 @@ impl Browser {
             ),
             ("Режим", self.prefs.mode.label().into()),
             ("Исключения", self.prefs.exceptions.len().to_string()),
+            ("Подсказки Google", check(self.prefs.google_tips)),
+            ("Панель", self.prefs.dock.side.label().into()),
+            ("Скрыть панель", check(self.prefs.dock.hidden)),
+            ("Автоскрытие", check(self.prefs.dock.auto)),
+            ("Компактный вид", check(self.prefs.dock.compact)),
+            ("Вкладки сбоку", check(self.prefs.dock.vertical)),
+            ("Предпросмотр", check(self.prefs.dock.preview)),
+            ("Сброс панели", "Сбросить".into()),
+            ("Пароли и формы", "Открыть".into()),
+            ("Расширения", "Открыть".into()),
+            ("Профили", "Открыть".into()),
+            ("Автообновление", check(self.prefs.auto_update)),
+            ("Обновление браузера", "Открыть".into()),
         ]
     }
     pub fn option(&mut self, j: usize) {
@@ -216,13 +236,18 @@ impl Browser {
                 if MessageBoxW(self.h,wide("Удалить список посещений Avello Native? Закладки и данные сайтов сохранятся.").as_ptr(),wide("История").as_ptr(),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES{self.history.clear();}
             },
             9 => {
-                p.accent = (p.accent + 1) % 4;
-                self.theme()
+                let old = self.active_colors();
+                self.prefs.accent = (self.prefs.accent + 1) % design::ACCENTS;
+                self.motion.start_theme(self.h, self.prefs.motion, old);
+                self.theme();
+                self.dirty = true;
+                self.save();
+                return;
             }
             10 => p.motion = !p.motion,
             11 => p.glass = !p.glass,
             12 => {
-                p.wallpaper = (p.wallpaper + 1) % 3;
+                p.wallpaper = (p.wallpaper + 1) % landscape::WALLPAPERS;
                 self.scene = vec![]
             }
             13 => {
@@ -259,6 +284,71 @@ impl Browser {
                     .collect();
                 if let A::Item(i) = choose(self.h, &options) {
                     p.exceptions.remove(i);
+                }
+            }
+            16 => unsafe {
+                if p.google_tips {
+                    p.google_tips = false
+                } else {
+                    p.google_tips=MessageBoxW(self.h,wide("Отправлять вводимый поисковый текст в Google до нажатия Enter? Это может включать личную информацию.").as_ptr(),wide("Подсказки Google").as_ptr(),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES;
+                }
+            },
+            24 => {
+                self.act(A::Panel(8));
+                return;
+            }
+            25 => {
+                self.act(A::Panel(9));
+                return;
+            }
+            26 => {
+                self.act(A::Panel(10));
+                return;
+            }
+            27 => p.auto_update = !p.auto_update,
+            28 => {
+                self.act(A::Panel(11));
+                return;
+            }
+            17..=23 => {
+                let d = &mut p.dock;
+                match j {
+                    17 => {
+                        d.side = d.side.next();
+                        d.hidden = false;
+                    }
+                    18 => {
+                        d.hidden = !d.hidden;
+                        if d.hidden {
+                            self.panel = 0;
+                        } else if d.vertical {
+                            self.panel = 3;
+                        }
+                    }
+                    19 => {
+                        d.auto = !d.auto;
+                        d.hidden = false;
+                    }
+                    20 => d.compact = !d.compact,
+                    21 => {
+                        d.vertical = !d.vertical;
+                        if d.vertical {
+                            d.hidden = false;
+                            self.panel = 3;
+                        } else if self.panel == 3 {
+                            self.panel = 0;
+                        }
+                    }
+                    22 => {
+                        d.preview = !d.preview;
+                        self.dock.images.clear();
+                    }
+                    _ => *d = Default::default(),
+                }
+                let offset = self.offset;
+                self.sync_dock();
+                if self.panel == 5 {
+                    self.offset = offset;
                 }
             }
             _ => return,

@@ -2,7 +2,7 @@
 mod landscape;
 fn main() {
     // Keep the glass tint independent of the full start page bitmap.
-    let palettes: [[u32; 48]; 3] = std::array::from_fn(|index| {
+    let palettes: [[u32; 48]; landscape::WALLPAPERS] = std::array::from_fn(|index| {
         let scene = landscape::wallpaper(index);
         std::array::from_fn(|i| scene[(i * landscape::H / 48) * landscape::W + landscape::W / 2])
     });

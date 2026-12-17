@@ -1,5 +1,5 @@
 use super::*;
-use design::{colors, progress};
+use design::{ease_out_back, progress, progress_ms};
 use landscape::mix;
 
 pub unsafe fn font(sz: i32, weight: i32, family: &str) -> HFONT {
@@ -28,6 +28,8 @@ struct Canvas {
     surf: u32,
     accent: u32,
     hover: A,
+    hover_t: f32,
+    base: u32,
     hits: Vec<(R, A)>,
 }
 impl Canvas {
@@ -62,6 +64,16 @@ impl Canvas {
             }
             SelectObject(self.dc, old);
             DeleteObject(b);
+        }
+    }
+    fn card(&self, r: R, rad: i32, fill: u32, border: u32) {
+        self.fill(r, rad, border);
+        if r.2 > 2 && r.3 > 2 {
+            self.fill(
+                R(r.0 + 1, r.1 + 1, r.2 - 2, r.3 - 2),
+                (rad - 1).max(0),
+                fill,
+            );
         }
     }
     fn text(&self, r: R, s: &str, size: i32, col: u32, weight: i32, center: bool) {
@@ -100,7 +112,16 @@ impl Canvas {
         self.hit(r, a);
         let hover = a == self.hover;
         if hover || on {
-            self.fill(r, 9, if a == A::Quit { 0xca3953 } else { self.surf })
+            let col = if a == A::Quit {
+                mix(self.base, 0xca3953, self.hover_t)
+            } else if hover && !on {
+                mix(self.base, self.surf, self.hover_t)
+            } else if hover && on {
+                mix(self.surf, self.accent, 0.14)
+            } else {
+                self.surf
+            };
+            self.fill(r, 9, col);
         }
         self.icon(
             r,
@@ -142,8 +163,13 @@ impl Browser {
             ink,
             dim,
             accent,
-            ..
-        } = colors(&self.prefs);
+            field,
+        } = self.active_colors();
+        let hover_t = if self.prefs.motion {
+            self.motion.hover_level()
+        } else {
+            1.
+        };
         let mut c = Canvas {
             dc,
             k: self.scale,
@@ -152,11 +178,13 @@ impl Browser {
             surf,
             accent,
             hover: self.hover,
+            hover_t,
+            base,
             hits: vec![],
         };
         c.fill(R(0, 0, w + 2, h + 2), 0, base);
         let glass = self.prefs.glass;
-        let edge = mix(base, accent, 0.18);
+        let edge = mix(base, accent, 0.2);
         if glass {
             // Tint the chrome with soft horizontal bands from the cached landscape.
             for i in 0..48 {
@@ -164,92 +192,122 @@ impl Browser {
                 if c.p(y) >= dirty.bottom {
                     break;
                 }
-                const SKY: [[u32; 48]; 3] = include!(concat!(env!("OUT_DIR"), "/glass.rs"));
-                let sky = SKY[self.prefs.wallpaper][i as usize];
+                const SKY: [[u32; 48]; landscape::WALLPAPERS] =
+                    include!(concat!(env!("OUT_DIR"), "/glass.rs"));
+                let sky = SKY[self.prefs.wallpaper % landscape::WALLPAPERS][i as usize];
                 let tint = mix(base, sky, if self.prefs.light { 0.045 } else { 0.13 });
                 c.fill(R(0, y, w + 2, (i + 1) * h / 48 - y + 1), 0, tint);
             }
-            c.fill(R(6, 98, 48, 246), 21, edge);
-            c.fill(R(7, 99, 46, 244), 20, mix(self.field(), base, 0.45));
-            c.fill(R(6, h - 151, 48, 138), 21, edge);
-            c.fill(R(7, h - 150, 46, 136), 20, mix(self.field(), base, 0.45));
         }
+        let geo = self.geometry();
         c.hit(R(0, 0, w, 48), A::Drag);
         c.text(R(14, 3, 30, 39), "✦", 28, accent, 600, true);
         c.text(R(48, 3, 76, 40), "Avello", 18, ink, 650, false);
-        let room = w - 322;
-        let count = self.tabs.len() as i32;
-        let tw = (room / count).clamp(100, 224);
-        let slots = (room / tw).max(1) as usize;
-        let start = (self.active + 1).saturating_sub(slots);
         let mut x = 124;
-        for (i, t) in self.tabs.iter().enumerate().skip(start).take(slots) {
-            let r = R(x, 7, tw - 4, 34);
-            c.hit(r, A::Select(i));
-            let active = i == self.active;
-            if active || self.hover == A::Select(i) || self.hover == A::Close(i) {
-                if active {
-                    c.fill(r, 12, if glass { edge } else { self.field() });
-                    c.fill(R(x + 1, 8, tw - 6, 32), 11, self.field());
-                    let width = (((tw - 34) as f32) * progress(self.motion.tab)) as i32;
-                    if width > 1 {
-                        c.fill(R(x + (tw - 4 - width) / 2, 39, width, 2), 1, accent)
-                    }
-                } else {
-                    c.fill(r, 11, surf)
-                }
-            }
-            if self.drag.is_some() && matches!(self.hover,A::Select(j)|A::Close(j) if j==i) {
-                c.fill(R(x, 38, tw - 5, 3), 1, accent);
-            }
-            if let Some(icon) = &t.icon {
-                c.fill(R(x + 8, 14, 20, 20), 6, 0xe9eef8);
-                DrawIconEx(
-                    dc,
-                    c.p(x + 10),
-                    c.p(16),
-                    icon.0,
-                    c.p(16),
-                    c.p(16),
-                    0,
-                    null_mut(),
-                    DI_NORMAL,
-                );
-            } else {
-                c.text(
-                    R(x + 5, 7, 26, 34),
-                    if t.busy {
-                        "◌"
-                    } else if t.url.is_empty() {
-                        "✦"
-                    } else {
-                        "●"
-                    },
-                    if t.web.is_none() { 17 } else { 11 },
-                    if active { accent } else { dim },
-                    500,
-                    true,
-                );
-            }
+        if self.prefs.dock.vertical && self.panel == 3 {
+            c.btn(R(124, 7, 32, 32), "\u{e8fd}", A::Option(21), true);
             c.text(
-                R(x + 33, 6, tw - 68, 34),
-                &t.title,
-                13,
-                if active { ink } else { dim },
-                if active { 600 } else { 400 },
+                R(168, 7, w - 406, 34),
+                &self.current().title,
+                14,
+                ink,
+                600,
                 false,
             );
-            let close = R(x + tw - 34, 11, 26, 26);
-            if t.pinned {
-                c.icon(close, "\u{e718}", 13, accent)
-            } else {
-                c.hit(close, A::Close(i));
-                if c.hover == A::Close(i) {
-                    c.fill(close, 8, surf);
+            x = w - 210;
+        } else {
+            let room = w - 322;
+            let count = self.tabs.len() as i32;
+            let tw = (room / count).clamp(100, 224);
+            let slots = (room / tw).max(1) as usize;
+            let start = (self.active + 1).saturating_sub(slots);
+            let mut active_x = None;
+
+            for (i, t) in self.tabs.iter().enumerate().skip(start).take(slots) {
+                let r = R(x, 7, tw - 4, 34);
+                c.hit(r, A::Select(i));
+                let active = i == self.active;
+                let hovered = self.hover == A::Select(i) || self.hover == A::Close(i);
+                if active {
+                    active_x = Some(x);
+                    c.card(r, 12, field, if glass { edge } else { mix(field, dim, 0.22) });
+                } else if hovered {
+                    c.fill(r, 11, mix(base, surf, hover_t));
+                } else if i + 1 < self.tabs.len() && i + 1 != self.active {
+                    c.fill(R(x + tw - 3, 14, 1, 20), 0, mix(base, dim, 0.2));
                 }
-                c.icon(close, "\u{e711}", 10, dim);
+                if self.drag.is_some() && matches!(self.hover,A::Select(j)|A::Close(j) if j==i) {
+                    c.fill(R(x, 38, tw - 5, 3), 1, accent);
+                }
+                if let Some(icon) = &t.icon {
+                    c.fill(R(x + 8, 14, 20, 20), 6, 0xe9eef8);
+                    DrawIconEx(
+                        dc,
+                        c.p(x + 10),
+                        c.p(16),
+                        icon.0,
+                        c.p(16),
+                        c.p(16),
+                        0,
+                        null_mut(),
+                        DI_NORMAL,
+                    );
+                } else if t.asleep {
+                    c.icon(R(x + 5, 7, 26, 34), "\u{e708}", 12, dim);
+                } else {
+                    c.text(
+                        R(x + 5, 7, 26, 34),
+                        if t.busy {
+                            "◌"
+                        } else if t.url.is_empty() {
+                            "✦"
+                        } else {
+                            "●"
+                        },
+                        if t.web.is_none() { 17 } else { 11 },
+                        if active { accent } else { dim },
+                        500,
+                        true,
+                    );
+                }
+                c.text(
+                    R(x + 33, 6, tw - 68, 34),
+                    &t.title,
+                    13,
+                    if active { ink } else { dim },
+                    if active { 600 } else { 400 },
+                    false,
+                );
+                let close = R(x + tw - 34, 11, 26, 26);
+                if t.pinned {
+                    c.icon(close, "\u{e718}", 13, accent)
+                } else {
+                    c.hit(close, A::Close(i));
+                    if c.hover == A::Close(i) {
+                        c.fill(close, 8, surf);
+                    }
+                    c.icon(close, "\u{e711}", 10, dim);
+                }
+                x += tw;
             }
-            x += tw;
+            if let Some(ax) = active_x {
+                let (gx, gw) = if self.motion.tab.is_some()
+                    && self.motion.tab_from != self.motion.tab_to
+                {
+                    let p = progress(self.motion.tab);
+                    let gx = self.motion.tab_from
+                        + ((self.motion.tab_to - self.motion.tab_from) as f32 * p).round()
+                            as i32;
+                    (gx + 15, (tw - 34).max(16))
+                } else {
+                    let gw = (((tw - 34) as f32) * progress(self.motion.tab)) as i32;
+                    (ax + (tw - 4 - gw) / 2, gw)
+                };
+                if gw > 1 {
+                    let clipped_x = gx.max(128).min(w - 216 - gw);
+                    c.fill(R(clipped_x, 39, gw, 2), 1, accent);
+                }
+            }
         }
         c.btn(R(x + 2, 8, 32, 32), "\u{e710}", A::New, false);
         c.btn(R(w - 134, 7, 40, 32), "\u{e921}", A::Min, false);
@@ -276,96 +334,204 @@ impl Browser {
             c.btn(R(10 + i as i32 * 36, 54, 34, 34), glyph, action, false);
         }
         let t = &self.tabs[self.active];
-        let bar = R(158, 51, w - 211, 40);
-        if glass {
-            c.fill(R(157, 50, w - 209, 42), 15, mix(base, dim, 0.23));
-        }
-        if GetFocus() == self.edit {
-            c.fill(R(157, 50, w - 209, 42), 15, accent);
-        }
-        c.fill(bar, 14, self.field());
-        c.hit(bar, A::Focus);
-        c.icon(
-            R(162, 52, 36, 38),
-            if t.web.is_some() {
-                "\u{e774}"
-            } else {
-                "\u{e721}"
-            },
+        let bar = R(158, 51, w - 249, 40);
+        let focus_t = self.motion.focus_level(GetFocus() == self.edit);
+        let idle_border = if glass {
+            mix(base, dim, 0.25)
+        } else {
+            mix(field, dim, 0.14)
+        };
+        c.card(
+            R(157, 50, w - 247, 42),
             15,
-            dim,
+            field,
+            mix(idle_border, accent, focus_t),
+        );
+        c.hit(bar, A::Focus);
+        if t.busy {
+            let track_w = (bar.2 - 32).max(24);
+            let span = (track_w / 3).clamp(36, 140);
+            let phase = self.motion.loading_phase().unwrap_or(0.35);
+            let lx = bar.0 + 16 + ((track_w - span) as f32 * phase).round() as i32;
+            c.fill(R(lx, bar.1 + bar.3 - 3, span, 2), 1, accent);
+        }
+        c.btn(
+            R(162, 54, 34, 34),
+            "\u{e83d}",
+            A::Panel(7),
+            self.panel == 7 || self.shield.enabled(t),
+        );
+        c.btn(
+            R(w - 202, 54, 34, 34),
+            "\u{ea86}",
+            A::Panel(9),
+            self.panel == 9 || self.extensions.count_enabled() > 0,
+        );
+        c.btn(
+            R(w - 166, 54, 34, 34),
+            "\u{e8d7}",
+            A::Panel(8),
+            self.panel == 8 || self.passwords.has_match(&t.url) || self.has_password_offer(),
         );
         let marked = self.marks.iter().any(|(_, s)| s == &t.url);
         c.btn(
-            R(w - 92, 54, 34, 34),
+            R(w - 130, 54, 34, 34),
             if marked { "\u{e735}" } else { "\u{e734}" },
             A::Mark,
             marked,
         );
-        c.btn(
-            R(10, h - 145, 40, 40),
-            if self.prefs.light {
-                "\u{e708}"
-            } else {
-                "\u{e706}"
-            },
-            A::Theme,
-            false,
-        );
-        c.btn(R(w - 44, 54, 34, 34), "\u{e712}", A::Menu(None), false);
-        c.btn(
-            R(10, h - 99, 40, 40),
-            "\u{e713}",
-            A::Panel(5),
-            self.panel == 5,
-        );
-        for (i, (symbol, a)) in [
-            ("\u{e710}", A::New),
-            ("\u{e734}", A::Panel(1)),
-            ("\u{e81c}", A::Panel(2)),
-            ("\u{e8fd}", A::Panel(3)),
-            ("\u{e896}", A::Panel(4)),
-        ]
-        .into_iter()
-        .enumerate()
         {
-            c.btn(
-                R(10, 103 + 48 * i as i32, 40, 40),
-                symbol,
-                a,
-                match a {
-                    A::Panel(p) => p == self.panel,
-                    _ => true,
-                },
-            );
+            let pr = R(w - 82, 54, 34, 34);
+            c.hit(pr, A::Panel(10));
+            let active_p = self.panel == 10;
+            let hover_p = self.hover == A::Panel(10);
+            let (pcol, picon) = if self.profiles.guest {
+                (dim, "\u{e77b}")
+            } else if let Some(entry) = self.current_profile_entry() {
+                (
+                    profiles::avatar_color(entry.color, self.prefs.light),
+                    profiles::ICONS[entry.icon % profiles::ICONS.len()].1,
+                )
+            } else {
+                (accent, "\u{e77b}")
+            };
+            if active_p || hover_p {
+                c.fill(pr, 17, if active_p { accent } else { surf });
+            }
+            c.fill(R(pr.0 + 3, pr.1 + 3, 28, 28), 14, pcol);
+            c.icon(pr, picon, 14, base);
         }
-        c.text(
-            R(5, h - 54, 50, 34),
-            &format!("{}%", t.zoom * 10),
-            11,
-            dim,
-            600,
-            true,
-        );
-        if self.panel != 0 {
+        c.btn(R(w - 44, 54, 34, 34), "\u{e712}", A::Menu(None), false);
+        let cfg = &self.prefs.dock;
+        if !cfg.hidden && self.dock.fraction > 0. {
+            let bar = geo.bar;
+            let horizontal = cfg.side.horizontal();
+            let step = geo.step;
             let state = SaveDC(dc);
-            IntersectClipRect(dc, c.p(59), c.p(98), c.p(302), c.p(h - 10));
-            let slide = (20. * (1. - progress(self.motion.panel))) as i32;
-            SetViewportOrgEx(dc, -dirty.left - c.p(slide), -dirty.top, null_mut());
+            IntersectClipRect(dc, c.p(6), c.p(98), c.p(w - 6), c.p(h - 6));
+            let size = step - 6;
+            let symbols = [
+                "\u{e710}",
+                "\u{e734}",
+                "\u{e81c}",
+                "\u{e8fd}",
+                "\u{e896}",
+                if self.prefs.light {
+                    "\u{e708}"
+                } else {
+                    "\u{e706}"
+                },
+                "\u{e713}",
+            ];
+            let start = if horizontal {
+                (w - step * 7) / 2
+            } else {
+                bar.1
+            };
+            if glass {
+                let pill = if horizontal {
+                    R(start - 2, bar.1, step * 7 + 4, step)
+                } else {
+                    bar
+                };
+                c.card(pill, 14, mix(base, field, 0.34), mix(base, edge, 0.55));
+            }
+            for (slot, &item) in cfg.order.iter().enumerate() {
+                let pos = if horizontal || slot < 5 {
+                    start + slot as i32 * step
+                } else {
+                    bar.1 + bar.3 - (7 - slot as i32) * step - 30
+                };
+                let r = if horizontal {
+                    R(pos + 3, bar.1 + 3, size, size)
+                } else {
+                    R(bar.0 + 3, pos + 3, size, size)
+                };
+                let active = match item {
+                    1..=4 => self.panel == item as u8,
+                    6 => self.panel == 5,
+                    _ => false,
+                };
+                if glass && !active && self.hover != A::Dock(slot) {
+                    c.fill(r, 12, mix(field, base, 0.45));
+                }
+                let a = A::Dock(slot);
+                c.btn(r, symbols[item], a, active || item == 0);
+                if active {
+                    let ind = if horizontal {
+                        R(r.0 + size / 4, r.1 + size - 3, size / 2, 2)
+                    } else if geo.right {
+                        R(r.0 + size - 2, r.1 + size / 4, 2, size / 2)
+                    } else {
+                        R(r.0, r.1 + size / 4, 2, size / 2)
+                    };
+                    c.fill(ind, 1, accent);
+                }
+                if self.dock.press.is_some() && self.hover == a {
+                    c.fill(R(r.0 + 8, r.1 + size - 3, size - 16, 2), 1, accent);
+                }
+            }
+            if !horizontal {
+                c.text(
+                    R(bar.0, bar.1 + bar.3 - 30, step, 26),
+                    &format!("{}%", t.zoom * 10),
+                    11,
+                    dim,
+                    600,
+                    true,
+                );
+            }
+            RestoreDC(dc, state);
+        } else if cfg.auto && !cfg.hidden {
+            let hint = match cfg.side {
+                dock::Side::Left => R(6, h / 2, 3, 44),
+                dock::Side::Right => R(w - 9, h / 2, 3, 44),
+                dock::Side::Top => R(w / 2 - 22, 94, 44, 3),
+                dock::Side::Bottom => R(w / 2 - 22, h - 9, 44, 3),
+            };
+            c.fill(hint, 2, dim);
+        }
+        if self.panel != 0 {
+            let R(dx, dy, dw, dh) = geo.drawer;
+            let extra = dw - 244;
+            let h = dh + 108;
+            let state = SaveDC(dc);
+            IntersectClipRect(dc, c.p(dx), c.p(dy), c.p(dx + dw), c.p(dy + dh));
+            let slide =
+                (28. * (1. - progress(self.motion.panel))) as i32 * if geo.right { 1 } else { -1 };
+            let ox = c.p(dx - 60 + slide);
+            let oy = c.p(dy - 98);
+            SetViewportOrgEx(dc, ox - dirty.left, oy - dirty.top, null_mut());
             let hit_start = c.hits.len();
             if glass {
-                c.fill(R(60, 98, 239, h - 108), 18, edge);
-                c.fill(R(61, 99, 237, h - 110), 17, mix(base, self.field(), 0.36));
+                c.card(
+                    R(60, 98, 239 + extra, dh),
+                    18,
+                    mix(base, field, 0.36),
+                    edge,
+                );
+            } else {
+                c.card(
+                    R(60, 98, 239 + extra, dh),
+                    18,
+                    mix(base, field, 0.24),
+                    mix(base, dim, 0.16),
+                );
             }
-            c.fill(R(73, 143, 210, 1), 0, mix(base, dim, 0.22));
+            c.fill(R(73, 143, 210 + extra, 1), 0, mix(base, dim, 0.22));
             c.text(
-                R(70, 102, 180, 40),
+                R(70, 102, 180 + extra, 40),
                 match self.panel {
                     1 => "Закладки",
                     2 => "История",
                     4 => "Загрузки",
                     5 => "Настройки",
                     6 => "Диспетчер задач",
+                    7 => "Avello Shield",
+                    8 => "Пароли и формы",
+                    9 => "Расширения",
+                    10 => "Профили",
+                    11 => "Обновления",
                     _ => "Вкладки",
                 },
                 19,
@@ -373,14 +539,64 @@ impl Browser {
                 600,
                 false,
             );
-            c.btn(R(260, 106, 30, 30), "\u{e711}", A::Panel(self.panel), false);
+            c.btn(
+                R(260 + extra, 106, 30, 30),
+                "\u{e711}",
+                A::Panel(self.panel),
+                false,
+            );
             let tabs = self.panel == 3;
             let settings = if self.panel == 5 {
                 self.options()
             } else {
                 vec![]
             };
-            let len = if self.panel == 6 {
+            let shield = if self.panel == 7 {
+                self.shield_rows()
+            } else {
+                vec![]
+            };
+            let pass_rows = if self.panel == 8 {
+                c.fill(
+                    R(64, 150, 228 + extra, 30),
+                    10,
+                    if GetFocus() == self.passwords.search_edit {
+                        mix(field, accent, 0.16)
+                    } else {
+                        field
+                    },
+                );
+                c.fill(R(65, 151, 226 + extra, 28), 9, field);
+                self.password_panel_rows()
+            } else {
+                vec![]
+            };
+            let ext_rows = if self.panel == 9 {
+                self.extension_rows()
+            } else {
+                vec![]
+            };
+            let prof_rows = if self.panel == 10 {
+                self.profile_rows()
+            } else {
+                vec![]
+            };
+            let upd_rows = if self.panel == 11 {
+                self.update_rows()
+            } else {
+                vec![]
+            };
+            let len = if self.panel == 11 {
+                upd_rows.len()
+            } else if self.panel == 10 {
+                prof_rows.len()
+            } else if self.panel == 9 {
+                ext_rows.len()
+            } else if self.panel == 8 {
+                pass_rows.len()
+            } else if self.panel == 7 {
+                shield.len()
+            } else if self.panel == 6 {
                 3 + self.tabs.len()
             } else if self.panel == 4 {
                 self.downloads.len()
@@ -394,20 +610,543 @@ impl Browser {
             if len == 0 {
                 c.text(R(72, 155, 206, 32), "Здесь пока пусто", 14, dim, 400, false);
             }
-            let rows = ((h - 158) / 44).max(1) as usize;
+            let y_base = if self.panel == 8 { 190 } else { 150 };
+            let rows = ((h - (y_base + 8)) / 44).max(1) as usize;
             self.offset = self.offset.min(len.saturating_sub(rows));
             if len > rows {
-                let track = h - 158;
+                let track = h - (y_base + 8);
                 let thumb = (track * rows as i32 / len as i32).max(20);
                 let position = (track - thumb) * self.offset as i32 / (len - rows) as i32;
-                c.fill(R(295, 150 + position, 3, thumb), 1, dim);
+                c.fill(R(295 + extra, y_base + position, 3, thumb), 1, dim);
             }
             for i in self.offset..len.min(self.offset + rows) {
-                let y = 150 + (i - self.offset) as i32 * 44;
-                let row = R(64, y, 228, 39);
+                let y = y_base + (i - self.offset) as i32 * 44;
+                let row = R(64, y, 228 + extra, 39);
+                if self.panel == 11 {
+                    match &upd_rows[i] {
+                        updater::UpdateRow::CurrentVersion => {
+                            c.fill(row, 10, mix(field, accent, 0.12));
+                            c.icon(R(70, y + 4, 28, 31), "\u{e895}", 14, accent);
+                            c.text(
+                                R(100, y, 184 + extra, 39),
+                                &format!("Avello Native · {}", updater::CURRENT_VERSION),
+                                13,
+                                ink,
+                                600,
+                                false,
+                            );
+                        }
+                        updater::UpdateRow::CheckButton => {
+                            let busy = matches!(
+                                self.updater.status,
+                                updater::Status::Checking | updater::Status::Downloading(_)
+                            );
+                            let a = A::Update(0);
+                            if !busy {
+                                c.hit(row, a);
+                                c.fill(row, 10, if self.hover == a { surf } else { field });
+                            } else {
+                                c.fill(row, 10, field);
+                            }
+                            c.icon(
+                                R(70, y + 4, 28, 31),
+                                "\u{e72c}",
+                                14,
+                                if busy { dim } else { accent },
+                            );
+                            c.text(
+                                R(100, y, 184 + extra, 39),
+                                "Проверить обновления",
+                                13,
+                                if busy { dim } else { ink },
+                                500,
+                                false,
+                            );
+                        }
+                        updater::UpdateRow::PrimaryAction => {
+                            let is_ready =
+                                matches!(self.updater.status, updater::Status::Ready { .. });
+                            let a = A::Update(if is_ready { 2 } else { 1 });
+                            c.hit(row, a);
+                            c.fill(
+                                row,
+                                10,
+                                if self.hover == a {
+                                    mix(accent, ink, 0.18)
+                                } else {
+                                    accent
+                                },
+                            );
+                            let label = match &self.updater.status {
+                                updater::Status::Available(info) => {
+                                    format!("Скачать Avello v{}", info.version)
+                                }
+                                updater::Status::Ready { .. } => "Перезапустить и обновить".into(),
+                                _ => String::new(),
+                            };
+                            c.text(row, &label, 13, base, 600, true);
+                        }
+                        updater::UpdateRow::OpenRelease => {
+                            let a = A::Update(3);
+                            c.hit(row, a);
+                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.icon(R(70, y + 4, 28, 31), "\u{e8a7}", 14, accent);
+                            c.text(
+                                R(100, y, 184 + extra, 39),
+                                "Список изменений на GitHub",
+                                13,
+                                ink,
+                                500,
+                                false,
+                            );
+                        }
+                        updater::UpdateRow::ToggleAuto => {
+                            let a = A::Update(4);
+                            let on = self.prefs.auto_update;
+                            c.hit(row, a);
+                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.text(
+                                R(74, y, 159 + extra, 39),
+                                "Проверять автоматически",
+                                13,
+                                ink,
+                                500,
+                                false,
+                            );
+                            c.fill(
+                                R(237 + extra, y + 10, 40, 20),
+                                10,
+                                if on { accent } else { mix(surf, dim, 0.45) },
+                            );
+                            c.fill(
+                                R(extra + if on { 259 } else { 240 }, y + 13, 14, 14),
+                                7,
+                                if on { base } else { ink },
+                            );
+                        }
+                        updater::UpdateRow::Status(msg) | updater::UpdateRow::Notes(msg) => {
+                            let col = if matches!(upd_rows[i], updater::UpdateRow::Status(_)) {
+                                accent
+                            } else {
+                                dim
+                            };
+                            c.text(R(74, y, 208 + extra, 39), msg, 12, col, 400, false);
+                        }
+                    }
+                    continue;
+                }
+                if self.panel == 10 {
+                    match &prof_rows[i] {
+                        profiles::ProfileRow::Create => {
+                            let a = A::Profile(0);
+                            c.hit(row, a);
+                            c.fill(
+                                row,
+                                10,
+                                if self.hover == a {
+                                    mix(surf, accent, 0.22)
+                                } else {
+                                    mix(field, accent, 0.14)
+                                },
+                            );
+                            c.icon(R(70, y + 4, 28, 31), "\u{e710}", 14, accent);
+                            c.text(
+                                R(100, y, 184 + extra, 39),
+                                "Новый профиль",
+                                13,
+                                ink,
+                                600,
+                                false,
+                            );
+                        }
+                        profiles::ProfileRow::Guest => {
+                            let a = A::Profile(1);
+                            c.hit(row, a);
+                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.icon(R(70, y + 4, 28, 31), "\u{e77b}", 14, dim);
+                            c.text(
+                                R(100, y, 184 + extra, 39),
+                                "Гостевое окно",
+                                13,
+                                ink,
+                                500,
+                                false,
+                            );
+                        }
+                        profiles::ProfileRow::Section(title) => {
+                            c.text(R(74, y + 8, 208 + extra, 26), title, 12, accent, 600, false);
+                        }
+                        profiles::ProfileRow::Entry(idx) => {
+                            let Some(entry) = self.profiles.registry.items.get(*idx) else {
+                                continue;
+                            };
+                            let is_current =
+                                !self.profiles.guest && entry.id == self.profiles.current_id;
+                            let is_open = is_current
+                                || profiles::is_profile_open(&profiles::profile_dir(
+                                    &profiles::active_root(),
+                                    &entry.id,
+                                ));
+                            let card_act = A::ProfileItem(*idx, 0);
+                            let menu_act = A::ProfileItem(*idx, 2);
+                            c.hit(row, card_act);
+                            c.fill(
+                                row,
+                                10,
+                                if is_current
+                                    || matches!(self.hover, A::ProfileItem(hi, _) if hi == *idx)
+                                {
+                                    surf
+                                } else {
+                                    field
+                                },
+                            );
+                            let pcol = profiles::avatar_color(entry.color, self.prefs.light);
+                            let picon = profiles::ICONS[entry.icon % profiles::ICONS.len()].1;
+                            let av_r = R(70, y + 6, 26, 26);
+                            c.fill(av_r, 13, pcol);
+                            c.icon(av_r, picon, 13, base);
+                            c.text(
+                                R(104, y + 2, 148 + extra, 18),
+                                &entry.name,
+                                13,
+                                ink,
+                                600,
+                                false,
+                            );
+                            let state = if is_current {
+                                "Текущий"
+                            } else if is_open {
+                                "Открыт"
+                            } else {
+                                "Закрыт"
+                            };
+                            c.text(
+                                R(104, y + 20, 148 + extra, 17),
+                                state,
+                                12,
+                                if is_current { accent } else { dim },
+                                400,
+                                false,
+                            );
+                            c.btn(R(258 + extra, y + 5, 28, 28), "\u{e712}", menu_act, false);
+                        }
+                        profiles::ProfileRow::Status(msg) => {
+                            c.text(R(74, y, 208 + extra, 39), msg, 12, dim, 400, false);
+                        }
+                    }
+                    continue;
+                }
+                if self.panel == 9 {
+                    match &ext_rows[i] {
+                        extensions::ExtRow::InstallStore => {
+                            let a = A::Extension(0);
+                            c.hit(row, a);
+                            c.fill(
+                                row,
+                                10,
+                                if self.hover == a {
+                                    mix(surf, accent, 0.22)
+                                } else {
+                                    mix(field, accent, 0.14)
+                                },
+                            );
+                            c.icon(R(70, y + 4, 28, 31), "\u{e710}", 14, accent);
+                            c.text(
+                                R(100, y, 184 + extra, 39),
+                                "Из Chrome Web Store",
+                                13,
+                                ink,
+                                600,
+                                false,
+                            );
+                        }
+                        extensions::ExtRow::InstallFolder => {
+                            let a = A::Extension(1);
+                            c.hit(row, a);
+                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.icon(R(70, y + 4, 28, 31), "\u{e838}", 14, accent);
+                            c.text(
+                                R(100, y, 184 + extra, 39),
+                                "Загрузить папку…",
+                                13,
+                                ink,
+                                500,
+                                false,
+                            );
+                        }
+                        extensions::ExtRow::InstallArchive => {
+                            let a = A::Extension(2);
+                            c.hit(row, a);
+                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.icon(R(70, y + 4, 28, 31), "\u{e7b8}", 14, accent);
+                            c.text(
+                                R(100, y, 184 + extra, 39),
+                                "Установить .crx / .zip…",
+                                13,
+                                ink,
+                                500,
+                                false,
+                            );
+                        }
+                        extensions::ExtRow::ImportBrowser => {
+                            let a = A::Extension(3);
+                            c.hit(row, a);
+                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.icon(R(70, y + 4, 28, 31), "\u{e8b5}", 14, accent);
+                            c.text(
+                                R(100, y, 184 + extra, 39),
+                                "Импорт из Chrome / Edge…",
+                                13,
+                                ink,
+                                500,
+                                false,
+                            );
+                        }
+                        extensions::ExtRow::Section(title) => {
+                            c.text(R(74, y + 8, 208 + extra, 26), title, 12, accent, 600, false);
+                        }
+                        extensions::ExtRow::Entry(idx) => {
+                            let Some(item) = self.extensions.items.get(*idx) else {
+                                continue;
+                            };
+                            let card_act = A::ExtensionItem(*idx, 0);
+                            let toggle_act = A::ExtensionItem(*idx, 1);
+                            let menu_act = A::ExtensionItem(*idx, 2);
+                            c.hit(row, card_act);
+                            c.fill(
+                                row,
+                                10,
+                                if matches!(self.hover, A::ExtensionItem(hi, _) if hi == *idx) {
+                                    surf
+                                } else {
+                                    field
+                                },
+                            );
+                            c.text(
+                                R(74, y + 2, 134 + extra, 18),
+                                &item.name,
+                                13,
+                                ink,
+                                600,
+                                false,
+                            );
+                            let sub = format!(
+                                "v{} · MV{}{}",
+                                item.version,
+                                item.manifest_version,
+                                if item.enabled { "" } else { " · выкл." }
+                            );
+                            c.text(
+                                R(74, y + 20, 134 + extra, 17),
+                                &sub,
+                                12,
+                                if item.enabled { dim } else { mix(dim, base, 0.35) },
+                                400,
+                                false,
+                            );
+                            let sw_r = R(214 + extra, y + 10, 40, 20);
+                            c.hit(sw_r, toggle_act);
+                            c.fill(
+                                sw_r,
+                                10,
+                                if item.enabled {
+                                    accent
+                                } else {
+                                    mix(surf, dim, 0.45)
+                                },
+                            );
+                            c.fill(
+                                R(extra + if item.enabled { 236 } else { 217 }, y + 13, 14, 14),
+                                7,
+                                if item.enabled { base } else { ink },
+                            );
+                            c.btn(R(258 + extra, y + 5, 28, 28), "\u{e712}", menu_act, false);
+                        }
+                        extensions::ExtRow::Status(msg) => {
+                            c.text(R(74, y, 208 + extra, 39), msg, 12, dim, 400, false);
+                        }
+                    }
+                    continue;
+                }
+                if self.panel == 8 {
+                    match &pass_rows[i] {
+                        passwords::PanelRow::AddButton => {
+                            let a = A::Password(0);
+                            c.hit(row, a);
+                            c.fill(
+                                row,
+                                10,
+                                if self.hover == a {
+                                    mix(surf, accent, 0.22)
+                                } else {
+                                    mix(field, accent, 0.14)
+                                },
+                            );
+                            c.icon(R(70, y + 4, 28, 31), "\u{e710}", 14, accent);
+                            c.text(
+                                R(100, y, 184 + extra, 39),
+                                "Добавить пароль",
+                                13,
+                                ink,
+                                600,
+                                false,
+                            );
+                        }
+                        passwords::PanelRow::GenerateButton => {
+                            let a = A::Password(1);
+                            c.hit(row, a);
+                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.icon(R(70, y + 4, 28, 31), "\u{e8d7}", 14, accent);
+                            c.text(
+                                R(100, y, 184 + extra, 39),
+                                "Сгенерировать пароль",
+                                13,
+                                ink,
+                                500,
+                                false,
+                            );
+                        }
+                        passwords::PanelRow::Section(title) => {
+                            c.text(R(74, y + 8, 208 + extra, 26), title, 12, accent, 600, false);
+                        }
+                        passwords::PanelRow::Entry { id, matching } => {
+                            let Some(entry) = self.passwords.entry(*id) else {
+                                continue;
+                            };
+                            let a = A::PasswordEntry(*id, 0);
+                            c.hit(row, a);
+                            c.fill(
+                                row,
+                                10,
+                                if matches!(self.hover, A::PasswordEntry(hid, _) if hid == *id) {
+                                    surf
+                                } else {
+                                    field
+                                },
+                            );
+                            let tw = if *matching { 108 + extra } else { 134 + extra };
+                            let revealed = self.passwords.revealed == Some(*id);
+                            let sub = if revealed {
+                                entry.password.as_str()
+                            } else if entry.username.is_empty() {
+                                "••••••••"
+                            } else {
+                                entry.username.as_str()
+                            };
+                            c.text(R(74, y + 2, tw, 18), &entry.host, 13, ink, 600, false);
+                            c.text(
+                                R(74, y + 20, tw, 17),
+                                sub,
+                                12,
+                                if revealed { accent } else { dim },
+                                400,
+                                false,
+                            );
+                            if *matching {
+                                c.btn(
+                                    R(186 + extra, y + 5, 26, 28),
+                                    "\u{e8d7}",
+                                    A::PasswordEntry(*id, 0),
+                                    true,
+                                );
+                            }
+                            c.btn(
+                                R(212 + extra, y + 5, 26, 28),
+                                "\u{e8c8}",
+                                A::PasswordEntry(*id, 1),
+                                false,
+                            );
+                            c.btn(
+                                R(238 + extra, y + 5, 26, 28),
+                                "\u{e7b3}",
+                                A::PasswordEntry(*id, 2),
+                                revealed,
+                            );
+                            c.btn(
+                                R(264 + extra, y + 5, 26, 28),
+                                "\u{e712}",
+                                A::PasswordEntry(*id, 3),
+                                false,
+                            );
+                        }
+                        passwords::PanelRow::TogglePasswords | passwords::PanelRow::ToggleForms => {
+                            let is_pass =
+                                matches!(pass_rows[i], passwords::PanelRow::TogglePasswords);
+                            let a = A::Password(if is_pass { 2 } else { 3 });
+                            let on = if is_pass {
+                                self.prefs.passwords
+                            } else {
+                                self.prefs.forms
+                            };
+                            let label = if is_pass {
+                                "Предлагать сохранять"
+                            } else {
+                                "Автозаполнение форм"
+                            };
+                            c.hit(row, a);
+                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.text(R(74, y, 159 + extra, 39), label, 13, ink, 500, false);
+                            c.fill(
+                                R(237 + extra, y + 10, 40, 20),
+                                10,
+                                if on { accent } else { mix(surf, dim, 0.45) },
+                            );
+                            c.fill(
+                                R(extra + if on { 259 } else { 240 }, y + 13, 14, 14),
+                                7,
+                                if on { base } else { ink },
+                            );
+                        }
+                        passwords::PanelRow::ClearPasswords | passwords::PanelRow::ClearForms => {
+                            let is_pass =
+                                matches!(pass_rows[i], passwords::PanelRow::ClearPasswords);
+                            let a = A::Password(if is_pass { 4 } else { 5 });
+                            let click = self.passwords.pending.is_none();
+                            let label = if is_pass {
+                                "Удалить все пароли…"
+                            } else {
+                                "Очистить данные форм…"
+                            };
+                            if click {
+                                c.hit(row, a);
+                                c.fill(row, 10, if self.hover == a { surf } else { field });
+                            }
+                            c.text(
+                                R(74, y, 208 + extra, 39),
+                                label,
+                                if click { 13 } else { 12 },
+                                if click { ink } else { dim },
+                                if click { 600 } else { 400 },
+                                false,
+                            );
+                        }
+                        passwords::PanelRow::Status(msg) => {
+                            c.text(R(74, y, 208 + extra, 39), msg, 12, dim, 400, false);
+                        }
+                    }
+                    continue;
+                }
+                if self.panel == 7 {
+                    let (label, click) = &shield[i];
+                    let a = A::Shield(i);
+                    if *click {
+                        c.hit(row, a);
+                        c.fill(row, 10, if self.hover == a { surf } else { field });
+                    }
+                    c.text(
+                        R(74, y, 208 + extra, 39),
+                        label,
+                        13,
+                        if *click { accent } else { ink },
+                        500,
+                        false,
+                    );
+                    continue;
+                }
                 if self.panel == 6 {
                     if i < 3 {
-                        c.fill(row, 10, if i == 0 { surf } else { self.field() });
+                        c.fill(row, 10, if i == 0 { surf } else { field });
                         c.text(
                             R(74, y, 204, 20),
                             [
@@ -436,9 +1175,9 @@ impl Browser {
                         if j == self.active || self.hover == action {
                             c.fill(row, 9, surf)
                         }
-                        c.text(R(74, y, 170, 20), &tab.title, 13, ink, 500, false);
+                        c.text(R(74, y, 170 + extra, 20), &tab.title, 13, ink, 500, false);
                         c.text(
-                            R(74, y + 19, 170, 18),
+                            R(74, y + 19, 170 + extra, 18),
                             tab.state(j == self.active),
                             12,
                             if tab.asleep { accent } else { dim },
@@ -454,7 +1193,7 @@ impl Browser {
                             && self.prefs.saver
                         {
                             c.btn(
-                                R(251, y + 3, 32, 32),
+                                R(251 + extra, y + 3, 32, 32),
                                 "\u{e708}",
                                 A::Release(j, false),
                                 false,
@@ -467,25 +1206,25 @@ impl Browser {
                     let (name, value) = &settings[i];
                     let a = A::Option(i);
                     c.hit(row, a);
-                    c.fill(row, 10, if self.hover == a { surf } else { self.field() });
-                    if matches!(i, 1 | 4 | 5 | 6 | 7 | 10 | 11) {
+                    c.fill(row, 10, if self.hover == a { surf } else { field });
+                    if matches!(i, 1 | 4 | 5 | 6 | 7 | 10 | 11 | 16 | 18..=22 | 27) {
                         let on = value == "Вкл.";
                         c.text(R(75, y, 146, 39), name, 13, ink, 500, false);
                         c.fill(
-                            R(237, y + 10, 40, 20),
+                            R(237 + extra, y + 10, 40, 20),
                             10,
                             if on { accent } else { mix(surf, dim, 0.45) },
                         );
                         c.fill(
-                            R(if on { 259 } else { 240 }, y + 13, 14, 14),
+                            R(extra + if on { 259 } else { 240 }, y + 13, 14, 14),
                             7,
                             if on { base } else { ink },
                         );
                         continue;
                     }
-                    c.text(R(74, y, 125, 39), name, 13, ink, 500, false);
+                    c.text(R(74, y, 125 + extra, 39), name, 13, ink, 500, false);
                     c.text(
-                        R(199, y, 90, 39),
+                        R(199 + extra, y, 90, 39),
                         value,
                         12,
                         if i == 8 { dim } else { accent },
@@ -496,19 +1235,26 @@ impl Browser {
                 }
                 if self.panel == 4 {
                     let d = &self.downloads[i];
-                    c.fill(row, 9, self.field());
+                    c.fill(row, 9, field);
                     let len = if d.running || d.resumable { 144 } else { 202 };
-                    c.text(R(74, y + 1, len, 20), &d.name, 13, ink, 600, false);
-                    c.text(R(74, y + 19, len, 18), &d.status, 12, accent, 400, false);
+                    c.text(R(74, y + 1, len + extra, 20), &d.name, 13, ink, 600, false);
+                    c.text(
+                        R(74, y + 19, len + extra, 18),
+                        &d.status,
+                        12,
+                        accent,
+                        400,
+                        false,
+                    );
                     if d.running || d.resumable {
                         c.btn(
-                            R(222, y + 3, 32, 32),
+                            R(222 + extra, y + 3, 32, 32),
                             if d.running { "\u{e769}" } else { "\u{e768}" },
                             A::Download(i, false),
                             false,
                         );
                         c.btn(
-                            R(256, y + 3, 32, 32),
+                            R(256 + extra, y + 3, 32, 32),
                             "\u{e711}",
                             A::Download(i, true),
                             false,
@@ -522,17 +1268,184 @@ impl Browser {
                     (&self.items()[i].0, A::Item(i))
                 };
 
-                let r = R(64, y, 228, 39);
+                let r = R(64, y, 228 + extra, 39);
                 c.hit(r, action);
                 if self.hover == action || (tabs && i == self.active) {
                     c.fill(r, 9, surf)
                 }
-                c.text(R(74, y, 206, 39), title, 14, ink, 500, false);
+                if tabs {
+                    let tab = &self.tabs[i];
+                    if let Some(ico) = &tab.icon {
+                        DrawIconEx(
+                            dc,
+                            c.p(73),
+                            c.p(y + 11),
+                            ico.0,
+                            c.p(16),
+                            c.p(16),
+                            0,
+                            null_mut(),
+                            DI_NORMAL,
+                        );
+                    } else {
+                        c.icon(
+                            R(68, y, 26, 39),
+                            if tab.pinned { "\u{e718}" } else { "\u{e774}" },
+                            14,
+                            dim,
+                        );
+                    }
+                    c.text(
+                        R(99, y, 155 + extra, 39),
+                        title,
+                        13,
+                        if i == self.active { accent } else { ink },
+                        500,
+                        false,
+                    );
+                    if !tab.pinned {
+                        c.btn(
+                            R(256 + extra, y + 4, 30, 30),
+                            "\u{e711}",
+                            A::Close(i),
+                            false,
+                        );
+                    }
+                } else {
+                    c.text(R(74, y, 206 + extra, 39), title, 14, ink, 500, false);
+                }
             }
             for (r, _) in &mut c.hits[hit_start..] {
-                r.0 -= self.px(slide)
+                r.0 += ox;
+                r.1 += oy;
             }
             RestoreDC(dc, state);
+            let grip = R(if geo.right { dx } else { dx + dw - 6 }, dy, 6, dh);
+            c.hit(grip, A::Grip);
+            c.fill(
+                R(grip.0 + 1, dy + dh / 2 - 22, 3, 44),
+                1,
+                if self.hover == A::Grip || self.dock.resize.is_some() {
+                    accent
+                } else {
+                    dim
+                },
+            );
+        }
+        if self.has_password_offer() {
+            if let Some(offer) = &self.passwords.offer {
+                let R(bx, by_page, bw, _) = geo.page;
+                let by = by_page - 44;
+                if glass {
+                    c.fill(R(bx, by, bw, 38), 12, edge);
+                }
+                c.fill(R(bx + 1, by + 1, bw - 2, 36), 11, field);
+                c.icon(R(bx + 8, by + 2, 32, 34), "\u{e8d7}", 16, accent);
+                let user_label = if offer.username.is_empty() {
+                    "без логина"
+                } else {
+                    offer.username.as_str()
+                };
+                let prompt = format!(
+                    "{} пароль для {} ({})?",
+                    if offer.update {
+                        "Обновить"
+                    } else {
+                        "Сохранить"
+                    },
+                    offer.host,
+                    user_label
+                );
+                c.text(
+                    R(bx + 44, by, (bw - 248).max(80), 38),
+                    &prompt,
+                    13,
+                    ink,
+                    500,
+                    false,
+                );
+                let save_r = R(bx + bw - 196, by + 5, 92, 28);
+                c.hit(save_r, A::PasswordOffer(true));
+                c.fill(
+                    save_r,
+                    9,
+                    if self.hover == A::PasswordOffer(true) {
+                        mix(accent, ink, 0.18)
+                    } else {
+                        accent
+                    },
+                );
+                c.text(save_r, "Сохранить", 12, base, 600, true);
+                let skip_r = R(bx + bw - 98, by + 5, 90, 28);
+                c.hit(skip_r, A::PasswordOffer(false));
+                c.fill(
+                    skip_r,
+                    9,
+                    if self.hover == A::PasswordOffer(false) {
+                        surf
+                    } else {
+                        mix(field, base, 0.25)
+                    },
+                );
+                c.text(skip_r, "Не сейчас", 12, ink, 500, true);
+            }
+        } else if self.has_update_banner() {
+            let (is_ready, ver) = match &self.updater.status {
+                updater::Status::Available(info) => (false, info.version.as_str()),
+                updater::Status::Ready { info, .. } => (true, info.version.as_str()),
+                _ => (false, ""),
+            };
+            if !ver.is_empty() {
+                let R(bx, by_page, bw, _) = geo.page;
+                let by = by_page - 44;
+                c.card(R(bx, by, bw, 38), 12, field, if glass { edge } else { mix(field, accent, 0.3) });
+                c.icon(R(bx + 8, by + 2, 32, 34), "\u{e895}", 16, accent);
+                let prompt = if is_ready {
+                    format!("Обновление Avello v{ver} проверено и готово к установке")
+                } else {
+                    format!("Доступно обновление Avello v{ver}")
+                };
+                c.text(
+                    R(bx + 44, by, (bw - 270).max(80), 38),
+                    &prompt,
+                    13,
+                    ink,
+                    500,
+                    false,
+                );
+                let act_op = if is_ready { 2 } else { 1 };
+                let act_r = R(bx + bw - 216, by + 5, 114, 28);
+                c.hit(act_r, A::Update(act_op));
+                c.fill(
+                    act_r,
+                    9,
+                    if self.hover == A::Update(act_op) {
+                        mix(accent, ink, 0.18)
+                    } else {
+                        accent
+                    },
+                );
+                c.text(
+                    act_r,
+                    if is_ready { "Перезапустить" } else { "Обновить" },
+                    12,
+                    base,
+                    600,
+                    true,
+                );
+                let skip_r = R(bx + bw - 96, by + 5, 88, 28);
+                c.hit(skip_r, A::Update(5));
+                c.fill(
+                    skip_r,
+                    9,
+                    if self.hover == A::Update(5) {
+                        surf
+                    } else {
+                        mix(field, base, 0.25)
+                    },
+                );
+                c.text(skip_r, "Позже", 12, ink, 500, true);
+            }
         }
         if t.web.is_none() && !self.launching {
             if self.scene.is_empty() {
@@ -541,12 +1454,32 @@ impl Browser {
             self.home(&mut c, dirty);
         }
         if !self.message.is_empty() {
-            c.fill(R(w / 2 - 165, 6, 330, 36), 12, surf);
+            let enter = if self.prefs.motion && self.motion.toast.is_some() {
+                ease_out_back(progress_ms(self.motion.toast, 220.)).min(1.12)
+            } else {
+                1.
+            };
+            let exit = if self.prefs.motion {
+                self.until.map_or(1., |u| {
+                    let rem = u.saturating_duration_since(Instant::now()).as_secs_f32() * 1000.;
+                    if rem < 220. {
+                        (rem / 220.).clamp(0., 1.)
+                    } else {
+                        1.
+                    }
+                })
+            } else {
+                1.
+            };
+            let dy = ((1. - enter.min(exit)) * -42.).round() as i32;
+            let tr = R(w / 2 - 172, 6 + dy, 344, 36);
+            c.card(tr, 12, mix(field, surf, 0.55), mix(surf, accent, 0.4));
+            c.fill(R(tr.0 + 12, tr.1 + 14, 8, 8), 4, accent);
             c.text(
-                R(w / 2 - 160, 6, 320, 36),
+                R(tr.0 + 26, tr.1, 306, 36),
                 &self.message,
                 14,
-                accent,
+                ink,
                 600,
                 true,
             );
@@ -612,8 +1545,8 @@ impl Browser {
                 SRCCOPY,
             );
         }
-        let left = if self.panel == 0 { 60 } else { 304 };
-        let mid = (left + self.w - 10) / 2;
+        let R(left, top, pw, ph) = self.geometry().page;
+        let mid = left + pw / 2;
         let mut now = SYSTEMTIME::default();
         GetLocalTime(&mut now);
         let weekdays = [
@@ -645,13 +1578,29 @@ impl Browser {
             now.wDay,
             months[now.wMonth as usize - 1]
         );
-        let cy = 100 + (self.hgt - 110) * 43 / 100;
-        let span = 600.min(self.w - left - 68);
+        let cy = top + (ph * 43 / 100).max(168);
+        let span = 600.min(pw - 32);
+        c.text(
+            R(mid - 200, cy - 165, 400, 108),
+            &format!("{:02}:{:02}", now.wHour, now.wMinute),
+            88,
+            0x0b1224,
+            500,
+            true,
+        );
         c.text(
             R(mid - 200, cy - 167, 400, 108),
             &format!("{:02}:{:02}", now.wHour, now.wMinute),
             88,
             0xffffff,
+            500,
+            true,
+        );
+        c.text(
+            R(mid - 190, cy - 64, 380, 32),
+            &date,
+            17,
+            0x0b1224,
             500,
             true,
         );
@@ -665,11 +1614,12 @@ impl Browser {
         );
         let search = R(mid - span / 2, cy, span, 58);
         c.hit(search, A::Focus);
+        c.fill(R(search.0 - 2, cy - 2, span + 4, 62), 26, 0x162038);
         c.fill(
             search,
             24,
             if c.hover == A::Focus {
-                0xffffff
+                mix(0xf1f3fc, 0xffffff, c.hover_t)
             } else {
                 0xf1f3fc
             },
@@ -697,12 +1647,25 @@ impl Browser {
             for (i, (label, _, color)) in LINKS.iter().enumerate() {
                 let xx = mid + (i as i32 - 2) * step;
                 let a = A::Link(i);
-                let yy = cy + 87 - if c.hover == a { 3 } else { 0 };
+                let lift = if c.hover == a {
+                    (4. * c.hover_t).round() as i32
+                } else {
+                    0
+                };
+                let yy = cy + 87 - lift;
                 c.hit(R(xx - step / 2, cy + 77, step, 90), a);
+                c.fill(R(xx - 23, yy + 3, 46, 47), 16, 0x12192b);
+                if c.hover == a {
+                    c.fill(R(xx - 26, yy - 2, 52, 52), 17, mix(0xffffff, c.accent, 0.35));
+                }
                 c.fill(
                     R(xx - 24, yy, 48, 48),
                     16,
-                    if c.hover == a { 0xffffff } else { 0xe8ebf7 },
+                    if c.hover == a {
+                        mix(0xe8ebf7, 0xffffff, c.hover_t)
+                    } else {
+                        0xe8ebf7
+                    },
                 );
                 c.text(
                     R(xx - 24, yy - 1, 48, 48),
@@ -730,22 +1693,184 @@ impl Browser {
                 );
             }
         }
+        if ph > 445 && pw > 395 {
+            c.text(
+                R(left + 16, top + ph - 38, 204, 30),
+                "✦   A V E L L O    /    N A T I V E",
+                12,
+                0xe5eafe,
+                600,
+                false,
+            );
+            let wp = self.prefs.wallpaper % WALLPAPERS;
+            let wp_rect = R(left + pw - 166, top + ph - 38, 152, 28);
+            c.hit(wp_rect, A::Option(12));
+            if c.hover == A::Option(12) {
+                c.fill(wp_rect, 10, 0x263250);
+            }
+            c.text(
+                wp_rect,
+                &format!("{}   ·   {:02}", WALLPAPER_NAMES[wp], wp + 1),
+                13,
+                0xe5eafe,
+                500,
+                true,
+            );
+        }
+        SelectClipRgn(c.dc, null_mut());
+    }
+}
+
+impl Browser {
+    pub unsafe fn draw_tips(&self, out: HDC) {
+        use suggest::Source;
+        let p = &self.popup;
+        let w = p.width;
+        let h = 12 + p.list.len() as i32 * 46;
+        if w < 245 || p.list.is_empty() {
+            return;
+        }
+        let dc = CreateCompatibleDC(out);
+        let bmp = CreateCompatibleBitmap(out, self.px(w), self.px(h));
+        let old = SelectObject(dc, bmp);
+        SelectObject(dc, GetStockObject(NULL_PEN));
+        SetBkMode(dc, TRANSPARENT as i32);
+        let design::Colors {
+            ink,
+            dim,
+            surface,
+            accent,
+            field,
+            base,
+        } = self.active_colors();
+        let c = Canvas {
+            dc,
+            k: self.scale,
+            ink,
+            dim,
+            surf: surface,
+            accent,
+            hover: A::None,
+            hover_t: 1.,
+            base,
+            hits: vec![],
+        };
+        c.card(R(0, 0, w, h), 12, field, mix(dim, accent, 0.35));
+        for (i, row) in p.list.iter().enumerate() {
+            let y = 6 + i as i32 * 46;
+            if p.selected == Some(i) {
+                c.fill(R(5, y, w - 10, 44), 9, mix(field, accent, 0.2));
+                c.fill(R(8, y + 10, 3, 24), 1, accent);
+            } else if p.hover == Some(i) {
+                c.fill(R(5, y, w - 10, 44), 9, surface);
+            }
+            let (icon, label) = match row.source {
+                Source::Tab(_) => ("\u{e8a7}", "Открытая вкладка"),
+                Source::History => ("\u{e81c}", "История"),
+                Source::Bookmark => ("\u{e735}", "Закладка"),
+                Source::Google => ("\u{e721}", "Google"),
+            };
+            let fav = self
+                .tabs
+                .iter()
+                .find(|t| t.url == row.value)
+                .and_then(|t| t.icon.as_ref());
+            if let Some(f) = fav {
+                DrawIconEx(
+                    dc,
+                    c.p(17),
+                    c.p(y + 13),
+                    f.0,
+                    c.p(18),
+                    c.p(18),
+                    0,
+                    null_mut(),
+                    DI_NORMAL,
+                );
+            } else {
+                c.icon(R(9, y, 34, 44), icon, 16, accent);
+            }
+            let title = if row.title.is_empty() {
+                &row.value
+            } else {
+                &row.title
+            };
+            c.text(R(50, y + 2, w - 98, 21), title, 14, ink, 600, false);
+            let info = if row.source == Source::Google {
+                label.to_string()
+            } else {
+                format!("{label}   ·   {}", row.value)
+            };
+            c.text(R(50, y + 22, w - 98, 18), &info, 12, dim, 400, false);
+            if row.source == Source::History {
+                c.icon(R(w - 42, y, 35, 44), "\u{e711}", 12, dim);
+            }
+        }
+        BitBlt(out, 0, 0, self.px(w), self.px(h), dc, 0, 0, SRCCOPY);
+        SelectObject(dc, old);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+    }
+}
+
+impl Browser {
+    pub unsafe fn draw_preview(&self, dc: HDC) {
+        let Some(t) = self.tabs.iter().find(|t| Some(t.id) == self.dock.preview) else {
+            return;
+        };
+        let design::Colors {
+            ink,
+            dim,
+            accent,
+            field,
+            base,
+            surface,
+        } = self.active_colors();
+        let c = Canvas {
+            dc,
+            k: self.scale,
+            ink,
+            dim,
+            accent,
+            surf: surface,
+            hover: A::None,
+            hover_t: 1.,
+            base,
+            hits: vec![],
+        };
+        SetBkMode(dc, TRANSPARENT as i32);
+        SelectObject(dc, GetStockObject(NULL_PEN));
+        c.card(R(0, 0, 284, 178), 12, field, mix(dim, accent, 0.35));
+        c.fill(R(10, 10, 264, 112), 9, base);
+        if let Some((_, _, icon)) = self
+            .dock
+            .images
+            .iter()
+            .find(|(id, url, _)| *id == t.id && *url == t.url)
+        {
+            DrawIconEx(
+                dc,
+                c.p(142 - icon.1 / 2),
+                c.p(66 - icon.2 / 2),
+                (icon.0).0,
+                c.p(icon.1),
+                c.p(icon.2),
+                0,
+                null_mut(),
+                DI_NORMAL,
+            );
+        } else {
+            c.text(R(12, 22, 260, 52), "✦", 32, accent, 500, true);
+            c.text(R(14, 73, 256, 30), t.state(false), 14, dim, 500, true);
+        }
+        c.text(R(14, 126, 256, 22), &t.title, 14, ink, 600, false);
         c.text(
-            R(left + 26, self.hgt - 60, 210, 30),
-            "✦   A V E L L O    /    N A T I V E",
+            R(14, 148, 256, 20),
+            &policy::host(&t.url).unwrap_or_default(),
             12,
-            0xe5eafe,
-            600,
+            dim,
+            400,
             false,
         );
-        c.text(
-            R(self.w - 168, self.hgt - 60, 136, 30),
-            ["Сумерки   ·   01", "Лагуна   ·   02", "Янтарь   ·   03"][self.prefs.wallpaper],
-            13,
-            0xe5eafe,
-            500,
-            true,
-        );
-        SelectClipRgn(c.dc, null_mut());
     }
 }

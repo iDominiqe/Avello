@@ -2,7 +2,11 @@ use super::*;
 use landscape::mix;
 use std::cell::Cell;
 
-#[derive(Clone, Copy)]
+pub const ACCENTS: usize = 6;
+pub const ACCENT_NAMES: [&str; ACCENTS] =
+    ["Мята", "Сирень", "Небо", "Персик", "Изумруд", "Роза"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Colors {
     pub field: u32,
     pub ink: u32,
@@ -10,6 +14,18 @@ pub struct Colors {
     pub accent: u32,
     pub base: u32,
     pub surface: u32,
+}
+impl Colors {
+    pub fn blend(a: Self, b: Self, t: f32) -> Self {
+        Self {
+            field: mix(a.field, b.field, t),
+            ink: mix(a.ink, b.ink, t),
+            dim: mix(a.dim, b.dim, t),
+            accent: mix(a.accent, b.accent, t),
+            base: mix(a.base, b.base, t),
+            surface: mix(a.surface, b.surface, t),
+        }
+    }
 }
 pub fn colors(p: &Prefs) -> Colors {
     let (base, field, ink, dim, surface, accents) = if p.light {
@@ -19,7 +35,7 @@ pub fn colors(p: &Prefs) -> Colors {
             0x15203b,
             0x485a74,
             0xd6e1ef,
-            [0x006862, 0x6741ac, 0x185faa, 0xa54023],
+            [0x006862, 0x6741ac, 0x185faa, 0xa54023, 0x0f7a4b, 0xb32d64],
         )
     } else {
         (
@@ -28,7 +44,7 @@ pub fn colors(p: &Prefs) -> Colors {
             0xf1f5ff,
             0xb3bfd7,
             0x333e55,
-            [0x78ead5, 0xc6a7ff, 0x80caff, 0xffb493],
+            [0x78ead5, 0xc6a7ff, 0x80caff, 0xffb493, 0x5eeea0, 0xff9bc2],
         )
     };
     Colors {
@@ -37,8 +53,16 @@ pub fn colors(p: &Prefs) -> Colors {
         ink,
         dim,
         surface,
-        accent: accents[p.accent % 4],
+        accent: accents[p.accent % ACCENTS],
     }
+}
+pub unsafe fn apply_dwm(h: HWND, light: bool, border_rgb: u32) {
+    let dark = (!light) as i32;
+    DwmSetWindowAttribute(h, 20, &dark as *const _ as _, 4);
+    let round = 2i32; // DWMWCP_ROUND on Windows 11
+    let _ = DwmSetWindowAttribute(h, 33, &round as *const _ as _, 4);
+    let border = rgb(border_rgb);
+    let _ = DwmSetWindowAttribute(h, 34, &border as *const _ as _, 4);
 }
 // EDIT asks for its colours synchronously during EM_SETSEL and WM_SETTEXT.
 // Never borrow APP here: it is already borrowed by the command dispatcher.
@@ -176,14 +200,44 @@ pub unsafe fn menu_event(h: HWND, m: u32, l: isize) -> bool {
 pub struct Motion {
     pub panel: Option<Instant>,
     pub tab: Option<Instant>,
+    pub tab_from: i32,
+    pub tab_to: i32,
+    pub hover: Option<Instant>,
+    pub focus: Option<Instant>,
+    pub focus_in: bool,
+    pub toast: Option<Instant>,
+    pub theme: Option<(Instant, Colors)>,
+    pub loading: Option<Instant>,
 }
+#[cfg(test)]
 pub fn ease(t: f32) -> f32 {
     1. - (1. - t.clamp(0., 1.)).powi(3)
 }
+pub fn ease_out_quart(t: f32) -> f32 {
+    1. - (1. - t.clamp(0., 1.)).powi(4)
+}
+pub fn ease_out_back(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    let c1 = 1.45;
+    let c3 = c1 + 1.;
+    1. + c3 * (t - 1.).powi(3) + c1 * (t - 1.).powi(2)
+}
 pub fn progress(t: Option<Instant>) -> f32 {
-    t.map_or(1., |start| ease(start.elapsed().as_secs_f32() / 0.19))
+    progress_ms(t, 220.)
+}
+pub fn progress_ms(t: Option<Instant>, ms: f32) -> f32 {
+    t.map_or(1., |start| {
+        ease_out_quart(start.elapsed().as_secs_f32() * 1000. / ms)
+    })
 }
 impl Motion {
+    pub fn ensure_timer(&self, h: HWND, enabled: bool) {
+        if enabled {
+            unsafe {
+                SetTimer(h, 2, 16, None);
+            }
+        }
+    }
     pub fn start(&mut self, h: HWND, enabled: bool, panel: bool) {
         let slot = if panel {
             &mut self.panel
@@ -191,43 +245,171 @@ impl Motion {
             &mut self.tab
         };
         *slot = enabled.then(Instant::now);
-        if enabled {
-            unsafe {
-                SetTimer(h, 2, 16, None);
-            }
+        if !panel {
+            self.tab_from = 0;
+            self.tab_to = 0;
         }
+        self.ensure_timer(h, enabled);
+    }
+    pub fn start_tab_glide(&mut self, h: HWND, enabled: bool, from_x: i32, to_x: i32) {
+        if !enabled {
+            self.tab = None;
+            return;
+        }
+        self.tab = Some(Instant::now());
+        self.tab_from = from_x;
+        self.tab_to = to_x;
+        self.ensure_timer(h, true);
+    }
+    pub fn start_hover(&mut self, h: HWND, enabled: bool) {
+        self.hover = enabled.then(Instant::now);
+        self.ensure_timer(h, enabled);
+    }
+    pub fn start_focus(&mut self, h: HWND, enabled: bool, focused: bool) {
+        self.focus_in = focused;
+        self.focus = enabled.then(Instant::now);
+        self.ensure_timer(h, enabled);
+    }
+    pub fn start_toast(&mut self, h: HWND, enabled: bool) {
+        self.toast = enabled.then(Instant::now);
+        self.ensure_timer(h, enabled);
+    }
+    pub fn start_theme(&mut self, h: HWND, enabled: bool, from: Colors) {
+        self.theme = enabled.then_some((Instant::now(), from));
+        self.ensure_timer(h, enabled);
+    }
+    pub fn sync_loading(&mut self, h: HWND, enabled: bool, busy: bool) {
+        if enabled && busy {
+            if self.loading.is_none() {
+                self.loading = Some(Instant::now());
+                self.ensure_timer(h, true);
+            }
+        } else {
+            self.loading = None;
+        }
+    }
+    pub fn focus_level(&self, focused: bool) -> f32 {
+        let p = progress_ms(self.focus, 160.);
+        if self.focus.is_none() {
+            if focused { 1. } else { 0. }
+        } else if self.focus_in {
+            p
+        } else {
+            1. - p
+        }
+    }
+    pub fn hover_level(&self) -> f32 {
+        progress_ms(self.hover, 120.)
+    }
+    pub fn loading_phase(&self) -> Option<f32> {
+        self.loading
+            .map(|start| (start.elapsed().as_secs_f32() / 1.1) % 1.0)
+    }
+    fn clear_all(&mut self) {
+        self.panel = None;
+        self.tab = None;
+        self.hover = None;
+        self.focus = None;
+        self.toast = None;
+        self.theme = None;
+        self.loading = None;
     }
 }
 impl Browser {
-    pub unsafe fn animate_frame(&mut self) {
-        for (time, r) in [
-            (
-                &mut self.motion.panel,
-                RECT {
-                    left: 0,
-                    top: self.area.1,
-                    right: self.area.0,
-                    bottom: self.area.1 + self.area.3,
-                },
-            ),
-            (
-                &mut self.motion.tab,
-                RECT {
-                    left: 0,
-                    top: 0,
-                    right: (self.w as f32 * self.scale) as i32,
-                    bottom: (48. * self.scale).ceil() as i32,
-                },
-            ),
-        ] {
-            if time.is_some() {
-                if progress(*time) >= 1. || !self.prefs.motion {
-                    *time = None;
-                }
-                InvalidateRect(self.h, &r, 0);
-            }
+    pub fn active_colors(&self) -> Colors {
+        let target = colors(&self.prefs);
+        let Some((start, prev)) = self.motion.theme else {
+            return target;
+        };
+        if !self.prefs.motion {
+            return target;
         }
-        if self.motion.tab.is_none() && self.motion.panel.is_none() {
+        let t = progress_ms(Some(start), 240.);
+        if t >= 1. {
+            target
+        } else {
+            Colors::blend(prev, target, t)
+        }
+    }
+    pub unsafe fn animate_frame(&mut self) {
+        if IsIconic(self.h) != 0 || !self.prefs.motion {
+            self.motion.clear_all();
+            KillTimer(self.h, 2);
+            return;
+        }
+        let full_w = (self.w as f32 * self.scale).ceil() as i32;
+        let invalidate_rect = |l: i32, t: i32, r: i32, b: i32| {
+            let rect = RECT {
+                left: l,
+                top: t,
+                right: r,
+                bottom: b,
+            };
+            InvalidateRect(self.h, &rect, 0);
+        };
+
+        if let Some((start, _)) = self.motion.theme {
+            if progress_ms(Some(start), 240.) >= 1. {
+                self.motion.theme = None;
+            }
+            InvalidateRect(self.h, null(), 0);
+        }
+        if self.motion.panel.is_some() {
+            if progress_ms(self.motion.panel, 220.) >= 1. {
+                self.motion.panel = None;
+            }
+            invalidate_rect(0, self.area.1, full_w, self.area.1 + self.area.3);
+        }
+        if self.motion.tab.is_some() {
+            if progress_ms(self.motion.tab, 220.) >= 1. {
+                self.motion.tab = None;
+            }
+            invalidate_rect(0, 0, full_w, (48. * self.scale).ceil() as i32);
+        }
+        if self.motion.hover.is_some() {
+            if progress_ms(self.motion.hover, 120.) >= 1. {
+                self.motion.hover = None;
+            }
+            InvalidateRect(self.h, null(), 0);
+        }
+        if self.motion.focus.is_some() || self.motion.loading.is_some() {
+            if self.motion.focus.is_some() && progress_ms(self.motion.focus, 160.) >= 1. {
+                self.motion.focus = None;
+            }
+            if !self.current().busy {
+                self.motion.loading = None;
+            }
+            invalidate_rect(
+                0,
+                (48. * self.scale).floor() as i32,
+                full_w,
+                (96. * self.scale).ceil() as i32,
+            );
+        }
+        let toast_exit = !self.message.is_empty()
+            && self
+                .until
+                .is_some_and(|u| u.saturating_duration_since(Instant::now()).as_millis() <= 240);
+        if self.motion.toast.is_some() || toast_exit {
+            if self.motion.toast.is_some() && progress_ms(self.motion.toast, 220.) >= 1. {
+                self.motion.toast = None;
+            }
+            invalidate_rect(
+                (full_w / 2 - (200. * self.scale) as i32).max(0),
+                0,
+                (full_w / 2 + (200. * self.scale) as i32).min(full_w),
+                (56. * self.scale).ceil() as i32,
+            );
+        }
+        if self.motion.panel.is_none()
+            && self.motion.tab.is_none()
+            && self.motion.hover.is_none()
+            && self.motion.focus.is_none()
+            && self.motion.toast.is_none()
+            && self.motion.theme.is_none()
+            && self.motion.loading.is_none()
+            && !toast_exit
+        {
             KillTimer(self.h, 2);
         }
     }
@@ -254,5 +436,33 @@ mod tests {
         assert_eq!(ease(0.), 0.);
         assert_eq!(ease(2.), 1.);
         assert!(ease(0.5) > 0.5);
+    }
+    #[test]
+    fn theme_blend_endpoints() {
+        let dark = colors(&Prefs::default());
+        let light = colors(&Prefs {
+            light: true,
+            ..Default::default()
+        });
+        assert_eq!(Colors::blend(dark, light, 0.), dark);
+        assert_eq!(Colors::blend(dark, light, 1.), light);
+        let mid = Colors::blend(dark, light, 0.5);
+        assert_ne!(mid, dark);
+        assert_ne!(mid, light);
+    }
+    #[test]
+    fn accents_and_curves() {
+        assert_eq!(ACCENT_NAMES.len(), ACCENTS);
+        for i in 0..ACCENTS {
+            let p = Prefs {
+                accent: i,
+                ..Default::default()
+            };
+            assert_ne!(colors(&p).accent, 0);
+        }
+        assert!((ease_out_quart(0.) - 0.).abs() < 1e-6);
+        assert!((ease_out_quart(1.) - 1.).abs() < 1e-6);
+        assert!((ease_out_back(0.) - 0.).abs() < 1e-5);
+        assert!((ease_out_back(1.) - 1.).abs() < 1e-5);
     }
 }

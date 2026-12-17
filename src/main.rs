@@ -1,11 +1,19 @@
 #![windows_subsystem = "windows"]
 mod actions;
 mod design;
+mod dock;
+mod extensions;
+mod google;
+mod passwords;
 mod policy;
 mod profile;
+mod profiles;
 mod resources;
 #[cfg(test)]
 mod runtime_test;
+mod shield;
+mod suggest;
+mod updater;
 mod web;
 use profile::*;
 mod landscape;
@@ -40,16 +48,13 @@ fn rgb(c: u32) -> u32 {
     (c >> 16) | (c & 0xff00) | ((c & 255) << 16)
 }
 fn path() -> PathBuf {
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join(
-        if std::env::args().any(|s| s == "--test-profile") {
-            "AvelloNative-QA02"
-        } else {
-            "AvelloNative"
-        },
-    )
+    profiles::active_dir()
 }
 fn allowed(s: &str) -> bool {
     url::Url::parse(s).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
+}
+fn navigable(s: &str) -> bool {
+    allowed(s) || extensions::is_extension_url(s)
 }
 fn resolve(s: &str, engine: usize) -> String {
     let s = s.trim();
@@ -119,6 +124,7 @@ enum A {
     Reload,
     Home,
     Focus,
+    Tip(u32, Option<usize>),
     Enter,
     Escape,
     Min,
@@ -126,11 +132,22 @@ enum A {
     Quit,
     Theme,
     Panel(u8),
+    Shield(usize),
+    Password(u8),
+    PasswordEntry(u64, u8),
+    PasswordOffer(bool),
+    Extension(u8),
+    ExtensionItem(usize, u8),
+    Profile(u8),
+    ProfileItem(usize, u8),
+    Update(u8),
     Mark,
     Link(usize),
     Item(usize),
     Zoom(i32),
     Drag,
+    Dock(usize),
+    Grip,
     Menu(Option<usize>),
     Undo,
     Pin(usize),
@@ -141,6 +158,17 @@ enum A {
     Download(usize, bool),
 }
 enum Event {
+    Cleared(passwords::Kind, bool),
+    VaultMessage(u64, String, passwords::PageMsg),
+    PasswordSearch,
+    ClipboardClear,
+    ExtSynced(Vec<extensions::LiveExt>),
+    ExtDownloaded,
+    ExtAdded(Result<(extensions::ExtensionMeta, ICoreWebView2BrowserExtension), String>),
+    ExtToggled(String, bool, bool),
+    ExtRemoved(String, bool),
+    AutoUpdateCheck,
+    UpdateResult,
     Act(A),
     Open(String),
     Background(String),
@@ -150,8 +178,13 @@ enum Event {
     Resize,
     Hover(i32, i32),
     Blur,
+    Edited,
+    Online,
+    Tips,
     Scroll(i32),
     Tick,
+    DockTimer(usize),
+    Thumbnail(u64, String, web::Thumb),
     Suspended(u64),
     Capture(u64),
     Checked(u64, Instant, bool),
@@ -177,6 +210,11 @@ fn shortcut(key: u32) -> A {
     let alt = unsafe { GetKeyState(VK_MENU as i32) < 0 };
     if ctrl {
         match key {
+            80 if shift => A::Panel(8),
+            69 if shift => A::Panel(9),
+            85 if shift => A::Panel(10),
+            66 if shift => A::Option(18),
+            89 if shift => A::Option(21),
             76 => A::Focus,
             84 if shift => A::Undo,
             74 => A::Panel(4),
@@ -205,6 +243,7 @@ fn shortcut(key: u32) -> A {
     }
 }
 struct Tab {
+    page: shield::State,
     id: u64,
     title: String,
     url: String,
@@ -224,6 +263,7 @@ struct Tab {
 impl Tab {
     fn blank(id: u64) -> Self {
         Self {
+            page: Default::default(),
             id,
             title: "Новая вкладка".into(),
             url: String::new(),
@@ -246,8 +286,10 @@ type Links = Vec<(String, String)>;
 struct Browser {
     h: HWND,
     edit: HWND,
+    popup: suggest::Popup,
     font: HFONT,
     motion: design::Motion,
+    dock: dock::State,
     monitor: resources::Monitor,
     scale: f32,
     w: i32,
@@ -261,6 +303,11 @@ struct Browser {
     hover: A,
     panel: u8,
     offset: usize,
+    shield: shield::Engine,
+    passwords: passwords::Manager,
+    extensions: extensions::Manager,
+    profiles: profiles::Manager,
+    updater: updater::Manager,
     prefs: Prefs,
     dirty: bool,
     closed: VecDeque<(Saved, usize)>,
@@ -298,7 +345,19 @@ impl Browser {
     }
     fn notify(&mut self, s: &str) {
         self.message = s.into();
-        self.until = Some(Instant::now() + std::time::Duration::from_secs(3))
+        self.until = Some(Instant::now() + std::time::Duration::from_secs(3));
+        self.motion.start_toast(self.h, self.prefs.motion);
+    }
+    fn tab_x(&self, index: usize) -> i32 {
+        if (self.prefs.dock.vertical && self.panel == 3) || self.w < 400 || self.tabs.is_empty() {
+            return 124;
+        }
+        let room = (self.w - 322).max(100);
+        let count = self.tabs.len() as i32;
+        let tw = (room / count).clamp(100, 224);
+        let slots = (room / tw).max(1) as usize;
+        let start = (self.active + 1).saturating_sub(slots);
+        124 + (index as i32 - start as i32) * tw
     }
     fn redraw(&self) {
         unsafe {
@@ -311,6 +370,9 @@ impl Browser {
         }
     }
     fn layout(&mut self, force: bool) {
+        if !self.popup.list.is_empty() {
+            self.hide_popup();
+        }
         unsafe {
             let mut r = RECT::default();
             GetClientRect(self.h, &mut r);
@@ -322,6 +384,9 @@ impl Browser {
                 self.scale = scale;
                 let new = paint::font(self.px(14), 400, "Segoe UI");
                 SendMessageW(self.edit, WM_SETFONT, new as usize, 1);
+                if !self.passwords.search_edit.is_null() {
+                    SendMessageW(self.passwords.search_edit, WM_SETFONT, new as usize, 1);
+                }
                 if !self.font.is_null() {
                     DeleteObject(self.font);
                 }
@@ -329,22 +394,42 @@ impl Browser {
             }
             self.w = (r.right as f32 / scale).round() as i32;
             self.hgt = (r.bottom as f32 / scale).round() as i32;
-            let x = self.px(if self.panel == 0 { 60 } else { 304 });
-            let y = self.px(98);
+            let geo = self.geometry();
+            let page = geo.page;
+            let x = self.px(page.0);
+            let y = self.px(page.1);
             let area = R(
                 x,
                 y,
-                (r.right - x - self.px(10)).max(1),
-                (r.bottom - y - self.px(10)).max(1),
+                (self.px(page.0 + page.2) - x).max(1),
+                (self.px(page.1 + page.3) - y).max(1),
             );
             MoveWindow(
                 self.edit,
                 self.px(199),
                 self.px(61),
-                r.right - self.px(301),
+                r.right - self.px(411),
                 self.px(22),
                 1,
             );
+            if !self.passwords.search_edit.is_null() {
+                if self.panel == 8 {
+                    MoveWindow(
+                        self.passwords.search_edit,
+                        self.px(geo.drawer.0 + 14),
+                        self.px(geo.drawer.1 + 56),
+                        self.px((geo.drawer.2 - 36).max(40)),
+                        self.px(22),
+                        1,
+                    );
+                    ShowWindow(self.passwords.search_edit, SW_SHOW);
+                } else {
+                    if GetFocus() == self.passwords.search_edit {
+                        SetFocus(self.h);
+                    }
+                    ShowWindow(self.passwords.search_edit, SW_HIDE);
+                }
+            }
             if area != self.area || force {
                 self.area = area;
                 if let Some(web) = &self.current().web {
@@ -370,6 +455,8 @@ impl Browser {
         unsafe {
             SetFocus(self.h);
         }
+        let old_active = self.active;
+        let from_x = self.tab_x(old_active);
         if i != self.active {
             self.tabs[self.active].idle = Instant::now();
             if let Some(v) = &self.current().web {
@@ -379,10 +466,19 @@ impl Browser {
                 }
             }
         }
-        if self.active != i {
-            self.motion.start(self.h, self.prefs.motion, false)
-        }
         self.active = i;
+        if old_active != i {
+            let to_x = self.tab_x(i);
+            self.motion
+                .start_tab_glide(self.h, self.prefs.motion, from_x, to_x);
+        }
+        self.motion
+            .sync_loading(self.h, self.prefs.motion, self.tabs[i].busy);
+        self.dock.capture = Some((self.tabs[i].id, Instant::now()));
+        if self.panel == 3 && self.drag.is_none() {
+            let rows = ((self.geometry().drawer.3 - 50) / 44).max(1) as usize;
+            self.offset = self.offset.min(i).max((i + 1).saturating_sub(rows));
+        }
         self.tabs[i].visited = true;
         self.tabs[i].wake();
         if self.current().web.is_none() && allowed(&self.current().url) {
@@ -407,8 +503,20 @@ impl Browser {
         });
         self.activate(self.tabs.len() - 1);
     }
+    fn webview_env(&self) -> Option<ICoreWebView2Environment> {
+        self.tabs
+            .iter()
+            .find_map(|t| t.web.as_ref().map(|v| v.environment()))
+            .or_else(|| {
+                self.extensions
+                    .temporary
+                    .as_ref()
+                    .map(|v| v.environment())
+            })
+            .or_else(|| self.passwords.env())
+    }
     fn navigate(&mut self, url: String) {
-        if !allowed(&url) {
+        if !navigable(&url) {
             return;
         }
         unsafe {
@@ -427,22 +535,22 @@ impl Browser {
     fn create_view(&mut self, index: usize, url: String) {
         let h = self.h;
         let id = self.tabs[index].id;
-        let env = self
-            .tabs
-            .iter()
-            .find_map(|t| t.web.as_ref().map(|v| v.environment()));
+        let env = self.webview_env();
+        let page = self.tabs[index].page.clone();
+        let nonce = passwords::random_nonce();
+        self.passwords.set_nonce(id, nonce.clone());
+        let init_js = format!(
+            "{}\n{}",
+            include_str!("guard.js"),
+            passwords::init_script(&nonce)
+        );
         let mut builder = WebViewBuilder::new_with_web_context(&mut self.context)
             .with_bounds(self.area.bounds())
             .with_visible(false)
-            .with_initialization_script(include_str!("guard.js"))
-            .with_url(&url)
-            .with_navigation_handler(|s| allowed(&s) || s == "about:blank")
-            .with_new_window_req_handler(move |s, _| {
-                if allowed(&s) {
-                    send(h, Event::Open(s))
-                }
-                wry::NewWindowResponse::Deny
-            })
+            .with_browser_extensions_enabled(true)
+            .with_general_autofill_enabled(self.prefs.forms)
+            .with_initialization_script(init_js)
+            .with_navigation_handler(move |s| shield::navigate(&page, &s))
             .with_document_title_changed_handler(move |s| send(h, Event::Title(id, s)))
             .with_on_page_load_handler(move |e, _| {
                 send(h, Event::Busy(id, matches!(e, wry::PageLoadEvent::Started)))
@@ -489,6 +597,28 @@ impl Browser {
             );
         }
         web::attach(&view, h, id);
+        passwords::attach_ipc(&view, h, id, nonce);
+        self.passwords.unavailable =
+            passwords::configure(&view, false, self.prefs.forms).is_err();
+        if self.passwords.unavailable {
+            self.notify("Настройки паролей недоступны")
+        }
+        self.shield.poll();
+        if shield::attach(
+            &view,
+            h,
+            self.tabs[index].page.clone(),
+            self.shield.rules.clone(),
+        )
+        .is_err()
+        {
+            self.notify("Не удалось подключить Shield");
+            return;
+        }
+        if view.load_url(&url).is_err() {
+            self.notify("Не удалось открыть адрес");
+            return;
+        }
         let t = &mut self.tabs[index];
         t.url = url;
         t.busy = true;
@@ -499,6 +629,11 @@ impl Browser {
             let _ = view.set_memory_usage_level(wry::MemoryUsageLevel::Low);
         }
         t.web = Some(view);
+        if !self.extensions.synced {
+            if let Some(v) = t.web.as_ref() {
+                let _ = extensions::sync_from_view(v, h);
+            }
+        }
         if index == self.active {
             self.activate(index);
         }
@@ -507,19 +642,34 @@ impl Browser {
     fn theme(&mut self) {
         unsafe {
             design::set_theme(&self.prefs);
-            let dark = (!self.prefs.light) as i32;
-            DwmSetWindowAttribute(self.h, 20, &dark as *const _ as _, 4);
+            let c = design::colors(&self.prefs);
+            design::apply_dwm(
+                self.h,
+                self.prefs.light,
+                landscape::mix(c.base, c.accent, 0.28),
+            );
             InvalidateRect(self.edit, null(), 1);
+            if !self.passwords.search_edit.is_null() {
+                InvalidateRect(self.passwords.search_edit, null(), 1);
+            }
         }
-    }
-    fn field(&self) -> u32 {
-        design::colors(&self.prefs).field
     }
     fn handle(&mut self, e: Event) {
         if matches!(
             e,
-            Event::Act(_)
-                | Event::Open(_)
+            Event::Act(
+                A::Select(_)
+                    | A::New
+                    | A::Close(_)
+                    | A::Pin(_)
+                    | A::Duplicate(_)
+                    | A::Undo
+                    | A::Cycle(_)
+                    | A::Home
+                    | A::Zoom(_)
+                    | A::Theme
+                    | A::Menu(_)
+            ) | Event::Open(_)
                 | Event::DropTab(..)
                 | Event::Source(_)
                 | Event::Title(..)
@@ -531,6 +681,36 @@ impl Browser {
             self.launching = false;
         }
         match e {
+            Event::Cleared(kind, ok) => self.cleared(kind, ok),
+            Event::VaultMessage(tab_id, source, msg) => {
+                self.handle_vault_message(tab_id, source, msg);
+            }
+            Event::PasswordSearch => {
+                unsafe {
+                    let h = self.passwords.search_edit;
+                    let len = GetWindowTextLengthW(h);
+                    let mut buf = vec![0u16; len.max(0) as usize + 1];
+                    let n = GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32);
+                    self.passwords.query = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+                }
+                self.offset = 0;
+            }
+            Event::ClipboardClear => {
+                passwords::maybe_clear_clipboard(self.h, &mut self.passwords.clipboard_seq);
+                return;
+            }
+            Event::ExtSynced(live) => self.on_ext_synced(live),
+            Event::ExtDownloaded => {
+                let res = self.extensions.inbox.lock().unwrap().take();
+                if let Some(res) = res {
+                    self.on_ext_downloaded(res);
+                }
+            }
+            Event::ExtAdded(res) => self.on_ext_added(res),
+            Event::ExtToggled(id, enabled, ok) => self.on_ext_toggled(id, enabled, ok),
+            Event::ExtRemoved(id, ok) => self.on_ext_removed(id, ok),
+            Event::AutoUpdateCheck => self.start_update_check(false),
+            Event::UpdateResult => self.on_update_result(),
             Event::Background(url) => {
                 self.next += 1;
                 self.tabs.push(Tab {
@@ -636,7 +816,20 @@ impl Browser {
                 }
                 self.navigate(u);
             }
+            Event::Edited => {
+                self.suggest();
+                return;
+            }
+            Event::Tips => {
+                self.receive_tips();
+                return;
+            }
+            Event::Online => {
+                self.internet();
+                return;
+            }
             Event::Blur => {
+                self.hide_popup();
                 if unsafe { GetFocus() } != self.edit {
                     self.address();
                 }
@@ -648,20 +841,79 @@ impl Browser {
                     4 => self.downloads.len(),
                     5 => self.options().len(),
                     6 => self.tabs.len() + 3,
+                    7 => self.shield_rows().len(),
+                    8 => self.password_panel_rows().len(),
+                    9 => self.extension_rows().len(),
+                    10 => self.profile_rows().len(),
+                    11 => self.update_rows().len(),
                     _ => self.items().len(),
                 };
-                let limit = len.saturating_sub(((self.hgt - 158) / 44).max(1) as usize);
+                let header = if self.panel == 8 { 96 } else { 50 };
+                let limit =
+                    len.saturating_sub(((self.geometry().drawer.3 - header) / 44).max(1) as usize);
                 self.offset = self.offset.saturating_add_signed(lines as isize).min(limit);
             }
+            Event::DockTimer(id) => {
+                self.dock_timer(id);
+                return;
+            }
+            Event::Thumbnail(id, url, img) => {
+                if !self.prefs.dock.preview || !self.tabs.iter().any(|t| t.id == id && t.url == url)
+                {
+                    return;
+                }
+                self.dock.images.retain(|(k, _, _)| *k != id);
+                self.dock.images.push_front((id, url, img));
+                self.dock.images.truncate(8);
+                if self.dock.preview == Some(id) {
+                    unsafe {
+                        InvalidateRect(self.dock.window, null(), 0);
+                    }
+                }
+                return;
+            }
             Event::Hover(x, y) => {
+                if let Some((start, width)) = self.dock.resize {
+                    if x >= 0 {
+                        let sign = if self.geometry().right { -1 } else { 1 };
+                        self.prefs.dock.width = (width
+                            + sign * ((x - start) as f32 / self.scale) as i32)
+                            .clamp(244, 480);
+                        self.layout(false);
+                        self.redraw();
+                    }
+                    return;
+                }
                 let a = self.at(x, y);
+                self.dock_hover(x, y, a);
                 if self.hover == a {
                     return;
                 }
                 self.hover = a;
+                self.motion.start_hover(self.h, self.prefs.motion);
             }
             Event::Resize => self.layout(false),
             Event::Tick => {
+                self.shield.poll();
+                if self.panel == 7 {
+                    self.redraw()
+                }
+                if self.dock.capture.is_some_and(|(id, start)| {
+                    id == self.current().id
+                        && start.elapsed().as_millis() > 450
+                        && !self.current().busy
+                }) {
+                    self.dock.capture = None;
+                    if self.prefs.dock.preview
+                        && !self.current().capture
+                        && self.current().web.is_some()
+                        && unsafe { IsIconic(self.h) } == 0
+                    {
+                        unsafe {
+                            web::thumbnail(self.current(), self.h);
+                        }
+                    }
+                }
                 self.manage();
                 if self.current().web.is_some() && !self.scene.is_empty() {
                     self.scene = vec![];
@@ -685,8 +937,17 @@ impl Browser {
                 if self.until.is_some_and(|t| Instant::now() >= t) {
                     self.until = None;
                     self.message.clear();
-                } else if self.minute == st.wMinute || self.current().web.is_some() {
-                    return;
+                } else {
+                    if !self.message.is_empty()
+                        && self.until.is_some_and(|u| {
+                            u.saturating_duration_since(Instant::now()).as_millis() <= 1100
+                        })
+                    {
+                        self.motion.ensure_timer(self.h, self.prefs.motion);
+                    }
+                    if self.minute == st.wMinute || self.current().web.is_some() {
+                        return;
+                    }
                 }
                 self.minute = st.wMinute;
             }
@@ -706,18 +967,30 @@ impl Browser {
                 } else {
                     if let Event::Busy(_, busy) = e {
                         t.busy = busy;
+                        if busy {
+                            self.dock.images.retain(|(key, _, _)| *key != id);
+                            self.passwords.clear_autofilled(id);
+                        }
+                        if !busy && self.active == i {
+                            self.dock.capture = Some((id, Instant::now()));
+                        }
                         t.probe = None;
                         t.idle = Instant::now();
+                        if self.active == i {
+                            self.motion.sync_loading(self.h, self.prefs.motion, busy);
+                        }
                     }
                     if let Some(url) = t.web.as_ref().and_then(|v| v.url().ok()) {
                         if url == "about:blank" && t.busy && allowed(&t.url) {
                             return;
                         }
                         if t.url != url {
-                            t.icon = None
+                            t.icon = None;
+                            self.passwords.clear_autofilled(id);
                         }
                         t.url = url;
                         if matches!(e, Event::Busy(_, false)) {
+                            self.shield.cosmetic(&self.tabs[i]);
                             self.remember(i);
                             if self.prefs.icons {
                                 web::request_icon(&self.tabs[i], self.h)
@@ -733,12 +1006,23 @@ impl Browser {
         self.redraw();
     }
     fn act(&mut self, a: A) {
+        self.clear_preview();
+        if let A::Tip(key, index) = a {
+            self.tip_key(key, index);
+            return;
+        }
+        if a == A::Enter && self.popup.selected.is_some() {
+            self.tip_key(13, None);
+            return;
+        }
+        self.hide_popup();
         let i = self.active;
         match a {
             A::Protect(j) => {
                 if let Some(host) = self.tabs.get(j).and_then(|t| policy::host(&t.url)) {
                     if self.prefs.exceptions.contains(&host) {
                         self.prefs.exceptions.retain(|h| h != &host);
+                        self.apply_policy();
                     } else {
                         self.prefs.exceptions.push(host);
                         self.apply_policy();
@@ -798,7 +1082,9 @@ impl Browser {
                         self.closed.pop_front();
                     }
                 }
-                self.tabs.remove(j);
+                let closed_id = self.tabs.remove(j).id;
+                self.dock.images.retain(|(id, _, _)| *id != closed_id);
+                self.passwords.on_tab_closed(closed_id);
                 if self.tabs.is_empty() {
                     self.next += 1;
                     self.tabs.push(Tab {
@@ -870,19 +1156,50 @@ impl Browser {
                 PostQuitMessage(0);
             },
             A::Theme => {
+                let old = self.active_colors();
                 self.prefs.light = !self.prefs.light;
+                self.motion.start_theme(self.h, self.prefs.motion, old);
                 self.theme();
             }
+            A::Shield(i) => self.shield_action(i),
+            A::Password(op) => self.password_action(op),
+            A::PasswordEntry(id, op) => self.password_entry_action(id, op),
+            A::PasswordOffer(save) => self.password_offer_action(save),
+            A::Extension(op) => self.extension_action(op),
+            A::ExtensionItem(idx, op) => self.extension_item_action(idx, op),
+            A::Profile(op) => self.profile_action(op),
+            A::ProfileItem(idx, op) => self.profile_item_action(idx, op),
+            A::Update(op) => self.update_action(op),
             A::Panel(p) => {
                 if p == 4 {
                     for d in &mut self.downloads {
                         d.refresh()
                     }
                 }
-                self.panel = if self.panel == p { 0 } else { p };
+                self.panel = if self.panel != p {
+                    p
+                } else if p != 3 && self.prefs.dock.vertical {
+                    3
+                } else {
+                    if p == 3 {
+                        self.prefs.dock.vertical = false;
+                        self.dirty = true;
+                    }
+                    0
+                };
+                if self.panel != 8 {
+                    self.passwords.revealed = None;
+                }
+                self.sync_dock();
                 self.monitor = Default::default();
                 if self.panel == 6 {
                     self.monitor.update(&self.tabs);
+                }
+                if self.panel == 9 && !self.extensions.synced {
+                    self.sync_extensions();
+                }
+                if self.panel == 10 {
+                    self.refresh_profiles();
                 }
                 self.motion
                     .start(self.h, self.prefs.motion && self.panel != 0, true);
@@ -909,8 +1226,8 @@ impl Browser {
             A::Item(j) => {
                 if let Some((_, s)) = self.items().get(j) {
                     let u = s.clone();
-                    self.panel = 0;
-                    self.layout(false);
+                    self.panel = if self.prefs.dock.vertical { 3 } else { 0 };
+                    self.sync_dock();
                     self.navigate(u)
                 }
             }
@@ -1019,11 +1336,64 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             }
             return 0;
         }
+        WM_MOVE | WM_ENTERSIZEMOVE | WM_ACTIVATEAPP if m != WM_ACTIVATEAPP || w == 0 => {
+            APP.with(|a| {
+                if let Ok(mut state) = a.try_borrow_mut() {
+                    if let Some(b) = state.as_mut() {
+                        b.hide_popup();
+                        b.clear_preview();
+                    }
+                }
+            });
+        }
+        WM_COMMAND if w >> 16 == EN_CHANGE as usize => {
+            let target = l as HWND;
+            let ev = APP.with(|a| {
+                a.try_borrow().ok().and_then(|b| {
+                    let b = b.as_ref()?;
+                    if target == b.edit && GetFocus() == target {
+                        Some(Event::Edited)
+                    } else if target == b.passwords.search_edit {
+                        Some(Event::PasswordSearch)
+                    } else {
+                        None
+                    }
+                })
+            });
+            if let Some(ev) = ev {
+                send(h, ev);
+            }
+            return 0;
+        }
         WM_COMMAND if w >> 16 == EN_KILLFOCUS as usize => {
-            send(h, Event::Blur);
+            let target = l as HWND;
+            let is_edit = APP.with(|a| {
+                if let Ok(mut state) = a.try_borrow_mut() {
+                    if let Some(b) = state.as_mut() {
+                        if b.edit == target {
+                            b.motion.start_focus(h, b.prefs.motion, false);
+                            return true;
+                        }
+                    }
+                }
+                false
+            });
+            if is_edit {
+                send(h, Event::Blur);
+            }
             return 0;
         }
         WM_COMMAND if w >> 16 == EN_SETFOCUS as usize => {
+            let target = l as HWND;
+            APP.with(|a| {
+                if let Ok(mut state) = a.try_borrow_mut() {
+                    if let Some(b) = state.as_mut() {
+                        if b.edit == target {
+                            b.motion.start_focus(h, b.prefs.motion, true);
+                        }
+                    }
+                }
+            });
             InvalidateRect(h, null(), 0);
             return 0;
         }
@@ -1066,6 +1436,39 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         WM_LBUTTONUP => {
+            let picked = APP.with(|a| {
+                let mut app = a.try_borrow_mut().ok()?;
+                let b = app.as_mut()?;
+                if b.dock.resize.take().is_some() {
+                    b.dirty = true;
+                    return Some(A::None);
+                }
+                let (i, sx, sy) = b.dock.press.take()?;
+                if (x - sx).abs() + (y - sy).abs() > b.px(6) {
+                    if let A::Dock(j) = b.at(x, y) {
+                        b.prefs.dock.order.swap(i, j);
+                        b.dirty = true;
+                    }
+                    return Some(A::None);
+                }
+                Some(
+                    [
+                        A::New,
+                        A::Panel(1),
+                        A::Panel(2),
+                        A::Panel(3),
+                        A::Panel(4),
+                        A::Theme,
+                        A::Panel(5),
+                    ][b.prefs.dock.order[i]],
+                )
+            });
+            if let Some(a) = picked {
+                ReleaseCapture();
+                send(h, Event::Act(a));
+                return 0;
+            }
+
             let drag = APP.with(|a| {
                 a.try_borrow_mut().ok().and_then(|mut b| {
                     let b = b.as_mut()?;
@@ -1091,6 +1494,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 if let Ok(mut b) = a.try_borrow_mut() {
                     if let Some(b) = b.as_mut() {
                         b.drag = None;
+                        b.dock.press = None;
+                        b.dock.resize = None;
                     }
                 }
             });
@@ -1108,8 +1513,26 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 }
             } else {
                 SetFocus(h);
+                if matches!(a, A::Dock(_) | A::Grip) {
+                    SetCapture(h);
+                    APP.with(|app| {
+                        if let Some(b) = app.borrow_mut().as_mut() {
+                            b.clear_preview();
+                            if let A::Dock(i) = a {
+                                b.dock.press = Some((i, x, y));
+                            } else {
+                                b.dock.resize = Some((x, b.geometry().drawer.2));
+                            }
+                        }
+                    });
+                    return 0;
+                }
                 if let A::Select(i) = a {
-                    if APP.with(|a| a.borrow().as_ref().is_some_and(|b| y < b.px(48))) {
+                    if APP.with(|a| {
+                        a.borrow()
+                            .as_ref()
+                            .is_some_and(|b| y < b.px(48) || b.panel == 3)
+                    }) {
                         SetCapture(h);
                         APP.with(|a| {
                             if let Some(b) = a.borrow_mut().as_mut() {
@@ -1135,6 +1558,50 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
         }
         0x2a3 => {
             send(h, Event::Hover(-1, -1));
+            return 0;
+        }
+        n if n == WM_APP + 5 => {
+            send(h, Event::Tips);
+            return 0;
+        }
+        n if n == WM_APP + 6 => {
+            send(h, Event::ExtDownloaded);
+            return 0;
+        }
+        n if n == WM_APP + 7 => {
+            send(h, Event::UpdateResult);
+            return 0;
+        }
+        WM_SETCURSOR if l as u16 == HTCLIENT as u16 => {
+            let mut pos = POINT::default();
+            GetCursorPos(&mut pos);
+            ScreenToClient(h, &mut pos);
+            if APP.with(|a| {
+                a.try_borrow()
+                    .is_ok_and(|b| b.as_ref().is_some_and(|b| b.at(pos.x, pos.y) == A::Grip))
+            }) {
+                SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
+                return 1;
+            }
+        }
+        WM_TIMER if w == 8 => {
+            KillTimer(h, 8);
+            send(h, Event::AutoUpdateCheck);
+            return 0;
+        }
+        WM_TIMER if w == 7 => {
+            KillTimer(h, 7);
+            send(h, Event::ClipboardClear);
+            return 0;
+        }
+        WM_TIMER if (4..=6).contains(&w) => {
+            KillTimer(h, w);
+            send(h, Event::DockTimer(w));
+            return 0;
+        }
+        WM_TIMER if w == 3 => {
+            KillTimer(h, 3);
+            send(h, Event::Online);
             return 0;
         }
         WM_TIMER if w == 2 => {
@@ -1165,6 +1632,7 @@ fn main() {
         let first = Instant::now();
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        let active_ctx = profiles::init_from_args();
         if std::fs::create_dir_all(path()).is_err() {
             return;
         }
@@ -1232,6 +1700,27 @@ fn main() {
             1,
             wide("Поиск или адрес сайта").as_ptr() as isize,
         );
+        let search_edit = CreateWindowExW(
+            0,
+            wide("EDIT").as_ptr(),
+            null(),
+            WS_CHILD | ES_AUTOHSCROLL as u32,
+            0,
+            0,
+            1,
+            1,
+            h,
+            null_mut(),
+            instance,
+            null(),
+        );
+        SendMessageW(
+            search_edit,
+            EM_SETCUEBANNER,
+            1,
+            wide("Поиск паролей...").as_ptr() as isize,
+        );
+        let (vault, vault_error) = passwords::load_vault(&path());
         let marks = std::fs::read(path().join("bookmarks.json"))
             .ok()
             .and_then(|d| serde_json::from_slice(&d).ok())
@@ -1247,8 +1736,16 @@ fn main() {
         let mut b = Browser {
             h,
             edit,
+            popup: suggest::Popup {
+                window: suggest::create(h, instance),
+                ..Default::default()
+            },
             font: null_mut(),
             motion: Default::default(),
+            dock: dock::State {
+                window: suggest::create(h, instance),
+                ..Default::default()
+            },
             monitor: Default::default(),
             scale: 1.,
             w: 0,
@@ -1260,10 +1757,19 @@ fn main() {
             context: WebContext::new(Some(path().join("WebView"))),
             regions: vec![],
             hover: A::None,
-            panel: 0,
+            panel: if profile.prefs.dock.vertical && !profile.prefs.dock.hidden {
+                3
+            } else {
+                0
+            },
             offset: 0,
             scene: vec![],
             launching: true,
+            passwords: passwords::Manager::new(vault, vault_error, search_edit),
+            extensions: extensions::Manager::load(&path()),
+            profiles: profiles::Manager::new(active_ctx),
+            updater: updater::Manager::load(&profiles::active_root()),
+            shield: shield::Engine::new(profile.prefs.shield.clone()),
             prefs: profile.prefs,
             dirty: false,
             closed: VecDeque::new(),
@@ -1277,11 +1783,17 @@ fn main() {
             minute: 61,
             first,
         };
-        b.layout(true);
+        b.sync_dock();
+        b.dirty = false;
         b.theme();
+        b.update_window_title();
+        let start_auto_update = !active_ctx.guest && b.prefs.auto_update;
         APP.with(|a| *a.borrow_mut() = Some(b));
         ShowWindow(h, SW_SHOWMAXIMIZED);
         SetTimer(h, 1, 1000, None);
+        if start_auto_update {
+            SetTimer(h, 8, 4000, None);
+        }
         let mut urls = std::env::args().skip(1).filter(|s| allowed(s)).peekable();
         if urls.peek().is_none() {
             send(h, Event::Act(A::Select(active)))
@@ -1295,17 +1807,46 @@ fn main() {
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             let mut action = A::None;
+            let mut handled = false;
             if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
-                action = match msg.wParam {
-                    13 if msg.hwnd == edit => A::Enter,
-                    65 if msg.hwnd == edit && GetKeyState(VK_CONTROL as i32) < 0 => A::Focus,
-                    27 if msg.hwnd == edit && GetKeyState(VK_SHIFT as i32) >= 0 => A::Escape,
-                    _ => shortcut(msg.wParam as u32),
-                };
+                if msg.hwnd == search_edit {
+                    match msg.wParam {
+                        65 if GetKeyState(VK_CONTROL as i32) < 0 => {
+                            SendMessageW(search_edit, EM_SETSEL, 0, -1);
+                            handled = true;
+                        }
+                        27 if GetKeyState(VK_SHIFT as i32) >= 0 => {
+                            if GetWindowTextLengthW(search_edit) > 0 {
+                                SetWindowTextW(search_edit, wide("").as_ptr());
+                            } else {
+                                SetFocus(h);
+                            }
+                            handled = true;
+                        }
+                        13 => handled = true,
+                        _ => action = shortcut(msg.wParam as u32),
+                    }
+                } else {
+                    let tips = msg.hwnd == edit
+                        && APP.with(|a| {
+                            a.borrow()
+                                .as_ref()
+                                .is_some_and(|b| !b.popup.list.is_empty())
+                        });
+                    action = match msg.wParam {
+                        38 | 40 | 27 if tips => A::Tip(msg.wParam as u32, None),
+                        9 if tips && GetKeyState(VK_CONTROL as i32) >= 0 => A::Tip(9, None),
+                        46 if tips && GetKeyState(VK_SHIFT as i32) < 0 => A::Tip(46, None),
+                        13 if msg.hwnd == edit => A::Enter,
+                        65 if msg.hwnd == edit && GetKeyState(VK_CONTROL as i32) < 0 => A::Focus,
+                        27 if msg.hwnd == edit && GetKeyState(VK_SHIFT as i32) >= 0 => A::Escape,
+                        _ => shortcut(msg.wParam as u32),
+                    };
+                }
             }
             if action != A::None {
                 send(h, Event::Act(action));
-            } else {
+            } else if !handled {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -1319,10 +1860,13 @@ fn main() {
         }
         let mut b = APP.with(|a| a.borrow_mut().take()).unwrap();
         b.save();
+        passwords::maybe_clear_clipboard(h, &mut b.passwords.clipboard_seq);
         let font = b.font;
         drop(b);
         DestroyWindow(h);
         DeleteObject(font);
+        drop(_lock);
+        profiles::cleanup_guest_dir();
 
         CoUninitialize();
     }

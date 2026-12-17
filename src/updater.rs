@@ -858,7 +858,7 @@ mod tests {
 
     #[test]
     fn release_version_is_valid_semver() {
-        assert_eq!(CURRENT_VERSION, "1.0.0");
-        assert_eq!(parse_version(CURRENT_VERSION), Some((1, 0, 0)));
+        assert_eq!(CURRENT_VERSION, env!("CARGO_PKG_VERSION"));
+        assert!(parse_version(CURRENT_VERSION).is_some_and(|v| v >= (1, 1, 0)));
     }
 }

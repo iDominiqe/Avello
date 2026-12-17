@@ -3,6 +3,13 @@ use std::collections::HashMap;
 use windows::core::Interface;
 use windows_sys::Win32::System::{ProcessStatus::*, Threading::*};
 
+pub fn trim_working_set() {
+    unsafe {
+        let proc = GetCurrentProcess();
+        let _ = SetProcessWorkingSetSize(proc, usize::MAX, usize::MAX);
+    }
+}
+
 #[derive(Default)]
 pub struct Monitor {
     previous: HashMap<u32, (u64, u64)>,
@@ -289,6 +296,7 @@ impl Browser {
         t.id = self.next;
         t.web = None;
         t.asleep = false;
+        trim_working_set();
     }
 }
 #[cfg(test)]

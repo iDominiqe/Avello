@@ -2,6 +2,7 @@
 mod actions;
 mod design;
 mod dock;
+mod downloads;
 mod extensions;
 mod google;
 mod passwords;
@@ -20,7 +21,13 @@ mod landscape;
 mod paint;
 use raw_window_handle::*;
 use std::{
-    cell::RefCell, collections::VecDeque, num::NonZeroIsize, path::PathBuf, ptr::*, time::Instant,
+    cell::RefCell,
+    collections::VecDeque,
+    num::NonZeroIsize,
+    path::PathBuf,
+    ptr::*,
+    sync::{atomic::AtomicUsize, Arc},
+    time::Instant,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::*,
@@ -156,6 +163,7 @@ enum A {
     Protect(usize),
     Option(usize),
     Download(usize, bool),
+    TrimRam,
 }
 enum Event {
     Cleared(passwords::Kind, bool),
@@ -192,6 +200,7 @@ enum Event {
     Favicon(u64),
     Icon(u64, String, web::Icon),
     Download(ICoreWebView2DownloadOperation),
+    DownloadProbe,
     DropTab(usize, usize),
 }
 thread_local! {
@@ -288,6 +297,7 @@ struct Browser {
     edit: HWND,
     popup: suggest::Popup,
     font: HFONT,
+    paint_buf: paint::BackBuffer,
     motion: design::Motion,
     dock: dock::State,
     monitor: resources::Monitor,
@@ -312,6 +322,7 @@ struct Browser {
     dirty: bool,
     closed: VecDeque<(Saved, usize)>,
     downloads: Vec<web::Download>,
+    download_threads: Arc<AtomicUsize>,
     drag: Option<usize>,
     history: Links,
     marks: Links,
@@ -382,6 +393,8 @@ impl Browser {
             let scale = GetDpiForWindow(self.h) as f32 / 96.;
             if self.scale != scale || self.font.is_null() {
                 self.scale = scale;
+                paint::clear_font_cache();
+                self.paint_buf.release();
                 let new = paint::font(self.px(14), 400, "Segoe UI");
                 SendMessageW(self.edit, WM_SETFONT, new as usize, 1);
                 if !self.passwords.search_edit.is_null() {
@@ -596,7 +609,7 @@ impl Browser {
                 &mut token,
             );
         }
-        web::attach(&view, h, id);
+        web::attach(&view, h, id, self.download_threads.clone());
         passwords::attach_ipc(&view, h, id, nonce);
         self.passwords.unavailable =
             passwords::configure(&view, false, self.prefs.forms).is_err();
@@ -791,6 +804,36 @@ impl Browser {
                 self.downloads.insert(0, web::Download::new(op));
                 self.notify("Загрузка начата   ·   Ctrl + J");
             }
+            Event::DownloadProbe => {
+                for res in web::take_probe_results() {
+                    let Some(pending) = web::take_pending_probe(res.id) else {
+                        continue;
+                    };
+                    if let Some(total) = res.total {
+                        if let Ok(job) = downloads::Job::start(
+                            pending.url,
+                            res.cookies,
+                            pending.dest,
+                            total,
+                            res.threads,
+                        ) {
+                            unsafe {
+                                let _ = pending.args.SetCancel(true);
+                                let _ = pending.args.SetHandled(true);
+                                let _ = pending.deferral.Complete();
+                            }
+                            self.downloads.insert(0, web::Download::multi(job));
+                            self.notify(&format!("Загрузка в {} пот.   ·   Ctrl + J", res.threads));
+                            continue;
+                        }
+                    }
+                    unsafe {
+                        let _ = pending.deferral.Complete();
+                    }
+                    self.downloads.insert(0, web::Download::new(pending.op));
+                    self.notify("Загрузка начата   ·   Ctrl + J");
+                }
+            }
             Event::Favicon(id) => {
                 if self.prefs.icons {
                     if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
@@ -840,7 +883,7 @@ impl Browser {
                     3 => self.tabs.len(),
                     4 => self.downloads.len(),
                     5 => self.options().len(),
-                    6 => self.tabs.len() + 3,
+                    6 => self.tabs.len() + 4,
                     7 => self.shield_rows().len(),
                     8 => self.password_panel_rows().len(),
                     9 => self.extension_rows().len(),
@@ -1242,7 +1285,47 @@ impl Browser {
                     let _ = v.zoom(t.zoom as f64 / 10.);
                 }
             }
+            A::TrimRam => self.trim_memory(true),
             _ => {}
+        }
+    }
+    fn trim_memory(&mut self, manual: bool) {
+        unsafe {
+            self.paint_buf.release();
+        }
+        self.dock.images.clear();
+        if self.current().web.is_some() {
+            self.scene.clear();
+        }
+        let mut slept = 0usize;
+        if manual {
+            let downloading = self.downloads.iter().any(|d| d.running);
+            for (idx, t) in self.tabs.iter_mut().enumerate() {
+                if idx == self.active
+                    || t.pinned
+                    || t.capture
+                    || t.busy
+                    || self.prefs.protected(&t.url)
+                {
+                    continue;
+                }
+                if let Some(v) = &t.web {
+                    let _ = v.set_memory_usage_level(wry::MemoryUsageLevel::Low);
+                    if !downloading && !t.asleep && !t.pending && t.suspend(self.h) {
+                        slept += 1;
+                    }
+                }
+            }
+        }
+        resources::trim_working_set();
+        if manual {
+            self.monitor = Default::default();
+            self.monitor.update(&self.tabs);
+            self.notify(&if slept > 0 {
+                format!("ОЗУ очищено · усыплено вкладок: {slept}")
+            } else {
+                "Рабочая память освобождена".into()
+            });
         }
     }
 }
@@ -1316,7 +1399,38 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 r.bottom - r.top,
                 SWP_NOACTIVATE | SWP_NOZORDER,
             );
+            APP.with(|a| {
+                if let Ok(mut state) = a.try_borrow_mut() {
+                    if let Some(b) = state.as_mut() {
+                        b.motion.sync_refresh(h, b.prefs.target_hz);
+                    }
+                }
+            });
             send(h, Event::Resize);
+            return 0;
+        }
+        0x007E => {
+            // WM_DISPLAYCHANGE: re-read monitor refresh rate.
+            APP.with(|a| {
+                if let Ok(mut state) = a.try_borrow_mut() {
+                    if let Some(b) = state.as_mut() {
+                        b.motion.sync_refresh(h, b.prefs.target_hz);
+                    }
+                }
+            });
+            return 0;
+        }
+        WM_SIZE if w == SIZE_MINIMIZED as usize => {
+            APP.with(|a| {
+                if let Ok(mut state) = a.try_borrow_mut() {
+                    if let Some(b) = state.as_mut() {
+                        b.motion.stop_timer(h);
+                        b.paint_buf.release();
+                        b.scene.clear();
+                        resources::trim_working_set();
+                    }
+                }
+            });
             return 0;
         }
         WM_SIZE if w != SIZE_MINIMIZED as usize => {
@@ -1572,6 +1686,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             send(h, Event::UpdateResult);
             return 0;
         }
+        n if n == WM_APP + 8 => {
+            send(h, Event::DownloadProbe);
+            return 0;
+        }
         WM_SETCURSOR if l as u16 == HTCLIENT as u16 => {
             let mut pos = POINT::default();
             GetCursorPos(&mut pos);
@@ -1733,6 +1851,7 @@ fn main() {
                 t.zoom = profile.prefs.zoom
             }
         }
+        let dl_threads = Arc::new(AtomicUsize::new(profile.prefs.valid_threads()));
         let mut b = Browser {
             h,
             edit,
@@ -1741,6 +1860,7 @@ fn main() {
                 ..Default::default()
             },
             font: null_mut(),
+            paint_buf: Default::default(),
             motion: Default::default(),
             dock: dock::State {
                 window: suggest::create(h, instance),
@@ -1774,6 +1894,7 @@ fn main() {
             dirty: false,
             closed: VecDeque::new(),
             downloads: vec![],
+            download_threads: dl_threads,
             drag: None,
             history: profile.history,
             marks,
@@ -1784,6 +1905,7 @@ fn main() {
             first,
         };
         b.sync_dock();
+        b.motion.sync_refresh(h, b.prefs.target_hz);
         b.dirty = false;
         b.theme();
         b.update_window_title();
@@ -1864,6 +1986,7 @@ fn main() {
         let font = b.font;
         drop(b);
         DestroyWindow(h);
+        paint::clear_font_cache();
         DeleteObject(font);
         drop(_lock);
         profiles::cleanup_guest_dir();

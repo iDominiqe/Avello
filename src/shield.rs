@@ -118,7 +118,55 @@ const YOUTUBE: &str = include_str!("youtube.js");
 const STOP: &str =
     "document.getElementById('avello-youtube-filter')?.dispatchEvent(new Event('avello-stop'))";
 fn youtube(host: &str) -> bool {
-    host == "youtube.com" || host.ends_with(".youtube.com")
+    host == "youtube.com"
+        || host.ends_with(".youtube.com")
+        || host == "youtu.be"
+        || host == "youtube-nocookie.com"
+        || host.ends_with(".youtube-nocookie.com")
+}
+fn root_domain(host: &str) -> &str {
+    psl::domain_str(host).unwrap_or(host)
+}
+fn host_is(host: &str, domain: &str) -> bool {
+    host == domain
+        || (host.len() > domain.len()
+            && host.ends_with(domain)
+            && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+}
+fn any_host(host: &str, domains: &[&str]) -> bool {
+    domains.iter().any(|&d| host_is(host, d))
+}
+fn same_party(site: &str, target: &str) -> bool {
+    if root_domain(site) == root_domain(target) {
+        return true;
+    }
+    const GROUPS: [(&[&str], &[&str]); 13] = [
+        (
+            &["github.com", "github.io"],
+            &["githubassets.com", "githubusercontent.com", "githubstatus.com"],
+        ),
+        (
+            &["youtube.com", "youtu.be", "youtube-nocookie.com"],
+            &["ytimg.com", "ggpht.com", "gstatic.com", "googleusercontent.com"],
+        ),
+        (
+            &["google.com"],
+            &["gstatic.com", "googleusercontent.com", "ggpht.com", "googleapis.com"],
+        ),
+        (&["wikipedia.org"], &["wikimedia.org"]),
+        (&["reddit.com"], &["redditstatic.com", "redditmedia.com"]),
+        (&["x.com", "twitter.com"], &["twimg.com"]),
+        (&["twitch.tv"], &["ttvnw.net", "jtvnw.net"]),
+        (&["discord.com"], &["discordapp.com", "discordapp.net", "discord.gg"]),
+        (&["vk.com"], &["userapi.com", "vk-cdn.net", "vk-portal.net"]),
+        (&["stackoverflow.com", "stackexchange.com"], &["sstatic.net"]),
+        (&["steampowered.com", "steamcommunity.com"], &["steamstatic.com"]),
+        (&["microsoft.com", "live.com"], &["msecnd.net", "msftauth.net", "msauth.net"]),
+        (&["telegram.org"], &["cdn-telegram.org", "t.me"]),
+    ];
+    GROUPS
+        .iter()
+        .any(|(sites, cdns)| any_host(site, sites) && any_host(target, cdns))
 }
 impl Rules {
     fn yt(&self, site: &str) -> bool {
@@ -128,9 +176,15 @@ impl Rules {
         self.yt(site)
             && youtube(target)
             && (path.starts_with("/pagead/")
+                || path.starts_with("/ptracking")
+                || path.starts_with("/pcs/activeview")
                 || matches!(
                     path,
-                    "/api/stats/ads" | "/youtubei/v1/player/ad_break" | "/get_midroll_info"
+                    "/api/stats/ads"
+                        | "/api/stats/atr"
+                        | "/youtubei/v1/player/ad_break"
+                        | "/youtubei/v1/ad_break"
+                        | "/get_midroll_info"
                 ))
     }
     fn enabled(&self, site: &str) -> bool {
@@ -190,21 +244,8 @@ impl Rules {
         normal || (strict && active)
     }
     fn block(&self, site: &str, target: &str, context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> bool {
-        if !self.enabled(site)
-            || site == target
-            || psl::domain_str(site).unwrap_or(site) == psl::domain_str(target).unwrap_or(target)
-        {
+        if !self.enabled(site) || site == target || root_domain(site) == root_domain(target) {
             return false;
-        }
-        if self.cfg.mode == Mode::Strict
-            && matches!(
-                context,
-                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT
-                    | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
-                    | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING
-            )
-        {
-            return true;
         }
         let mut suffix = target;
         loop {
@@ -217,7 +258,25 @@ impl Rules {
                     | "adsrvr.org"
                     | "ads.yahoo.com"
                     | "adservice.google.com"
-            ) {
+                    | "2mdn.net"
+                    | "imasdk.googleapis.com"
+                    | "fundingchoicesmessages.google.com"
+                    | "moatads.com"
+                    | "amazon-adsystem.com"
+                    | "criteo.com"
+                    | "taboola.com"
+                    | "outbrain.com"
+                    | "adsystem.com"
+                    | "adform.net"
+                    | "pubmatic.com"
+                    | "rubiconproject.com"
+                    | "openx.net"
+                    | "casalemedia.com"
+                    | "smartadserver.com"
+                    | "yandexadexchange.net"
+                    | "an.yandex.ru"
+            ) || self.lists.ads.contains(suffix)
+            {
                 return true;
             }
             if self.cfg.mode != Mode::Basic
@@ -229,16 +288,26 @@ impl Rules {
                         | "hotjar.com"
                         | "clarity.ms"
                         | "scorecardresearch.com"
-                ) || self.lists.ads.contains(suffix)
-                    || self.lists.tracking.contains(suffix))
+                ) || self.lists.tracking.contains(suffix))
             {
                 return true;
             }
             let Some((_, rest)) = suffix.split_once('.') else {
-                return false;
+                break;
             };
             suffix = rest;
         }
+        if self.cfg.mode == Mode::Strict
+            && matches!(
+                context,
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT
+                    | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
+                    | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING
+            )
+        {
+            return context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING || !same_party(site, target);
+        }
+        false
     }
 }
 type Shared = Rc<RefCell<Rules>>;
@@ -582,6 +651,47 @@ fn decisions() {
     ));
     r.cfg.exceptions.insert("shop.example.co.uk".into());
     assert!(!r.block("shop.example.co.uk", "doubleclick.net", script));
+}
+
+#[test]
+fn basic_mode_blocks_youtube_ads() {
+    let mut r = Rules::default();
+    r.cfg.mode = Mode::Basic;
+    r.lists.ads.insert("ads.example.net".into());
+    let script = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT;
+    let xhr = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST;
+
+    assert!(r.block("www.youtube.com", "googleads.g.doubleclick.net", xhr));
+    assert!(r.block("www.youtube.com", "imasdk.googleapis.com", script));
+    assert!(r.block("www.youtube.com", "s0.2mdn.net", script));
+    assert!(r.block("www.youtube.com", "cdn.ads.example.net", xhr));
+    assert!(!r.block("www.youtube.com", "www.google-analytics.com", script));
+
+    assert!(r.ad_path("www.youtube.com", "www.youtube.com", "/pagead/interaction"));
+    assert!(r.ad_path("www.youtube.com", "www.youtube.com", "/ptracking"));
+    assert!(r.ad_path(
+        "www.youtube.com",
+        "www.youtube.com",
+        "/youtubei/v1/player/ad_break"
+    ));
+}
+
+#[test]
+fn strict_mode_allows_github_companion_assets() {
+    let mut r = Rules::default();
+    r.cfg.mode = Mode::Strict;
+    let script = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT;
+    let xhr = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST;
+    let ping = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING;
+
+    assert!(!r.block("github.com", "github.githubassets.com", script));
+    assert!(!r.block("github.com", "raw.githubusercontent.com", xhr));
+    assert!(!r.block("github.com", "avatars.githubusercontent.com", script));
+
+    assert!(r.block("github.com", "metrics.other.org", ping));
+    assert!(r.block("github.com", "www.google-analytics.com", script));
+    assert!(r.block("github.com", "ad.doubleclick.net", script));
+    assert!(r.block("github.com", "cdn.other.co.uk", script));
 }
 #[cfg(test)]
 pub fn verify_runtime(

@@ -193,6 +193,22 @@ impl Browser {
             ("Профили", "Открыть".into()),
             ("Автообновление", check(self.prefs.auto_update)),
             ("Обновление браузера", "Открыть".into()),
+            (
+                "Частота кадров",
+                if self.prefs.target_hz == 0 {
+                    format!("Авто ({} Гц)", self.motion.active_hz())
+                } else {
+                    format!("{} Гц", self.prefs.target_hz)
+                },
+            ),
+            (
+                "Потоки загрузки",
+                match self.prefs.valid_threads() {
+                    1 => "1 (WebView2)".into(),
+                    4 => "4 потока".into(),
+                    n => format!("{n} потоков"),
+                },
+            ),
         ]
     }
     pub fn option(&mut self, j: usize) {
@@ -310,6 +326,27 @@ impl Browser {
                 self.act(A::Panel(11));
                 return;
             }
+            29 => {
+                p.target_hz = match p.target_hz {
+                    0 => 60,
+                    60 => 120,
+                    120 => 144,
+                    144 => 240,
+                    _ => 0,
+                };
+                self.motion.sync_refresh(self.h, p.target_hz);
+            }
+            30 => {
+                let next = match p.valid_threads() {
+                    1 => 4,
+                    4 => 6,
+                    6 => 8,
+                    _ => 1,
+                };
+                p.download_threads = next;
+                self.download_threads
+                    .store(next, std::sync::atomic::Ordering::Relaxed);
+            }
             17..=23 => {
                 let d = &mut p.dock;
                 match j {
@@ -360,20 +397,38 @@ impl Browser {
         let Some(d) = self.downloads.get_mut(j) else {
             return;
         };
-        unsafe {
-            let res = if cancel {
-                d.op.Cancel()
-            } else if d.running {
-                d.op.Pause()
-            } else if d.resumable {
-                d.op.Resume()
-            } else {
-                return;
-            };
-            d.refresh();
-            if res.is_err() {
-                self.notify("Действие недоступно");
+        let mut msg: Option<String> = None;
+        match &d.kind {
+            web::DownloadKind::Multi(job) => {
+                if cancel {
+                    job.cancel();
+                } else if d.running {
+                    job.pause();
+                } else if d.resumable {
+                    if let Err(e) = job.resume() {
+                        msg = Some(e);
+                    }
+                }
+                d.refresh();
             }
+            web::DownloadKind::WebView(op) => unsafe {
+                let res = if cancel {
+                    op.Cancel()
+                } else if d.running {
+                    op.Pause()
+                } else if d.resumable {
+                    op.Resume()
+                } else {
+                    return;
+                };
+                d.refresh();
+                if res.is_err() {
+                    msg = Some("Действие недоступно".into());
+                }
+            },
+        }
+        if let Some(m) = msg {
+            self.notify(&m);
         }
     }
 }

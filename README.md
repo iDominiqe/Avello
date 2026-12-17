@@ -1,4 +1,4 @@
-# Avello Native 1.0.0
+# Avello Native 1.1.0
 
 **English** | [Русский](README.ru.md)
 
@@ -24,7 +24,7 @@
 ## Key Features
 
 - **🛡️ Avello Shield & YouTube Optimization**
-  - Built-in ad & tracker blocker with **Basic**, **Balanced** (default, caching EasyList & EasyPrivacy rules locally in `shield-v1.json`), and **Strict** modes.
+  - Built-in ad & tracker blocker with **Basic** (blocks ads including YouTube ad networks & endpoints), **Balanced** (default, caching EasyList & EasyPrivacy rules locally in `shield-v1.json`), and **Strict** (blocks third-party scripts/XHR/pings while preserving first-party companion CDNs on GitHub and major platforms).
   - Per-host exceptions, third-party cookie controls (`Network.setCookieControls`), 256-entry domain decision cache per page, and YouTube ad-blocking / `/videoplayback` fast-path on `googlevideo.com`.
 - **🔐 Password Manager & Autofill**
   - Local credential storage (`vault.dat`) encrypted per Windows user via **Windows DPAPI** (`CryptProtectData` / `CryptUnprotectData`).
@@ -33,18 +33,18 @@
   - Real-time extension management powered by native WebView2 APIs (`ICoreWebView2Profile7` / `ICoreWebView2BrowserExtension`).
   - Install from the **Chrome Web Store** (by URL or 32-character extension ID), unpacked directories (`manifest.json` MV2/MV3 + `_locales`), or `.crx` / `.zip` packages with pre-extraction ZIP path validation.
   - One-click import from **Chrome, Edge, Brave, Vivaldi, and Yandex Browser**, plus `chrome-extension://` popup and options pages (`Ctrl+Shift+E`).
-- **🎨 Design & 60 FPS Animations**
+- **🎨 Design & 60–240 Hz Animations**
   - Light and Dark themes, **6 color accents** (`Mint`, `Lilac`, `Sky`, `Peach`, `Emerald`, `Rose`), **5 procedural wallpapers**, and Windows 11 DWM rounded corners + accent borders.
-  - Smooth 60 FPS `Motion` engine for theme transitions, gliding tab indicator, address focus glow, loading shimmer, hover effects, toast slides, and drawer panels — automatically halting timers when idle or minimized for 0% idle CPU usage.
+  - High-refresh `Motion` engine auto-detecting monitor Hz (`60` / `120` / `144` / `240 Hz`) backed by cached GDI fonts, stock brushes, and a persistent `BackBuffer` — halting timers completely when idle or minimized for 0% idle CPU usage.
 - **👤 User Profiles & Guest Mode**
   - Complete per-profile data isolation under `%LOCALAPPDATA%\AvelloNative\Profiles\<id>` (WebView2 storage, tabs, preferences, bookmarks, DPAPI vault, extensions).
   - Run multiple profiles simultaneously in separate windows (`instance.lock` per profile), switch profiles from the avatar panel (`Ctrl+Shift+U`), launch directly with `--profile <id>`, or start a temporary auto-cleaned session via `--guest`.
 - **🔄 Automatic Browser Updates**
   - Background GitHub Releases check (`native-vX.Y.Z`, 24-hour cooldown) with non-blocking update banner and dedicated Updates panel (`… → Обновление браузера`).
   - Strict FIPS 180-4 SHA-256 checksum verification against GitHub asset digests, ZIP validation, transactional replacement with `.bak` rollback, and automatic relaunch into the active profile.
-- **⚡ Memory Management & Task Manager**
-  - Three sleep policies (**Balanced**, **Economy**, **Maximum**) with Windows low-memory adaptation (`85%+` memory load or `< 1 GiB` free), form/media/camera/mic protection before sleep, and per-site sleep exclusions.
-  - Built-in **Task Manager** (`Shift+Esc`) tracking memory working set and normalized CPU usage per shell and WebView2 process.
+- **⚡ Memory Management, Multi-Threaded Downloads & Task Manager**
+  - Segmented HTTP/HTTPS multi-threaded downloader (`4`/`6`/`8` parallel WinHTTP range threads for files `>= 2 MiB` with automatic WebView2 fallback, Pause/Resume/Cancel, speed & progress bar).
+  - Three sleep policies (**Balanced**, **Economy**, **Maximum**) with Windows low-memory adaptation (`85%+` memory load or `< 1 GiB` free), form/media/camera/mic protection, and one-click **Освободить RAM** working-set trim in **Task Manager** (`Shift+Esc`).
 - **🧭 Customizable Dock & Smart Address Bar**
   - Move the dock to the left, right, top, or bottom edge; drag buttons to reorder; enable compact or auto-hide mode; switch between horizontal and vertical tabs (`Ctrl+Shift+Y`); and hover tabs for live in-memory previews.
   - Search open tabs, bookmarks, and local history (`500` unique URLs) directly from `Ctrl+L`, with optional opt-in Google Search suggestions.

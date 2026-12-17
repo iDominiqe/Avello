@@ -2,6 +2,8 @@ use super::*;
 use design::{ease_out_back, progress, progress_ms};
 use landscape::mix;
 
+use std::collections::HashMap;
+
 pub unsafe fn font(sz: i32, weight: i32, family: &str) -> HFONT {
     CreateFontW(
         -sz,
@@ -19,6 +21,98 @@ pub unsafe fn font(sz: i32, weight: i32, family: &str) -> HFONT {
         0,
         wide(family).as_ptr(),
     )
+}
+
+thread_local! {
+    static FONT_CACHE: RefCell<HashMap<(i32, i32, bool), HFONT>> = RefCell::new(HashMap::new());
+}
+
+pub unsafe fn cached_font(sz: i32, weight: i32, icon: bool) -> HFONT {
+    FONT_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if let Some(&f) = map.get(&(sz, weight, icon)) {
+            return f;
+        }
+        if map.len() > 96 {
+            for (_, f) in map.drain() {
+                DeleteObject(f);
+            }
+        }
+        let f = font(sz, weight, if icon { "Segoe MDL2 Assets" } else { "Segoe UI" });
+        map.insert((sz, weight, icon), f);
+        f
+    })
+}
+
+pub unsafe fn clear_font_cache() {
+    FONT_CACHE.with(|cache| {
+        for (_, f) in cache.borrow_mut().drain() {
+            DeleteObject(f);
+        }
+    });
+}
+
+#[derive(Default)]
+pub struct BackBuffer {
+    dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    w: i32,
+    h: i32,
+}
+
+impl BackBuffer {
+    pub unsafe fn ensure(&mut self, out: HDC, w: i32, h: i32) -> Option<HDC> {
+        let w = w.max(1);
+        let h = h.max(1);
+        if self.dc.is_null() {
+            let dc = CreateCompatibleDC(out);
+            if dc.is_null() {
+                return None;
+            }
+            self.dc = dc;
+        }
+        if self.bmp.is_null() || self.w != w || self.h != h {
+            if !self.bmp.is_null() {
+                SelectObject(self.dc, self.old);
+                DeleteObject(self.bmp);
+                self.bmp = null_mut();
+                self.old = null_mut();
+            }
+            let bmp = CreateCompatibleBitmap(out, w, h);
+            if bmp.is_null() {
+                return None;
+            }
+            self.old = SelectObject(self.dc, bmp);
+            self.bmp = bmp;
+            self.w = w;
+            self.h = h;
+        }
+        Some(self.dc)
+    }
+
+    pub unsafe fn release(&mut self) {
+        if !self.dc.is_null() {
+            if !self.bmp.is_null() {
+                SelectObject(self.dc, self.old);
+                DeleteObject(self.bmp);
+                self.bmp = null_mut();
+                self.old = null_mut();
+            }
+            DeleteDC(self.dc);
+            self.dc = null_mut();
+        }
+        self.w = 0;
+        self.h = 0;
+    }
+}
+
+impl Drop for BackBuffer {
+    fn drop(&mut self) {
+        unsafe {
+            self.release();
+        }
+    }
 }
 struct Canvas {
     dc: HDC,
@@ -53,17 +147,17 @@ impl Canvas {
     }
     fn fill(&self, r: R, rad: i32, col: u32) {
         unsafe {
-            let b = CreateSolidBrush(rgb(col));
-            let old = SelectObject(self.dc, b);
+            let b = GetStockObject(DC_BRUSH);
+            SetDCBrushColor(self.dc, rgb(col));
             let rr = self.rect(r);
             let d = self.p(rad * 2);
             if rad == 0 {
                 FillRect(self.dc, &rr, b);
             } else {
+                let old = SelectObject(self.dc, b);
                 RoundRect(self.dc, rr.left, rr.top, rr.right, rr.bottom, d, d);
+                SelectObject(self.dc, old);
             }
-            SelectObject(self.dc, old);
-            DeleteObject(b);
         }
     }
     fn card(&self, r: R, rad: i32, fill: u32, border: u32) {
@@ -78,15 +172,7 @@ impl Canvas {
     }
     fn text(&self, r: R, s: &str, size: i32, col: u32, weight: i32, center: bool) {
         unsafe {
-            let f = font(
-                self.p(size),
-                weight,
-                if weight == 0 {
-                    "Segoe MDL2 Assets"
-                } else {
-                    "Segoe UI"
-                },
-            );
+            let f = cached_font(self.p(size), weight, weight == 0);
             let prev = SelectObject(self.dc, f);
             SetTextColor(self.dc, rgb(col));
             let mut rr = self.rect(r);
@@ -102,7 +188,6 @@ impl Canvas {
                     | if center { DT_CENTER } else { 0 },
             );
             SelectObject(self.dc, prev);
-            DeleteObject(f);
         }
     }
     fn icon(&self, r: R, s: &str, size: i32, col: u32) {
@@ -147,14 +232,11 @@ impl Browser {
         if w < 1 || h < 1 {
             return;
         }
-        let dc = CreateCompatibleDC(out);
-        let bitmap = CreateCompatibleBitmap(
-            out,
-            (dirty.right - dirty.left).max(1),
-            (dirty.bottom - dirty.top).max(1),
-        );
-        let old = SelectObject(dc, bitmap);
-        SetViewportOrgEx(dc, -dirty.left, -dirty.top, null_mut());
+        let bw = self.px(w).max(1);
+        let bh = self.px(h).max(1);
+        let Some(dc) = self.paint_buf.ensure(out, bw, bh) else {
+            return;
+        };
         SetBkMode(dc, TRANSPARENT as i32);
         SelectObject(dc, GetStockObject(NULL_PEN));
         let design::Colors {
@@ -597,7 +679,7 @@ impl Browser {
             } else if self.panel == 7 {
                 shield.len()
             } else if self.panel == 6 {
-                3 + self.tabs.len()
+                4 + self.tabs.len()
             } else if self.panel == 4 {
                 self.downloads.len()
             } else if self.panel == 5 {
@@ -1167,8 +1249,29 @@ impl Browser {
                             500,
                             false,
                         );
+                    } else if i == 3 {
+                        let a = A::TrimRam;
+                        c.hit(row, a);
+                        c.fill(
+                            row,
+                            10,
+                            if self.hover == a {
+                                mix(surf, accent, 0.22)
+                            } else {
+                                mix(field, accent, 0.14)
+                            },
+                        );
+                        c.icon(R(70, y + 4, 28, 31), "\u{e9d9}", 14, accent);
+                        c.text(
+                            R(100, y, 184 + extra, 39),
+                            "Освободить RAM",
+                            13,
+                            ink,
+                            600,
+                            false,
+                        );
                     } else {
-                        let j = i - 3;
+                        let j = i - 4;
                         let tab = &self.tabs[j];
                         let action = A::Select(j);
                         c.hit(row, action);
@@ -1247,6 +1350,13 @@ impl Browser {
                         false,
                     );
                     if d.running || d.resumable {
+                        if d.progress > 0.0 {
+                            c.fill(R(68, y + 35, 220 + extra, 3), 1, surf);
+                            let fw = ((220 + extra) as f32 * d.progress.clamp(0.0, 1.0)).round() as i32;
+                            if fw > 0 {
+                                c.fill(R(68, y + 35, fw, 3), 1, accent);
+                            }
+                        }
                         c.btn(
                             R(222 + extra, y + 3, 32, 32),
                             if d.running { "\u{e769}" } else { "\u{e768}" },
@@ -1496,9 +1606,6 @@ impl Browser {
             dirty.top,
             SRCCOPY,
         );
-        SelectObject(dc, old);
-        DeleteObject(bitmap);
-        DeleteDC(dc);
         if self.first.elapsed().as_secs() < 5 && self.minute == 61 {
             let _ = std::fs::write(
                 path().join("first-paint.txt"),

@@ -196,6 +196,51 @@ pub unsafe fn menu_event(h: HWND, m: u32, l: isize) -> bool {
     true
 }
 
+#[link(name = "winmm")]
+extern "system" {
+    fn timeBeginPeriod(uPeriod: u32) -> u32;
+    fn timeEndPeriod(uPeriod: u32) -> u32;
+}
+
+pub fn detect_refresh_hz(h: HWND) -> u32 {
+    unsafe {
+        if h.is_null() {
+            return 60;
+        }
+        let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        if mon.is_null() {
+            return 60;
+        }
+        let mut mi = MONITORINFOEXW::default();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(mon, &mut mi as *mut _ as *mut MONITORINFO) == 0 {
+            return 60;
+        }
+        let mut dm = DEVMODEW {
+            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        if EnumDisplaySettingsW(mi.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) != 0
+            && (30..=480).contains(&dm.dmDisplayFrequency)
+        {
+            return dm.dmDisplayFrequency;
+        }
+    }
+    60
+}
+
+pub fn effective_hz(detected: u32, target: u32) -> u32 {
+    if target == 0 {
+        detected.clamp(60, 240)
+    } else {
+        target.clamp(60, 240)
+    }
+}
+
+pub fn frame_interval_ms(hz: u32) -> u32 {
+    (1000 / hz.max(60)).clamp(4, 16)
+}
+
 #[derive(Default)]
 pub struct Motion {
     pub panel: Option<Instant>,
@@ -208,6 +253,20 @@ pub struct Motion {
     pub toast: Option<Instant>,
     pub theme: Option<(Instant, Colors)>,
     pub loading: Option<Instant>,
+    pub monitor_hz: u32,
+    pub target_hz: u32,
+    high_res: bool,
+    timer_active: bool,
+}
+impl Drop for Motion {
+    fn drop(&mut self) {
+        if self.high_res {
+            self.high_res = false;
+            unsafe {
+                timeEndPeriod(1);
+            }
+        }
+    }
 }
 #[cfg(test)]
 pub fn ease(t: f32) -> f32 {
@@ -231,11 +290,46 @@ pub fn progress_ms(t: Option<Instant>, ms: f32) -> f32 {
     })
 }
 impl Motion {
-    pub fn ensure_timer(&self, h: HWND, enabled: bool) {
-        if enabled {
+    pub fn active_hz(&self) -> u32 {
+        effective_hz(self.monitor_hz.max(60), self.target_hz)
+    }
+    pub fn sync_refresh(&mut self, h: HWND, target_hz: u32) {
+        let detected = detect_refresh_hz(h);
+        let changed = self.monitor_hz != detected || self.target_hz != target_hz;
+        self.monitor_hz = detected;
+        self.target_hz = target_hz;
+        if changed && self.timer_active && !h.is_null() {
+            self.ensure_timer(h, true);
+        }
+    }
+    pub fn stop_timer(&mut self, h: HWND) {
+        if !h.is_null() {
             unsafe {
-                SetTimer(h, 2, 16, None);
+                KillTimer(h, 2);
             }
+        }
+        self.timer_active = false;
+        if self.high_res {
+            self.high_res = false;
+            unsafe {
+                timeEndPeriod(1);
+            }
+        }
+    }
+    pub fn ensure_timer(&mut self, h: HWND, enabled: bool) {
+        if enabled && !h.is_null() {
+            let interval = frame_interval_ms(self.active_hz());
+            unsafe {
+                if interval < 15 && !self.high_res {
+                    timeBeginPeriod(1);
+                    self.high_res = true;
+                } else if interval >= 15 && self.high_res {
+                    timeEndPeriod(1);
+                    self.high_res = false;
+                }
+                SetTimer(h, 2, interval, None);
+            }
+            self.timer_active = true;
         }
     }
     pub fn start(&mut self, h: HWND, enabled: bool, panel: bool) {
@@ -334,7 +428,7 @@ impl Browser {
     pub unsafe fn animate_frame(&mut self) {
         if IsIconic(self.h) != 0 || !self.prefs.motion {
             self.motion.clear_all();
-            KillTimer(self.h, 2);
+            self.motion.stop_timer(self.h);
             return;
         }
         let full_w = (self.w as f32 * self.scale).ceil() as i32;
@@ -410,7 +504,7 @@ impl Browser {
             && self.motion.loading.is_none()
             && !toast_exit
         {
-            KillTimer(self.h, 2);
+            self.motion.stop_timer(self.h);
         }
     }
 }
@@ -464,5 +558,17 @@ mod tests {
         assert!((ease_out_quart(1.) - 1.).abs() < 1e-6);
         assert!((ease_out_back(0.) - 0.).abs() < 1e-5);
         assert!((ease_out_back(1.) - 1.).abs() < 1e-5);
+    }
+    #[test]
+    fn refresh_rates_and_intervals() {
+        assert_eq!(effective_hz(60, 0), 60);
+        assert_eq!(effective_hz(144, 0), 144);
+        assert_eq!(effective_hz(360, 0), 240);
+        assert_eq!(effective_hz(60, 120), 120);
+        assert_eq!(effective_hz(144, 240), 240);
+        assert_eq!(frame_interval_ms(60), 16);
+        assert_eq!(frame_interval_ms(120), 8);
+        assert_eq!(frame_interval_ms(144), 6);
+        assert_eq!(frame_interval_ms(240), 4);
     }
 }

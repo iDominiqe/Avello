@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.1.0] — High Refresh Rate, Performance, Multi-Threaded Downloads & Shield Refinement
+
+### Added & Improved
+
+- **High Refresh Rate Animations (60–240 Hz)**
+  - Automatic monitor refresh rate detection via `EnumDisplaySettingsW` (`WM_DISPLAYCHANGE` and `WM_DPICHANGED` aware) plus a **Частота кадров** selector in Settings (`Auto`, `60 Hz`, `120 Hz`, `144 Hz`, `240 Hz`).
+  - Uses temporary `timeBeginPeriod(1)` only while animations above 60 Hz are active and restores the standard Windows timer period immediately when idle or minimized.
+- **GDI Rendering & RAM Optimization**
+  - Added reusable `BackBuffer` and `FontCache` (`cached_font`) plus stock `DC_BRUSH` fills in `paint.rs`, eliminating per-frame bitmap, DC, brush, and font allocations during 120–240 FPS redraws.
+  - Added one-click **Освободить RAM** button in Task Manager (`Shift+Esc`) to release GDI buffers, clear cached previews/wallpapers, suspend eligible background tabs, and trim the process working set (`SetProcessWorkingSetSize`).
+  - Automatically releases `BackBuffer`, wallpaper memory, and trims the working set on window minimize and tab discard.
+- **Multi-Threaded Segmented Downloads (`src/downloads.rs`)**
+  - Intercepts HTTP/HTTPS downloads `>= 2 MiB` via `ICoreWebView2DownloadStartingEventArgs::GetDeferral`, probes `206 Partial Content` byte-range support over WinHTTP (passing WebView2 cookies), and splits supported downloads across configurable parallel worker threads (`4`, `6`, `8`, or `1` WebView2 fallback in Settings → **Потоки загрузки**).
+  - Supports Pause, Resume, Cancel, live MB/s speed, thread count, progress bar rendering in the Downloads panel (`Ctrl+J`), `.avpart` cleanup on cancel, and seamless fallback to WebView2 when ranges are unsupported.
+- **Avello Shield Refinement (`src/shield.rs` & `src/youtube.js`)**
+  - **Basic mode** now actively blocks YouTube ad endpoints (`/pagead/`, `/ptracking`, `/pcs/activeview`, `/api/stats/ads`, `/api/stats/atr`, `/youtubei/v1/player/ad_break`), built-in ad networks, and EasyList ad domains while keeping analytics/trackers untouched.
+  - **Strict mode** now preserves first-party companion CDN scripts and XHR requests (`githubassets.com`, `githubusercontent.com`, `ytimg.com`, `ggpht.com`, `wikimedia.org`, `redditstatic.com`, `twimg.com`, `ttvnw.net`, `userapi.com`, etc.) so essential UI elements on GitHub and major platforms stay functional while third-party scripts, trackers, and beacons remain blocked.
+  - Enhanced YouTube script (`youtube.js`) hides updated ad overlay containers and mutes/fast-forwards unskippable `.ad-showing` / `.ad-interrupting` video slots while restoring user mute/playback rate afterward.
+
 ## [1.0.0] — Avello Native Stable Release (Windows x64)
 
 Avello Native 1.0.0 completes the native Rust + Win32 + WebView2 browser roadmap, bringing built-in password management, Chromium extension support, custom user profiles, automatic updates with SHA-256 verification, a refreshed 60 FPS animated UI, and ad/tracker blocking.

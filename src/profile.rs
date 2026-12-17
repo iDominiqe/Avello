@@ -69,8 +69,16 @@ pub struct Prefs {
     pub glass: bool,
     pub wallpaper: usize,
     pub auto_update: bool,
+    pub target_hz: u32,
+    pub download_threads: usize,
 }
 impl Prefs {
+    pub fn valid_threads(&self) -> usize {
+        match self.download_threads {
+            1 | 4 | 6 | 8 => self.download_threads,
+            _ => 6,
+        }
+    }
     pub fn delay(&self) -> u64 {
         match self.sleep_minutes {
             1 | 5 | 15 | 30 => self.sleep_minutes,
@@ -102,6 +110,8 @@ impl Default for Prefs {
             glass: true,
             wallpaper: 0,
             auto_update: true,
+            target_hz: 0,
+            download_threads: 6,
         }
     }
 }
@@ -135,6 +145,10 @@ impl Profile {
         data.prefs.wallpaper %= landscape::WALLPAPERS;
         data.prefs.engine %= ENGINES.len();
         data.prefs.zoom = data.prefs.zoom.clamp(5, 20);
+        if !matches!(data.prefs.target_hz, 0 | 60 | 120 | 144 | 240) {
+            data.prefs.target_hz = 0;
+        }
+        data.prefs.download_threads = data.prefs.valid_threads();
         data.history.retain(|(_, s)| safe_url(s));
         data.history.truncate(500);
         data

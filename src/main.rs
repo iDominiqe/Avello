@@ -1,4 +1,9 @@
 #![windows_subsystem = "windows"]
+mod actions;
+mod design;
+mod profile;
+mod web;
+use profile::*;
 mod landscape;
 mod paint;
 use raw_window_handle::*;
@@ -31,12 +36,18 @@ fn rgb(c: u32) -> u32 {
     (c >> 16) | (c & 0xff00) | ((c & 255) << 16)
 }
 fn path() -> PathBuf {
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("AvelloNative")
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join(
+        if std::env::args().any(|s| s == "--test-profile") {
+            "AvelloNative-QA02"
+        } else {
+            "AvelloNative"
+        },
+    )
 }
 fn allowed(s: &str) -> bool {
     url::Url::parse(s).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
 }
-fn resolve(s: &str) -> String {
+fn resolve(s: &str, engine: usize) -> String {
     let s = s.trim();
     if allowed(s) {
         return s.into();
@@ -62,7 +73,8 @@ fn resolve(s: &str) -> String {
         }
     }
     format!(
-        "https://www.google.com/search?{}",
+        "{}{}",
+        ENGINES[engine].1,
         url::form_urlencoded::Serializer::new(String::new())
             .append_pair("q", s)
             .finish()
@@ -115,6 +127,12 @@ enum A {
     Item(usize),
     Zoom(i32),
     Drag,
+    Menu(Option<usize>),
+    Undo,
+    Pin(usize),
+    Duplicate(usize),
+    Option(usize),
+    Download(usize, bool),
 }
 enum Event {
     Act(A),
@@ -127,6 +145,10 @@ enum Event {
     Blur,
     Scroll(i32),
     Tick,
+    Favicon(u64),
+    Icon(u64, String, web::Icon),
+    Download(ICoreWebView2DownloadOperation),
+    DropTab(usize, usize),
 }
 thread_local! {
  static QUEUE:RefCell<VecDeque<Event>>=RefCell::new(VecDeque::new());
@@ -145,6 +167,9 @@ fn shortcut(key: u32) -> A {
     if ctrl {
         match key {
             76 => A::Focus,
+            84 if shift => A::Undo,
+            74 => A::Panel(4),
+            188 => A::Panel(5),
             84 => A::New,
             87 => A::Close(usize::MAX),
             82 => A::Reload,
@@ -173,6 +198,8 @@ struct Tab {
     url: String,
     web: Option<WebView>,
     busy: bool,
+    pinned: bool,
+    icon: Option<web::Icon>,
     zoom: i32,
 }
 impl Tab {
@@ -183,6 +210,8 @@ impl Tab {
             url: String::new(),
             web: None,
             busy: false,
+            pinned: false,
+            icon: None,
             zoom: 10,
         }
     }
@@ -192,7 +221,7 @@ struct Browser {
     h: HWND,
     edit: HWND,
     font: HFONT,
-    brush: HBRUSH,
+    motion: design::Motion,
     scale: f32,
     w: i32,
     hgt: i32,
@@ -205,7 +234,11 @@ struct Browser {
     hover: A,
     panel: u8,
     offset: usize,
-    light: bool,
+    prefs: Prefs,
+    dirty: bool,
+    closed: VecDeque<(Saved, usize)>,
+    downloads: Vec<web::Download>,
+    drag: Option<usize>,
     history: Links,
     marks: Links,
     scene: Vec<u32>,
@@ -312,10 +345,21 @@ impl Browser {
         if i != self.active {
             if let Some(v) = &self.current().web {
                 let _ = v.set_visible(false);
-                let _ = v.set_memory_usage_level(wry::MemoryUsageLevel::Low);
+                if self.prefs.saver {
+                    let _ = v.set_memory_usage_level(wry::MemoryUsageLevel::Low);
+                }
             }
         }
+        if self.active != i {
+            self.motion.start(self.h, self.prefs.motion, false)
+        }
         self.active = i;
+        if self.current().web.is_none() && allowed(&self.current().url) {
+            let url = self.current().url.clone();
+            self.address();
+            self.navigate(url);
+            return;
+        }
         self.layout(true);
         self.address();
         if let Some(v) = &self.current().web {
@@ -326,7 +370,10 @@ impl Browser {
     }
     fn new_tab(&mut self) {
         self.next += 1;
-        self.tabs.push(Tab::blank(self.next));
+        self.tabs.push(Tab {
+            zoom: self.prefs.zoom,
+            ..Tab::blank(self.next)
+        });
         self.activate(self.tabs.len() - 1);
     }
     fn navigate(&mut self, url: String) {
@@ -406,37 +453,61 @@ impl Browser {
                 &mut token,
             );
         }
-        self.tabs[self.active] = Tab {
-            id,
-            url,
-            title: "Загрузка…".into(),
-            web: Some(view),
-            busy: true,
-            zoom: 10,
-        };
+        web::attach(&view, h, id);
+        let t = &mut self.tabs[self.active];
+        t.url = url;
+        t.busy = true;
+        if t.zoom != 10 {
+            let _ = view.zoom(t.zoom as f64 / 10.);
+        }
+        t.web = Some(view);
         self.activate(self.active);
     }
 
     fn theme(&mut self) {
         unsafe {
-            if !self.brush.is_null() {
-                DeleteObject(self.brush);
-            }
-            self.brush = CreateSolidBrush(rgb(self.field()));
-            let dark = (!self.light) as i32;
+            design::set_theme(&self.prefs);
+            let dark = (!self.prefs.light) as i32;
             DwmSetWindowAttribute(self.h, 20, &dark as *const _ as _, 4);
             InvalidateRect(self.edit, null(), 1);
         }
     }
     fn field(&self) -> u32 {
-        if self.light {
-            0xffffff
-        } else {
-            0x242939
-        }
+        design::colors(&self.prefs).field
     }
     fn handle(&mut self, e: Event) {
+        if matches!(
+            e,
+            Event::Act(_)
+                | Event::Open(_)
+                | Event::DropTab(..)
+                | Event::Source(_)
+                | Event::Title(..)
+                | Event::Busy(..)
+        ) {
+            self.dirty = true
+        }
         match e {
+            Event::DropTab(i, j) => reorder(&mut self.tabs, &mut self.active, i, j),
+            Event::Download(op) => {
+                self.downloads.insert(0, web::Download::new(op));
+                self.notify("Загрузка начата   ·   Ctrl + J");
+            }
+            Event::Favicon(id) => {
+                if self.prefs.icons {
+                    if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
+                        web::request_icon(t, self.h)
+                    }
+                }
+                return;
+            }
+            Event::Icon(id, url, icon) => {
+                if self.prefs.icons {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id && t.url == url) {
+                        t.icon = Some(icon)
+                    }
+                }
+            }
             Event::Act(a) => self.act(a),
             Event::Open(u) => {
                 self.new_tab();
@@ -451,6 +522,8 @@ impl Browser {
                 let len = match self.panel {
                     0 => return,
                     3 => self.tabs.len(),
+                    4 => self.downloads.len(),
+                    5 => self.options().len(),
                     _ => self.items().len(),
                 };
                 let limit = len.saturating_sub(((self.hgt - 158) / 44).max(1) as usize);
@@ -465,6 +538,18 @@ impl Browser {
             }
             Event::Resize => self.layout(false),
             Event::Tick => {
+                self.save();
+                let mut changed = false;
+                for d in &mut self.downloads {
+                    if d.running || d.resumable {
+                        let was = d.status.clone();
+                        d.refresh();
+                        changed |= was != d.status;
+                    }
+                }
+                if changed && self.panel == 4 {
+                    self.redraw()
+                }
                 let mut st = SYSTEMTIME::default();
                 unsafe {
                     GetLocalTime(&mut st);
@@ -483,17 +568,30 @@ impl Browser {
                 };
                 let t = &mut self.tabs[i];
                 if let Event::Title(_, s) = e {
+                    if let Some((name, _)) = self.history.iter_mut().find(|(_, url)| url == &t.url)
+                    {
+                        if self.prefs.history {
+                            *name = s.clone()
+                        }
+                    }
                     t.title = s
                 } else {
                     if let Event::Busy(_, busy) = e {
                         t.busy = busy;
                     }
                     if let Some(url) = t.web.as_ref().and_then(|v| v.url().ok()) {
+                        if url == "about:blank" && t.busy && allowed(&t.url) {
+                            return;
+                        }
+                        if t.url != url {
+                            t.icon = None
+                        }
                         t.url = url;
-                        if matches!(e, Event::Busy(_, false)) && allowed(&t.url) {
-                            self.history.retain(|(_, s)| s != &t.url);
-                            self.history.insert(0, (t.title.clone(), t.url.clone()));
-                            self.history.truncate(100);
+                        if matches!(e, Event::Busy(_, false)) {
+                            self.remember(i);
+                            if self.prefs.icons {
+                                web::request_icon(&self.tabs[i], self.h)
+                            }
                         }
                         if self.active == i && unsafe { GetFocus() } != self.edit {
                             self.address();
@@ -507,6 +605,33 @@ impl Browser {
     fn act(&mut self, a: A) {
         let i = self.active;
         match a {
+            A::Option(j) => self.option(j),
+            A::Menu(tab) => self.menu(tab),
+            A::Download(j, cancel) => self.download_action(j, cancel),
+            A::Pin(j) => {
+                if let Some(t) = self.tabs.get_mut(j) {
+                    t.pinned = !t.pinned;
+                    let boundary = self
+                        .tabs
+                        .iter()
+                        .enumerate()
+                        .filter(|(k, t)| *k != j && t.pinned)
+                        .count();
+                    reorder(&mut self.tabs, &mut self.active, j, boundary)
+                }
+            }
+            A::Duplicate(j) => {
+                if let Some(t) = self.tabs.get(j) {
+                    self.insert_saved(Saved::of(t), j + 1)
+                }
+            }
+            A::Undo => {
+                if let Some((tab, j)) = self.closed.pop_back() {
+                    self.insert_saved(tab, j)
+                } else {
+                    self.notify("Нет закрытых вкладок")
+                }
+            }
             A::New => {
                 self.new_tab();
                 self.act(A::Focus)
@@ -520,10 +645,20 @@ impl Browser {
                 if j >= self.tabs.len() {
                     return;
                 }
+                let closed = Saved::of(&self.tabs[j]);
+                if !closed.url.is_empty() {
+                    self.closed.push_back((closed, j));
+                    if self.closed.len() > 25 {
+                        self.closed.pop_front();
+                    }
+                }
                 self.tabs.remove(j);
                 if self.tabs.is_empty() {
                     self.next += 1;
-                    self.tabs.push(Tab::blank(self.next));
+                    self.tabs.push(Tab {
+                        zoom: self.prefs.zoom,
+                        ..Tab::blank(self.next)
+                    });
                 }
                 self.active = if j < i {
                     i - 1
@@ -543,12 +678,17 @@ impl Browser {
             }
             A::Home => {
                 self.next += 1;
-                self.tabs[i] = Tab::blank(self.next);
+                self.tabs[i] = Tab {
+                    pinned: self.tabs[i].pinned,
+                    zoom: self.prefs.zoom,
+                    ..Tab::blank(self.next)
+                };
                 self.activate(i);
             }
             A::Focus => unsafe {
                 SetFocus(self.edit);
                 SendMessageW(self.edit, EM_SETSEL, 0, -1);
+                InvalidateRect(self.edit, null(), 0);
             },
             A::Escape => {
                 self.address();
@@ -564,7 +704,7 @@ impl Browser {
                 let n = GetWindowTextW(self.edit, buf.as_mut_ptr(), buf.len() as i32);
                 let s = String::from_utf16_lossy(&buf[..n as usize]);
                 if !s.trim().is_empty() {
-                    self.navigate(resolve(&s))
+                    self.navigate(resolve(&s, self.prefs.engine))
                 }
             },
             A::Min => unsafe {
@@ -584,11 +724,18 @@ impl Browser {
                 PostQuitMessage(0);
             },
             A::Theme => {
-                self.light = !self.light;
+                self.prefs.light = !self.prefs.light;
                 self.theme();
             }
             A::Panel(p) => {
+                if p == 4 {
+                    for d in &mut self.downloads {
+                        d.refresh()
+                    }
+                }
                 self.panel = if self.panel == p { 0 } else { p };
+                self.motion
+                    .start(self.h, self.prefs.motion && self.panel != 0, true);
                 self.offset = 0;
                 self.layout(false);
             }
@@ -604,12 +751,7 @@ impl Browser {
                     self.marks.insert(0, (self.current().title.clone(), u));
                     self.notify("Добавлено в закладки")
                 }
-                if std::fs::write(
-                    path().join("bookmarks.json"),
-                    serde_json::to_vec(&self.marks).unwrap(),
-                )
-                .is_err()
-                {
+                if write_json("bookmarks.json", &self.marks).is_err() {
                     self.notify("Ошибка записи закладок")
                 }
             }
@@ -746,23 +888,62 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             APP.with(|a| {
                 if let Ok(mut a) = a.try_borrow_mut() {
                     if let Some(b) = a.as_mut() {
-                        b.paint(dc);
+                        b.paint(dc, ps.rcPaint);
                     }
                 }
             });
             EndPaint(h, &ps);
             return 0;
         }
-        WM_CTLCOLOREDIT => {
-            if let Some(br) = APP.with(|a| {
-                let a = a.try_borrow().ok()?;
-                let b = a.as_ref()?;
-                SetTextColor(w as _, rgb(if b.light { 0x192338 } else { 0xf1f4ff }));
-                SetBkColor(w as _, rgb(b.field()));
-                Some(b.brush)
-            }) {
-                return br as isize;
+        WM_CTLCOLOREDIT if l != 0 => return design::edit_color(w as HDC),
+        WM_MEASUREITEM | WM_DRAWITEM if w == 0 && l != 0 => {
+            if design::menu_event(h, m, l) {
+                return 1;
             }
+        }
+        WM_RBUTTONUP => {
+            let tab = APP.with(|a| {
+                a.try_borrow().ok().and_then(|b| {
+                    b.as_ref().and_then(|b| match b.at(x, y) {
+                        A::Select(j) | A::Close(j) => Some(j),
+                        _ => None,
+                    })
+                })
+            });
+            if tab.is_some() {
+                send(h, Event::Act(A::Menu(tab)))
+            }
+            return 0;
+        }
+        WM_LBUTTONUP => {
+            let drag = APP.with(|a| {
+                a.try_borrow_mut().ok().and_then(|mut b| {
+                    let b = b.as_mut()?;
+                    let i = b.drag.take()?;
+                    let j = match b.at(x, y) {
+                        A::Select(j) | A::Close(j) => j,
+                        _ => i,
+                    };
+                    Some((i, j))
+                })
+            });
+            if let Some((i, j)) = drag {
+                ReleaseCapture();
+                if i != j {
+                    send(h, Event::DropTab(i, j))
+                }
+                InvalidateRect(h, null(), 0);
+            }
+            return 0;
+        }
+        WM_CAPTURECHANGED => {
+            APP.with(|a| {
+                if let Ok(mut b) = a.try_borrow_mut() {
+                    if let Some(b) = b.as_mut() {
+                        b.drag = None;
+                    }
+                }
+            });
         }
         WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
             let a = APP.with(|a| {
@@ -777,6 +958,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 }
             } else {
                 SetFocus(h);
+                if let A::Select(i) = a {
+                    if APP.with(|a| a.borrow().as_ref().is_some_and(|b| y < b.px(48))) {
+                        SetCapture(h);
+                        APP.with(|a| {
+                            if let Some(b) = a.borrow_mut().as_mut() {
+                                b.drag = Some(i)
+                            }
+                        });
+                    }
+                }
                 send(h, Event::Act(a));
             }
             return 0;
@@ -794,6 +985,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
         }
         0x2a3 => {
             send(h, Event::Hover(-1, -1));
+            return 0;
+        }
+        WM_TIMER if w == 2 => {
+            APP.with(|a| {
+                if let Ok(mut state) = a.try_borrow_mut() {
+                    if let Some(b) = state.as_mut() {
+                        b.animate_frame()
+                    }
+                }
+            });
             return 0;
         }
         WM_TIMER => {
@@ -817,6 +1018,22 @@ fn main() {
         if std::fs::create_dir_all(path()).is_err() {
             return;
         }
+        use std::os::windows::fs::OpenOptionsExt;
+        let Ok(_lock) = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .share_mode(0)
+            .open(path().join("instance.lock"))
+        else {
+            MessageBoxW(
+                null_mut(),
+                wide("Профиль уже открыт или недоступен.").as_ptr(),
+                wide("Avello Native").as_ptr(),
+                MB_OK,
+            );
+            return;
+        };
         let instance = GetModuleHandleW(null());
         let cls = wide("AvelloNativeFrame");
         let class = WNDCLASSW {
@@ -869,27 +1086,40 @@ fn main() {
             .ok()
             .and_then(|d| serde_json::from_slice(&d).ok())
             .unwrap_or_default();
+        let mut profile = Profile::load();
+        let (mut tabs, active) = profile.restore();
+        let next = tabs.iter().map(|t| t.id).max().unwrap_or(1);
+        for t in &mut tabs {
+            if t.url.is_empty() {
+                t.zoom = profile.prefs.zoom
+            }
+        }
         let mut b = Browser {
             h,
             edit,
             font: null_mut(),
-            brush: null_mut(),
+            motion: Default::default(),
             scale: 1.,
             w: 0,
             hgt: 0,
             area: R::default(),
-            tabs: vec![Tab::blank(1)],
-            active: 0,
-            next: 1,
+            tabs,
+            active,
+            next,
             context: WebContext::new(Some(path().join("WebView"))),
             regions: vec![],
             hover: A::None,
             panel: 0,
             offset: 0,
-            light: false,
-            history: vec![],
+            scene: landscape::wallpaper(profile.prefs.wallpaper),
+            prefs: profile.prefs,
+            dirty: false,
+            closed: VecDeque::new(),
+            downloads: vec![],
+            drag: None,
+            history: profile.history,
             marks,
-            scene: landscape::scene(),
+
             message: String::new(),
             until: None,
             minute: 61,
@@ -902,6 +1132,8 @@ fn main() {
         SetTimer(h, 1, 1000, None);
         if let Some(u) = std::env::args().nth(1).filter(|s| allowed(s)) {
             send(h, Event::Open(u))
+        } else {
+            send(h, Event::Act(A::Select(active)))
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -928,12 +1160,13 @@ fn main() {
                 });
             }
         }
-        let b = APP.with(|a| a.borrow_mut().take()).unwrap();
-        let (font, brush) = (b.font, b.brush);
+        let mut b = APP.with(|a| a.borrow_mut().take()).unwrap();
+        b.save();
+        let font = b.font;
         drop(b);
         DestroyWindow(h);
         DeleteObject(font);
-        DeleteObject(brush);
+
         CoUninitialize();
     }
 }
@@ -942,9 +1175,9 @@ mod tests {
     use super::*;
     #[test]
     fn addresses() {
-        assert_eq!(resolve("example.org"), "https://example.org");
-        assert_eq!(resolve("localhost:8080"), "http://localhost:8080");
-        assert!(resolve("погода сегодня").contains("search?q="));
+        assert_eq!(resolve("example.org", 0), "https://example.org");
+        assert_eq!(resolve("localhost:8080", 0), "http://localhost:8080");
+        assert!(resolve("погода сегодня", 0).contains("search?q="));
         assert!(!allowed("javascript:alert(1)"));
         assert!(!allowed("file:///c:/"));
     }

@@ -1,5 +1,5 @@
 //! A deterministic, cached landscape. Colours here are packed RGB for a top-down DIB.
-fn mix(a: u32, b: u32, t: f32) -> u32 {
+pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     let t = (t.clamp(0., 1.) * 256.) as u32;
     let channel = |s: u32| ((((a >> s) & 255) * (256 - t) + ((b >> s) & 255) * t) >> 8) << s;
     channel(16) | channel(8) | channel(0)
@@ -120,4 +120,22 @@ fn pine(buf: &mut [u32], x: usize, y: usize, h: usize, c: u32, seed: &mut u32) {
         let r = (j as f32 * (0.06 + rand(seed) * 0.10)) as usize;
         buf[yy * W + x.saturating_sub(r)..yy * W + (x + r + 1).min(W)].fill(c);
     }
+}
+pub fn wallpaper(index: usize) -> Vec<u32> {
+    let mut pixels = scene();
+    if index == 0 {
+        return pixels;
+    }
+    for c in &mut pixels {
+        let r = *c >> 16;
+        let g = (*c >> 8) & 255;
+        let b = *c & 255;
+        let (r, g, b) = if index == 1 {
+            ((r * 3 + g) / 4, (g * 2 + b) / 3, (b * 2 + g) / 3)
+        } else {
+            ((r * 3 + b) / 4, (g * 3 + r) / 4, (b + r) / 2)
+        };
+        *c = r << 16 | g << 8 | b;
+    }
+    pixels
 }

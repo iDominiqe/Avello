@@ -1,0 +1,41 @@
+﻿<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ Title="Avello • Установка" Width="540" Height="420" ResizeMode="NoResize"
+ WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" Background="#101421" Foreground="White">
+ <Grid>
+  <Grid.RowDefinitions><RowDefinition Height="142"/><RowDefinition/></Grid.RowDefinitions>
+  <Grid ClipToBounds="True">
+   <Grid.Background>
+    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.4">
+     <GradientStop Color="#162B49" Offset="0"/><GradientStop Color="#49569D" Offset=".62"/><GradientStop Color="#FCAC98" Offset="1"/>
+    </LinearGradientBrush>
+   </Grid.Background>
+   <Ellipse Fill="#FFDEB7" Width="66" Height="66" HorizontalAlignment="Right" Margin="0,0,77,10"/>
+   <Path Fill="#675791" Data="M0,140 L240,94 314,112 370,80 436,99 540,40 540,150 0,150Z"/>
+   <Path Fill="#303D6A" Data="M0,92 L92,100 168,84 280,126 338,103 420,122 540,79 540,150 0,150Z"/>
+   <Path Fill="#101421" Data="M0,110 Q120,153 269,133 T540,101 L540,150 0,150Z"/>
+   <StackPanel Margin="34,20">
+    <TextBlock Text="Avello" FontSize="40" FontWeight="SemiBold"/>
+    <TextBlock Text="N A T I V E     /     W I N D O W S   x 6 4" Foreground="#CEE2FF" FontSize="11" Margin="3,3"/>
+   </StackPanel>
+  </Grid>
+  <Grid Grid.Row="1" Margin="36,6,36,26">
+   <StackPanel>
+    <TextBlock Name="Heading" FontSize="23" FontWeight="SemiBold" Text="Установка Avello"/>
+    <TextBlock Name="Details" FontSize="14" LineHeight="21" Margin="0,9,0,0" Foreground="#C1CDE2" TextWrapping="Wrap"
+     Text="Скачаем последнюю стабильную версию с GitHub. Если WebView2 отсутствует, установим его с сайта Microsoft. Права администратора не требуются."/>
+    <CheckBox Name="Desktop" IsChecked="True" Margin="0,15,0,0" Foreground="White" FontSize="14" Content="  Создать ярлык на рабочем столе"/>
+    <ProgressBar Name="Progress" Visibility="Collapsed" Margin="0,20,0,0" Height="6" BorderThickness="0" Foreground="#78DACA" Background="#293249"/>
+   </StackPanel>
+   <Button Name="Action" Height="46" VerticalAlignment="Bottom" FontSize="16" FontWeight="SemiBold" Foreground="#102137" Content="Установить Avello" Cursor="Hand" IsDefault="True">
+    <Button.Template><ControlTemplate TargetType="Button">
+     <Border Name="Surface" Background="#82E3D4" CornerRadius="12"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#A2F6E5"/></Trigger>
+      <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Background" Value="#5CC5B8"/></Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value=".5"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate></Button.Template>
+   </Button>
+  </Grid>
+ </Grid>
+</Window>

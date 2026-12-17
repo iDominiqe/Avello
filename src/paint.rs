@@ -1,4 +1,7 @@
 use super::*;
+use design::{colors, progress};
+use landscape::mix;
+
 pub unsafe fn font(sz: i32, weight: i32, family: &str) -> HFONT {
     CreateFontW(
         -sz,
@@ -118,21 +121,24 @@ impl Canvas {
     }
 }
 impl Browser {
-    pub unsafe fn paint(&mut self, out: HDC) {
+    pub unsafe fn paint(&mut self, out: HDC, dirty: RECT) {
         let (w, h) = (self.w, self.hgt);
         if w < 1 || h < 1 {
             return;
         }
         let dc = CreateCompatibleDC(out);
-        let bitmap = CreateCompatibleBitmap(out, self.px(w) + 2, self.px(h) + 2);
+        let bitmap = CreateCompatibleBitmap(out, dirty.right.max(1), dirty.bottom.max(1));
         let old = SelectObject(dc, bitmap);
         SetBkMode(dc, TRANSPARENT as i32);
         SelectObject(dc, GetStockObject(NULL_PEN));
-        let (base, surf, ink, dim, accent) = if self.light {
-            (0xe9eef6, 0xd6dfed, 0x111a34, 0x465671, 0x006b76)
-        } else {
-            (0x131724, 0x30364a, 0xeff3ff, 0xaab5cf, 0x78e1d3)
-        };
+        let design::Colors {
+            base,
+            surface: surf,
+            ink,
+            dim,
+            accent,
+            ..
+        } = colors(&self.prefs);
         let mut c = Canvas {
             dc,
             k: self.scale,
@@ -144,6 +150,25 @@ impl Browser {
             hits: vec![],
         };
         c.fill(R(0, 0, w + 2, h + 2), 0, base);
+        let glass = self.prefs.glass;
+        let edge = mix(base, accent, 0.18);
+        if glass {
+            // Tint the chrome with soft horizontal bands from the cached landscape.
+            for i in 0..48 {
+                let y = i * h / 48;
+                if c.p(y) >= dirty.bottom {
+                    break;
+                }
+                let sky =
+                    self.scene[(i as usize * landscape::H / 48) * landscape::W + landscape::W / 2];
+                let tint = mix(base, sky, if self.prefs.light { 0.045 } else { 0.13 });
+                c.fill(R(0, y, w + 2, (i + 1) * h / 48 - y + 1), 0, tint);
+            }
+            c.fill(R(6, 98, 48, 246), 21, edge);
+            c.fill(R(7, 99, 46, 244), 20, mix(self.field(), base, 0.45));
+            c.fill(R(6, h - 151, 48, 138), 21, edge);
+            c.fill(R(7, h - 150, 46, 136), 20, mix(self.field(), base, 0.45));
+        }
         c.hit(R(0, 0, w, 48), A::Drag);
         c.text(R(14, 3, 30, 39), "✦", 28, accent, 600, true);
         c.text(R(48, 3, 76, 40), "Avello", 18, ink, 650, false);
@@ -158,22 +183,49 @@ impl Browser {
             c.hit(r, A::Select(i));
             let active = i == self.active;
             if active || self.hover == A::Select(i) || self.hover == A::Close(i) {
-                c.fill(r, 11, if active { self.field() } else { surf });
-            }
-            c.text(
-                R(x + 5, 7, 26, 34),
-                if t.busy {
-                    "◌"
-                } else if t.web.is_none() {
-                    "✦"
+                if active {
+                    c.fill(r, 12, if glass { edge } else { self.field() });
+                    c.fill(R(x + 1, 8, tw - 6, 32), 11, self.field());
+                    let width = (((tw - 34) as f32) * progress(self.motion.tab)) as i32;
+                    if width > 1 {
+                        c.fill(R(x + (tw - 4 - width) / 2, 39, width, 2), 1, accent)
+                    }
                 } else {
-                    "●"
-                },
-                if t.web.is_none() { 17 } else { 11 },
-                if active { accent } else { dim },
-                500,
-                true,
-            );
+                    c.fill(r, 11, surf)
+                }
+            }
+            if self.drag.is_some() && matches!(self.hover,A::Select(j)|A::Close(j) if j==i) {
+                c.fill(R(x, 38, tw - 5, 3), 1, accent);
+            }
+            if let Some(icon) = &t.icon {
+                c.fill(R(x + 8, 14, 20, 20), 6, 0xe9eef8);
+                DrawIconEx(
+                    dc,
+                    c.p(x + 10),
+                    c.p(16),
+                    icon.0,
+                    c.p(16),
+                    c.p(16),
+                    0,
+                    null_mut(),
+                    DI_NORMAL,
+                );
+            } else {
+                c.text(
+                    R(x + 5, 7, 26, 34),
+                    if t.busy {
+                        "◌"
+                    } else if t.url.is_empty() {
+                        "✦"
+                    } else {
+                        "●"
+                    },
+                    if t.web.is_none() { 17 } else { 11 },
+                    if active { accent } else { dim },
+                    500,
+                    true,
+                );
+            }
             c.text(
                 R(x + 33, 6, tw - 68, 34),
                 &t.title,
@@ -183,11 +235,15 @@ impl Browser {
                 false,
             );
             let close = R(x + tw - 34, 11, 26, 26);
-            c.hit(close, A::Close(i));
-            if c.hover == A::Close(i) {
-                c.fill(close, 8, surf);
+            if t.pinned {
+                c.icon(close, "\u{e718}", 13, accent)
+            } else {
+                c.hit(close, A::Close(i));
+                if c.hover == A::Close(i) {
+                    c.fill(close, 8, surf);
+                }
+                c.icon(close, "\u{e711}", 10, dim);
             }
-            c.icon(close, "\u{e711}", 10, dim);
             x += tw;
         }
         c.btn(R(x + 2, 8, 32, 32), "\u{e710}", A::New, false);
@@ -216,6 +272,9 @@ impl Browser {
         }
         let t = &self.tabs[self.active];
         let bar = R(158, 51, w - 211, 40);
+        if glass {
+            c.fill(R(157, 50, w - 209, 42), 15, mix(base, dim, 0.23));
+        }
         if GetFocus() == self.edit {
             c.fill(R(157, 50, w - 209, 42), 15, accent);
         }
@@ -239,16 +298,28 @@ impl Browser {
             marked,
         );
         c.btn(
-            R(w - 44, 54, 34, 34),
-            if self.light { "\u{e708}" } else { "\u{e706}" },
+            R(10, h - 145, 40, 40),
+            if self.prefs.light {
+                "\u{e708}"
+            } else {
+                "\u{e706}"
+            },
             A::Theme,
             false,
+        );
+        c.btn(R(w - 44, 54, 34, 34), "\u{e712}", A::Menu(None), false);
+        c.btn(
+            R(10, h - 99, 40, 40),
+            "\u{e713}",
+            A::Panel(5),
+            self.panel == 5,
         );
         for (i, (symbol, a)) in [
             ("\u{e710}", A::New),
             ("\u{e734}", A::Panel(1)),
             ("\u{e81c}", A::Panel(2)),
             ("\u{e8fd}", A::Panel(3)),
+            ("\u{e896}", A::Panel(4)),
         ]
         .into_iter()
         .enumerate()
@@ -272,11 +343,23 @@ impl Browser {
             true,
         );
         if self.panel != 0 {
+            let state = SaveDC(dc);
+            IntersectClipRect(dc, c.p(59), c.p(98), c.p(302), c.p(h - 10));
+            let slide = (20. * (1. - progress(self.motion.panel))) as i32;
+            SetViewportOrgEx(dc, -c.p(slide), 0, null_mut());
+            let hit_start = c.hits.len();
+            if glass {
+                c.fill(R(60, 98, 239, h - 108), 18, edge);
+                c.fill(R(61, 99, 237, h - 110), 17, mix(base, self.field(), 0.36));
+            }
+            c.fill(R(73, 143, 210, 1), 0, mix(base, dim, 0.22));
             c.text(
                 R(70, 102, 180, 40),
                 match self.panel {
                     1 => "Закладки",
                     2 => "История",
+                    4 => "Загрузки",
+                    5 => "Настройки",
                     _ => "Вкладки",
                 },
                 19,
@@ -286,7 +369,12 @@ impl Browser {
             );
             c.btn(R(260, 106, 30, 30), "\u{e711}", A::Panel(self.panel), false);
             let tabs = self.panel == 3;
-            let len = if tabs {
+            let settings = self.options();
+            let len = if self.panel == 4 {
+                self.downloads.len()
+            } else if self.panel == 5 {
+                settings.len()
+            } else if tabs {
                 self.tabs.len()
             } else {
                 self.items().len()
@@ -303,12 +391,67 @@ impl Browser {
                 c.fill(R(295, 150 + position, 3, thumb), 1, dim);
             }
             for i in self.offset..len.min(self.offset + rows) {
+                let y = 150 + (i - self.offset) as i32 * 44;
+                let row = R(64, y, 228, 39);
+                if self.panel == 5 {
+                    let (name, value) = &settings[i];
+                    let a = A::Option(i);
+                    c.hit(row, a);
+                    c.fill(row, 10, if self.hover == a { surf } else { self.field() });
+                    if matches!(i, 1 | 4 | 5 | 6 | 7 | 10 | 11) {
+                        let on = value == "Вкл.";
+                        c.text(R(75, y, 146, 39), name, 13, ink, 500, false);
+                        c.fill(
+                            R(237, y + 10, 40, 20),
+                            10,
+                            if on { accent } else { mix(surf, dim, 0.45) },
+                        );
+                        c.fill(
+                            R(if on { 259 } else { 240 }, y + 13, 14, 14),
+                            7,
+                            if on { base } else { ink },
+                        );
+                        continue;
+                    }
+                    c.text(R(74, y, 125, 39), name, 13, ink, 500, false);
+                    c.text(
+                        R(199, y, 90, 39),
+                        value,
+                        12,
+                        if i == 8 { dim } else { accent },
+                        600,
+                        true,
+                    );
+                    continue;
+                }
+                if self.panel == 4 {
+                    let d = &self.downloads[i];
+                    c.fill(row, 9, self.field());
+                    let len = if d.running || d.resumable { 144 } else { 202 };
+                    c.text(R(74, y + 1, len, 20), &d.name, 13, ink, 600, false);
+                    c.text(R(74, y + 19, len, 18), &d.status, 12, accent, 400, false);
+                    if d.running || d.resumable {
+                        c.btn(
+                            R(222, y + 3, 32, 32),
+                            if d.running { "\u{e769}" } else { "\u{e768}" },
+                            A::Download(i, false),
+                            false,
+                        );
+                        c.btn(
+                            R(256, y + 3, 32, 32),
+                            "\u{e711}",
+                            A::Download(i, true),
+                            false,
+                        );
+                    }
+                    continue;
+                }
                 let (title, action) = if tabs {
                     (&self.tabs[i].title, A::Select(i))
                 } else {
                     (&self.items()[i].0, A::Item(i))
                 };
-                let y = 150 + (i - self.offset) as i32 * 44;
+
                 let r = R(64, y, 228, 39);
                 c.hit(r, action);
                 if self.hover == action || (tabs && i == self.active) {
@@ -316,9 +459,13 @@ impl Browser {
                 }
                 c.text(R(74, y, 206, 39), title, 14, ink, 500, false);
             }
+            for (r, _) in &mut c.hits[hit_start..] {
+                r.0 -= self.px(slide)
+            }
+            RestoreDC(dc, state);
         }
         if t.web.is_none() {
-            self.home(&mut c);
+            self.home(&mut c, dirty);
         }
         if !self.message.is_empty() {
             c.fill(R(w / 2 - 165, 6, 330, 36), 12, surf);
@@ -332,7 +479,17 @@ impl Browser {
             );
         }
         self.regions = c.hits;
-        BitBlt(out, 0, 0, self.px(w) + 1, self.px(h) + 1, dc, 0, 0, SRCCOPY);
+        BitBlt(
+            out,
+            dirty.left,
+            dirty.top,
+            dirty.right - dirty.left,
+            dirty.bottom - dirty.top,
+            dc,
+            dirty.left,
+            dirty.top,
+            SRCCOPY,
+        );
         SelectObject(dc, old);
         DeleteObject(bitmap);
         DeleteDC(dc);
@@ -345,7 +502,7 @@ impl Browser {
         }
     }
 
-    unsafe fn home(&self, c: &mut Canvas) {
+    unsafe fn home(&self, c: &mut Canvas, dirty: RECT) {
         use landscape::*;
         let R(x, y, width, height) = self.area;
         let d = self.px(28);
@@ -365,21 +522,23 @@ impl Browser {
         let sw = ((width as f32 / height as f32) * H as f32).min(W as f32) as i32;
         let sh = ((height as f32 / width as f32) * W as f32).min(H as f32) as i32;
         SetStretchBltMode(c.dc, COLORONCOLOR);
-        StretchDIBits(
-            c.dc,
-            x,
-            y,
-            width,
-            height,
-            (W as i32 - sw) / 2,
-            (H as i32 - sh) / 2,
-            sw,
-            sh,
-            self.scene.as_ptr() as _,
-            &info,
-            DIB_RGB_COLORS,
-            SRCCOPY,
-        );
+        if dirty.right > x && dirty.bottom > y {
+            StretchDIBits(
+                c.dc,
+                x,
+                y,
+                width,
+                height,
+                (W as i32 - sw) / 2,
+                (H as i32 - sh) / 2,
+                sw,
+                sh,
+                self.scene.as_ptr() as _,
+                &info,
+                DIB_RGB_COLORS,
+                SRCCOPY,
+            );
+        }
         let left = if self.panel == 0 { 60 } else { 304 };
         let mid = (left + self.w - 10) / 2;
         let mut now = SYSTEMTIME::default();
@@ -460,41 +619,43 @@ impl Browser {
             600,
             true,
         );
-        let step = (span / 5).min(99);
-        for (i, (label, _, color)) in LINKS.iter().enumerate() {
-            let xx = mid + (i as i32 - 2) * step;
-            let a = A::Link(i);
-            let yy = cy + 87 - if c.hover == a { 3 } else { 0 };
-            c.hit(R(xx - step / 2, cy + 77, step, 90), a);
-            c.fill(
-                R(xx - 24, yy, 48, 48),
-                16,
-                if c.hover == a { 0xffffff } else { 0xe8ebf7 },
-            );
-            c.text(
-                R(xx - 24, yy - 1, 48, 48),
-                ["G", "▶", "GH", "P", "W"][i],
-                if i == 2 { 17 } else { 22 },
-                *color,
-                700,
-                true,
-            );
-            c.text(
-                R(xx - step / 2, yy + 54, step, 22),
-                label,
-                13,
-                0x222644,
-                700,
-                true,
-            );
-            c.text(
-                R(xx - step / 2, yy + 53, step, 22),
-                label,
-                13,
-                0xffffff,
-                600,
-                true,
-            );
+        if self.prefs.shortcuts {
+            let step = (span / 5).min(99);
+            for (i, (label, _, color)) in LINKS.iter().enumerate() {
+                let xx = mid + (i as i32 - 2) * step;
+                let a = A::Link(i);
+                let yy = cy + 87 - if c.hover == a { 3 } else { 0 };
+                c.hit(R(xx - step / 2, cy + 77, step, 90), a);
+                c.fill(
+                    R(xx - 24, yy, 48, 48),
+                    16,
+                    if c.hover == a { 0xffffff } else { 0xe8ebf7 },
+                );
+                c.text(
+                    R(xx - 24, yy - 1, 48, 48),
+                    ["G", "▶", "GH", "P", "W"][i],
+                    if i == 2 { 17 } else { 22 },
+                    *color,
+                    700,
+                    true,
+                );
+                c.text(
+                    R(xx - step / 2, yy + 54, step, 22),
+                    label,
+                    13,
+                    0x222644,
+                    700,
+                    true,
+                );
+                c.text(
+                    R(xx - step / 2, yy + 53, step, 22),
+                    label,
+                    13,
+                    0xffffff,
+                    600,
+                    true,
+                );
+            }
         }
         c.text(
             R(left + 26, self.hgt - 60, 210, 30),
@@ -506,7 +667,7 @@ impl Browser {
         );
         c.text(
             R(self.w - 168, self.hgt - 60, 136, 30),
-            "Сумерки   ·   01",
+            ["Сумерки   ·   01", "Лагуна   ·   02", "Янтарь   ·   03"][self.prefs.wallpaper],
             13,
             0xe5eafe,
             500,

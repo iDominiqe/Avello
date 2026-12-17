@@ -1,0 +1,961 @@
+#![windows_subsystem = "windows"]
+mod landscape;
+mod paint;
+use raw_window_handle::*;
+use std::{
+    cell::RefCell, collections::VecDeque, num::NonZeroIsize, path::PathBuf, ptr::*, time::Instant,
+};
+use webview2_com::{
+    AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::*,
+    SourceChangedEventHandler,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::{Dwm::*, Gdi::*},
+    System::{Com::*, LibraryLoader::*, SystemInformation::*},
+    UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+
+const LINKS: [(&str, &str, u32); 5] = [
+    ("Google", "https://www.google.com/", 0x4576de),
+    ("YouTube", "https://www.youtube.com/", 0xe74555),
+    ("GitHub", "https://github.com/", 0x403960),
+    ("Pinterest", "https://www.pinterest.com/", 0xce2444),
+    ("WordPress", "https://wordpress.org/themes/", 0x2284ae),
+];
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+fn rgb(c: u32) -> u32 {
+    (c >> 16) | (c & 0xff00) | ((c & 255) << 16)
+}
+fn path() -> PathBuf {
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("AvelloNative")
+}
+fn allowed(s: &str) -> bool {
+    url::Url::parse(s).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
+}
+fn resolve(s: &str) -> String {
+    let s = s.trim();
+    if allowed(s) {
+        return s.into();
+    }
+    let host = s
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .split(':')
+        .next()
+        .unwrap_or_default();
+    if !s.chars().any(char::is_whitespace)
+        && (host.contains('.') || host == "localhost" || s.starts_with("[::1]"))
+    {
+        let scheme = if host == "localhost" || host == "127.0.0.1" || s.starts_with("[::1]") {
+            "http"
+        } else {
+            "https"
+        };
+        let u = format!("{scheme}://{s}");
+        if allowed(&u) {
+            return u;
+        }
+    }
+    format!(
+        "https://www.google.com/search?{}",
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", s)
+            .finish()
+    )
+}
+struct Host(HWND);
+impl HasWindowHandle for Host {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        let raw = Win32WindowHandle::new(
+            NonZeroIsize::new(self.0 as isize).ok_or(HandleError::Unavailable)?,
+        );
+        Ok(unsafe { WindowHandle::borrow_raw(raw.into()) })
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+struct R(i32, i32, i32, i32);
+impl R {
+    fn has(self, x: i32, y: i32) -> bool {
+        x >= self.0 && y >= self.1 && x < self.0 + self.2 && y < self.1 + self.3
+    }
+    fn bounds(self) -> wry::Rect {
+        wry::Rect {
+            position: wry::dpi::PhysicalPosition::new(self.0, self.1).into(),
+            size: wry::dpi::PhysicalSize::new(self.2.max(1) as u32, self.3.max(1) as u32).into(),
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum A {
+    #[default]
+    None,
+    New,
+    Close(usize),
+    Select(usize),
+    Cycle(bool),
+    Back,
+    Forward,
+    Reload,
+    Home,
+    Focus,
+    Enter,
+    Escape,
+    Min,
+    Max,
+    Quit,
+    Theme,
+    Panel(u8),
+    Mark,
+    Link(usize),
+    Item(usize),
+    Zoom(i32),
+    Drag,
+}
+enum Event {
+    Act(A),
+    Open(String),
+    Title(u64, String),
+    Source(u64),
+    Busy(u64, bool),
+    Resize,
+    Hover(i32, i32),
+    Blur,
+    Scroll(i32),
+    Tick,
+}
+thread_local! {
+ static QUEUE:RefCell<VecDeque<Event>>=RefCell::new(VecDeque::new());
+ static APP:RefCell<Option<Browser>>=const{RefCell::new(None)};
+}
+fn send(h: HWND, e: Event) {
+    QUEUE.with(|q| q.borrow_mut().push_back(e));
+    unsafe {
+        PostMessageW(h, WM_APP + 1, 0, 0);
+    }
+}
+fn shortcut(key: u32) -> A {
+    let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) < 0 };
+    let shift = unsafe { GetKeyState(VK_SHIFT as i32) < 0 };
+    let alt = unsafe { GetKeyState(VK_MENU as i32) < 0 };
+    if ctrl {
+        match key {
+            76 => A::Focus,
+            84 => A::New,
+            87 => A::Close(usize::MAX),
+            82 => A::Reload,
+            68 => A::Mark,
+            72 => A::Panel(2),
+            9 => A::Cycle(shift),
+            49..=57 => A::Select(key as usize - 49),
+            187 | 107 => A::Zoom(1),
+            189 | 109 => A::Zoom(-1),
+            48 => A::Zoom(0),
+            _ => A::None,
+        }
+    } else {
+        match key {
+            116 => A::Reload,
+            37 if alt => A::Back,
+            39 if alt => A::Forward,
+            36 if alt => A::Home,
+            _ => A::None,
+        }
+    }
+}
+struct Tab {
+    id: u64,
+    title: String,
+    url: String,
+    web: Option<WebView>,
+    busy: bool,
+    zoom: i32,
+}
+impl Tab {
+    fn blank(id: u64) -> Self {
+        Self {
+            id,
+            title: "Новая вкладка".into(),
+            url: String::new(),
+            web: None,
+            busy: false,
+            zoom: 10,
+        }
+    }
+}
+type Links = Vec<(String, String)>;
+struct Browser {
+    h: HWND,
+    edit: HWND,
+    font: HFONT,
+    brush: HBRUSH,
+    scale: f32,
+    w: i32,
+    hgt: i32,
+    area: R,
+    tabs: Vec<Tab>,
+    active: usize,
+    next: u64,
+    context: WebContext,
+    regions: Vec<(R, A)>,
+    hover: A,
+    panel: u8,
+    offset: usize,
+    light: bool,
+    history: Links,
+    marks: Links,
+    scene: Vec<u32>,
+    message: String,
+    until: Option<Instant>,
+    minute: u16,
+    first: Instant,
+}
+impl Browser {
+    fn current(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+    fn px(&self, x: i32) -> i32 {
+        (x as f32 * self.scale).round() as i32
+    }
+    fn at(&self, x: i32, y: i32) -> A {
+        self.regions
+            .iter()
+            .rev()
+            .find(|(r, _)| r.has(x, y))
+            .map_or(A::None, |v| v.1)
+    }
+    fn items(&self) -> &Links {
+        if self.panel == 1 {
+            &self.marks
+        } else {
+            &self.history
+        }
+    }
+    fn notify(&mut self, s: &str) {
+        self.message = s.into();
+        self.until = Some(Instant::now() + std::time::Duration::from_secs(3))
+    }
+    fn redraw(&self) {
+        unsafe {
+            InvalidateRect(self.h, null(), 0);
+        }
+    }
+    fn address(&self) {
+        unsafe {
+            SetWindowTextW(self.edit, wide(&self.current().url).as_ptr());
+        }
+    }
+    fn layout(&mut self, force: bool) {
+        unsafe {
+            let mut r = RECT::default();
+            GetClientRect(self.h, &mut r);
+            if r.right < 1 || r.bottom < 1 {
+                return;
+            }
+            let scale = GetDpiForWindow(self.h) as f32 / 96.;
+            if self.scale != scale || self.font.is_null() {
+                self.scale = scale;
+                let new = paint::font(self.px(14), 400, "Segoe UI");
+                SendMessageW(self.edit, WM_SETFONT, new as usize, 1);
+                if !self.font.is_null() {
+                    DeleteObject(self.font);
+                }
+                self.font = new;
+            }
+            self.w = (r.right as f32 / scale).round() as i32;
+            self.hgt = (r.bottom as f32 / scale).round() as i32;
+            let x = self.px(if self.panel == 0 { 60 } else { 304 });
+            let y = self.px(98);
+            let area = R(
+                x,
+                y,
+                (r.right - x - self.px(10)).max(1),
+                (r.bottom - y - self.px(10)).max(1),
+            );
+            MoveWindow(
+                self.edit,
+                self.px(199),
+                self.px(61),
+                r.right - self.px(301),
+                self.px(22),
+                1,
+            );
+            if area != self.area || force {
+                self.area = area;
+                if let Some(web) = &self.current().web {
+                    let _ = web.set_bounds(area.bounds());
+                    let mut child = windows::Win32::Foundation::HWND::default();
+                    if web.controller().ParentWindow(&mut child).is_ok()
+                        && GetParent(child.0) == self.h
+                    {
+                        let d = self.px(28);
+                        let clip = CreateRoundRectRgn(0, 0, area.2 + 1, area.3 + 1, d, d);
+                        if SetWindowRgn(child.0, clip, 1) == 0 {
+                            DeleteObject(clip);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fn activate(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        unsafe {
+            SetFocus(self.h);
+        }
+        if i != self.active {
+            if let Some(v) = &self.current().web {
+                let _ = v.set_visible(false);
+                let _ = v.set_memory_usage_level(wry::MemoryUsageLevel::Low);
+            }
+        }
+        self.active = i;
+        self.layout(true);
+        self.address();
+        if let Some(v) = &self.current().web {
+            let _ = v.set_memory_usage_level(wry::MemoryUsageLevel::Normal);
+            let _ = v.set_visible(true);
+            let _ = v.focus();
+        }
+    }
+    fn new_tab(&mut self) {
+        self.next += 1;
+        self.tabs.push(Tab::blank(self.next));
+        self.activate(self.tabs.len() - 1);
+    }
+    fn navigate(&mut self, url: String) {
+        if !allowed(&url) {
+            return;
+        }
+        unsafe {
+            SetFocus(self.h);
+        }
+        if let Some(v) = &self.current().web {
+            if v.load_url(&url).is_err() {
+                self.notify("Не удалось открыть адрес")
+            } else {
+                let _ = v.focus();
+            }
+            return;
+        }
+        let h = self.h;
+        let id = self.current().id;
+        let env = self
+            .tabs
+            .iter()
+            .find_map(|t| t.web.as_ref().map(|v| v.environment()));
+        let mut builder = WebViewBuilder::new_with_web_context(&mut self.context)
+            .with_bounds(self.area.bounds())
+            .with_visible(false)
+            .with_url(&url)
+            .with_navigation_handler(|s| allowed(&s) || s == "about:blank")
+            .with_new_window_req_handler(move |s, _| {
+                if allowed(&s) {
+                    send(h, Event::Open(s))
+                }
+                wry::NewWindowResponse::Deny
+            })
+            .with_document_title_changed_handler(move |s| send(h, Event::Title(id, s)))
+            .with_on_page_load_handler(move |e, _| {
+                send(h, Event::Busy(id, matches!(e, wry::PageLoadEvent::Started)))
+            });
+        if let Some(env) = env {
+            builder = builder.with_environment(env);
+        }
+        let view = match builder.build_as_child(&Host(h)) {
+            Ok(v) => v,
+            Err(e) => {
+                self.notify(&format!("WebView2: {e}"));
+                return;
+            }
+        };
+        unsafe {
+            let mut token = 0;
+            let _ = view.webview().add_SourceChanged(
+                &SourceChangedEventHandler::create(Box::new(move |_, _| {
+                    send(h, Event::Source(id));
+                    Ok(())
+                })),
+                &mut token,
+            );
+            let _ = view.controller().add_AcceleratorKeyPressed(
+                &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                    if let Some(args) = args {
+                        let mut key = 0;
+                        let mut kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+                        args.VirtualKey(&mut key)?;
+                        args.KeyEventKind(&mut kind)?;
+                        if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                            || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                        {
+                            let a = shortcut(key);
+                            if a != A::None {
+                                args.SetHandled(true)?;
+                                send(h, Event::Act(a));
+                            }
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+        self.tabs[self.active] = Tab {
+            id,
+            url,
+            title: "Загрузка…".into(),
+            web: Some(view),
+            busy: true,
+            zoom: 10,
+        };
+        self.activate(self.active);
+    }
+
+    fn theme(&mut self) {
+        unsafe {
+            if !self.brush.is_null() {
+                DeleteObject(self.brush);
+            }
+            self.brush = CreateSolidBrush(rgb(self.field()));
+            let dark = (!self.light) as i32;
+            DwmSetWindowAttribute(self.h, 20, &dark as *const _ as _, 4);
+            InvalidateRect(self.edit, null(), 1);
+        }
+    }
+    fn field(&self) -> u32 {
+        if self.light {
+            0xffffff
+        } else {
+            0x242939
+        }
+    }
+    fn handle(&mut self, e: Event) {
+        match e {
+            Event::Act(a) => self.act(a),
+            Event::Open(u) => {
+                self.new_tab();
+                self.navigate(u);
+            }
+            Event::Blur => {
+                if unsafe { GetFocus() } != self.edit {
+                    self.address();
+                }
+            }
+            Event::Scroll(lines) => {
+                let len = match self.panel {
+                    0 => return,
+                    3 => self.tabs.len(),
+                    _ => self.items().len(),
+                };
+                let limit = len.saturating_sub(((self.hgt - 158) / 44).max(1) as usize);
+                self.offset = self.offset.saturating_add_signed(lines as isize).min(limit);
+            }
+            Event::Hover(x, y) => {
+                let a = self.at(x, y);
+                if self.hover == a {
+                    return;
+                }
+                self.hover = a;
+            }
+            Event::Resize => self.layout(false),
+            Event::Tick => {
+                let mut st = SYSTEMTIME::default();
+                unsafe {
+                    GetLocalTime(&mut st);
+                }
+                if self.until.is_some_and(|t| Instant::now() >= t) {
+                    self.until = None;
+                    self.message.clear();
+                } else if self.minute == st.wMinute || self.current().web.is_some() {
+                    return;
+                }
+                self.minute = st.wMinute;
+            }
+            Event::Source(id) | Event::Busy(id, _) | Event::Title(id, _) => {
+                let Some(i) = self.tabs.iter().position(|t| t.id == id) else {
+                    return;
+                };
+                let t = &mut self.tabs[i];
+                if let Event::Title(_, s) = e {
+                    t.title = s
+                } else {
+                    if let Event::Busy(_, busy) = e {
+                        t.busy = busy;
+                    }
+                    if let Some(url) = t.web.as_ref().and_then(|v| v.url().ok()) {
+                        t.url = url;
+                        if matches!(e, Event::Busy(_, false)) && allowed(&t.url) {
+                            self.history.retain(|(_, s)| s != &t.url);
+                            self.history.insert(0, (t.title.clone(), t.url.clone()));
+                            self.history.truncate(100);
+                        }
+                        if self.active == i && unsafe { GetFocus() } != self.edit {
+                            self.address();
+                        }
+                    }
+                }
+            }
+        }
+        self.redraw();
+    }
+    fn act(&mut self, a: A) {
+        let i = self.active;
+        match a {
+            A::New => {
+                self.new_tab();
+                self.act(A::Focus)
+            }
+            A::Select(j) => self.activate(j),
+            A::Cycle(reverse) => {
+                self.activate((i + if reverse { self.tabs.len() - 1 } else { 1 }) % self.tabs.len())
+            }
+            A::Close(j) => {
+                let j = if j == usize::MAX { i } else { j };
+                if j >= self.tabs.len() {
+                    return;
+                }
+                self.tabs.remove(j);
+                if self.tabs.is_empty() {
+                    self.next += 1;
+                    self.tabs.push(Tab::blank(self.next));
+                }
+                self.active = if j < i {
+                    i - 1
+                } else {
+                    i.min(self.tabs.len() - 1)
+                };
+                self.activate(self.active);
+            }
+            A::Back | A::Forward | A::Reload => {
+                if let Some(v) = &self.current().web {
+                    let _ = match a {
+                        A::Back => v.go_back(),
+                        A::Forward => v.go_forward(),
+                        _ => v.reload(),
+                    };
+                }
+            }
+            A::Home => {
+                self.next += 1;
+                self.tabs[i] = Tab::blank(self.next);
+                self.activate(i);
+            }
+            A::Focus => unsafe {
+                SetFocus(self.edit);
+                SendMessageW(self.edit, EM_SETSEL, 0, -1);
+            },
+            A::Escape => {
+                self.address();
+                unsafe {
+                    SetFocus(self.h);
+                }
+                if let Some(v) = &self.current().web {
+                    let _ = v.focus();
+                }
+            }
+            A::Enter => unsafe {
+                let mut buf = vec![0u16; GetWindowTextLengthW(self.edit) as usize + 1];
+                let n = GetWindowTextW(self.edit, buf.as_mut_ptr(), buf.len() as i32);
+                let s = String::from_utf16_lossy(&buf[..n as usize]);
+                if !s.trim().is_empty() {
+                    self.navigate(resolve(&s))
+                }
+            },
+            A::Min => unsafe {
+                ShowWindow(self.h, SW_MINIMIZE);
+            },
+            A::Max => unsafe {
+                ShowWindow(
+                    self.h,
+                    if IsZoomed(self.h) != 0 {
+                        SW_RESTORE
+                    } else {
+                        SW_MAXIMIZE
+                    },
+                );
+            },
+            A::Quit => unsafe {
+                PostQuitMessage(0);
+            },
+            A::Theme => {
+                self.light = !self.light;
+                self.theme();
+            }
+            A::Panel(p) => {
+                self.panel = if self.panel == p { 0 } else { p };
+                self.offset = 0;
+                self.layout(false);
+            }
+            A::Mark => {
+                let u = self.current().url.clone();
+                if !allowed(&u) {
+                    return;
+                }
+                if self.marks.iter().any(|(_, url)| url == &u) {
+                    self.marks.retain(|(_, url)| url != &u);
+                    self.notify("Закладка удалена")
+                } else {
+                    self.marks.insert(0, (self.current().title.clone(), u));
+                    self.notify("Добавлено в закладки")
+                }
+                if std::fs::write(
+                    path().join("bookmarks.json"),
+                    serde_json::to_vec(&self.marks).unwrap(),
+                )
+                .is_err()
+                {
+                    self.notify("Ошибка записи закладок")
+                }
+            }
+            A::Link(j) => self.navigate(LINKS[j].1.into()),
+            A::Item(j) => {
+                if let Some((_, s)) = self.items().get(j) {
+                    let u = s.clone();
+                    self.panel = 0;
+                    self.layout(false);
+                    self.navigate(u)
+                }
+            }
+            A::Zoom(d) => {
+                let t = &mut self.tabs[i];
+                if let Some(v) = &t.web {
+                    t.zoom = if d == 0 {
+                        10
+                    } else {
+                        (t.zoom + d).clamp(3, 30)
+                    };
+                    let _ = v.zoom(t.zoom as f64 / 10.);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
+    let x = l as i16 as i32;
+    let y = (l >> 16) as i16 as i32;
+    match m {
+        WM_NCCALCSIZE if w != 0 => {
+            if IsZoomed(h) != 0 {
+                let r = &mut *(l as *mut RECT);
+                let dpi = GetDpiForWindow(h);
+                let pad = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+                    + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                r.top += pad;
+                r.left += pad;
+                r.bottom -= pad;
+                r.right -= pad;
+            }
+            return 0;
+        }
+        WM_NCHITTEST => {
+            let mut p = POINT { x, y };
+            ScreenToClient(h, &mut p);
+            let mut r = RECT::default();
+            GetClientRect(h, &mut r);
+            let edge = if IsZoomed(h) == 0 { 6 } else { 0 };
+            let hit = match (
+                p.x < edge,
+                p.x >= r.right - edge,
+                p.y < edge,
+                p.y >= r.bottom - edge,
+            ) {
+                (true, _, true, _) => HTTOPLEFT,
+                (_, true, true, _) => HTTOPRIGHT,
+                (true, _, _, true) => HTBOTTOMLEFT,
+                (_, true, _, true) => HTBOTTOMRIGHT,
+                (true, _, _, _) => HTLEFT,
+                (_, true, _, _) => HTRIGHT,
+                (_, _, true, _) => HTTOP,
+                (_, _, _, true) => HTBOTTOM,
+                _ => {
+                    if APP.with(|a| {
+                        a.try_borrow()
+                            .is_ok_and(|b| b.as_ref().is_some_and(|b| b.at(p.x, p.y) == A::Drag))
+                    }) {
+                        HTCAPTION
+                    } else {
+                        HTCLIENT
+                    }
+                }
+            };
+            return hit as isize;
+        }
+        WM_GETMINMAXINFO => {
+            let info = &mut *(l as *mut MINMAXINFO);
+            let dpi = GetDpiForWindow(h).max(96) as i32;
+            info.ptMinTrackSize = POINT {
+                x: 790 * dpi / 96,
+                y: 540 * dpi / 96,
+            };
+            return 0;
+        }
+        WM_DPICHANGED => {
+            let r = &*(l as *const RECT);
+            SetWindowPos(
+                h,
+                null_mut(),
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+            send(h, Event::Resize);
+            return 0;
+        }
+        WM_SIZE if w != SIZE_MINIMIZED as usize => {
+            // The OS runs a nested message loop while a window edge is dragged.
+            let applied = APP.with(|a| {
+                if let Ok(mut state) = a.try_borrow_mut() {
+                    if let Some(b) = state.as_mut() {
+                        b.layout(false);
+                        b.redraw();
+                        return true;
+                    }
+                }
+                false
+            });
+            if !applied {
+                send(h, Event::Resize);
+            }
+            return 0;
+        }
+        WM_COMMAND if w >> 16 == EN_KILLFOCUS as usize => {
+            send(h, Event::Blur);
+            return 0;
+        }
+        WM_COMMAND if w >> 16 == EN_SETFOCUS as usize => {
+            InvalidateRect(h, null(), 0);
+            return 0;
+        }
+        WM_MOUSEWHEEL => {
+            send(h, Event::Scroll(-((w >> 16) as i16).signum() as i32 * 3));
+            return 0;
+        }
+        WM_ERASEBKGND => return 1,
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(h, &mut ps);
+            APP.with(|a| {
+                if let Ok(mut a) = a.try_borrow_mut() {
+                    if let Some(b) = a.as_mut() {
+                        b.paint(dc);
+                    }
+                }
+            });
+            EndPaint(h, &ps);
+            return 0;
+        }
+        WM_CTLCOLOREDIT => {
+            if let Some(br) = APP.with(|a| {
+                let a = a.try_borrow().ok()?;
+                let b = a.as_ref()?;
+                SetTextColor(w as _, rgb(if b.light { 0x192338 } else { 0xf1f4ff }));
+                SetBkColor(w as _, rgb(b.field()));
+                Some(b.brush)
+            }) {
+                return br as isize;
+            }
+        }
+        WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
+            let a = APP.with(|a| {
+                a.try_borrow()
+                    .ok()
+                    .and_then(|a| a.as_ref().map(|b| b.at(x, y)))
+                    .unwrap_or_default()
+            });
+            if m == WM_MBUTTONDOWN {
+                if let A::Select(i) = a {
+                    send(h, Event::Act(A::Close(i)));
+                }
+            } else {
+                SetFocus(h);
+                send(h, Event::Act(a));
+            }
+            return 0;
+        }
+        WM_MOUSEMOVE => {
+            let mut t = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: h,
+                dwHoverTime: 0,
+            };
+            TrackMouseEvent(&mut t);
+            send(h, Event::Hover(x, y));
+            return 0;
+        }
+        0x2a3 => {
+            send(h, Event::Hover(-1, -1));
+            return 0;
+        }
+        WM_TIMER => {
+            send(h, Event::Tick);
+            return 0;
+        }
+        WM_CLOSE | WM_DESTROY => {
+            PostQuitMessage(0);
+            return 0;
+        }
+        _ => {}
+    }
+    DefWindowProcW(h, m, w, l)
+}
+
+fn main() {
+    unsafe {
+        let first = Instant::now();
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        if std::fs::create_dir_all(path()).is_err() {
+            return;
+        }
+        let instance = GetModuleHandleW(null());
+        let cls = wide("AvelloNativeFrame");
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            hInstance: instance,
+            hIcon: LoadIconW(instance, 1 as _),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            lpszClassName: cls.as_ptr(),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        let h = CreateWindowExW(
+            0,
+            cls.as_ptr(),
+            wide("Avello Native").as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            1340,
+            860,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if h.is_null() {
+            return;
+        }
+        let edit = CreateWindowExW(
+            0,
+            wide("EDIT").as_ptr(),
+            null(),
+            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
+            0,
+            0,
+            1,
+            1,
+            h,
+            null_mut(),
+            instance,
+            null(),
+        );
+        SendMessageW(
+            edit,
+            EM_SETCUEBANNER,
+            1,
+            wide("Поиск или адрес сайта").as_ptr() as isize,
+        );
+        let marks = std::fs::read(path().join("bookmarks.json"))
+            .ok()
+            .and_then(|d| serde_json::from_slice(&d).ok())
+            .unwrap_or_default();
+        let mut b = Browser {
+            h,
+            edit,
+            font: null_mut(),
+            brush: null_mut(),
+            scale: 1.,
+            w: 0,
+            hgt: 0,
+            area: R::default(),
+            tabs: vec![Tab::blank(1)],
+            active: 0,
+            next: 1,
+            context: WebContext::new(Some(path().join("WebView"))),
+            regions: vec![],
+            hover: A::None,
+            panel: 0,
+            offset: 0,
+            light: false,
+            history: vec![],
+            marks,
+            scene: landscape::scene(),
+            message: String::new(),
+            until: None,
+            minute: 61,
+            first,
+        };
+        b.layout(true);
+        b.theme();
+        APP.with(|a| *a.borrow_mut() = Some(b));
+        ShowWindow(h, SW_SHOWMAXIMIZED);
+        SetTimer(h, 1, 1000, None);
+        if let Some(u) = std::env::args().nth(1).filter(|s| allowed(s)) {
+            send(h, Event::Open(u))
+        }
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            let mut action = A::None;
+            if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
+                action = match msg.wParam {
+                    13 if msg.hwnd == edit => A::Enter,
+                    65 if msg.hwnd == edit && GetKeyState(VK_CONTROL as i32) < 0 => A::Focus,
+                    27 if msg.hwnd == edit => A::Escape,
+                    _ => shortcut(msg.wParam as u32),
+                };
+            }
+            if action != A::None {
+                send(h, Event::Act(action));
+            } else {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            while let Some(e) = QUEUE.with(|q| q.borrow_mut().pop_front()) {
+                APP.with(|a| {
+                    if let Some(b) = a.borrow_mut().as_mut() {
+                        b.handle(e)
+                    }
+                });
+            }
+        }
+        let b = APP.with(|a| a.borrow_mut().take()).unwrap();
+        let (font, brush) = (b.font, b.brush);
+        drop(b);
+        DestroyWindow(h);
+        DeleteObject(font);
+        DeleteObject(brush);
+        CoUninitialize();
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn addresses() {
+        assert_eq!(resolve("example.org"), "https://example.org");
+        assert_eq!(resolve("localhost:8080"), "http://localhost:8080");
+        assert!(resolve("погода сегодня").contains("search?q="));
+        assert!(!allowed("javascript:alert(1)"));
+        assert!(!allowed("file:///c:/"));
+    }
+    #[test]
+    fn art() {
+        assert_eq!(landscape::scene().len(), landscape::W * landscape::H)
+    }
+    #[test]
+    fn edges() {
+        let r = R(5, 4, 15, 10);
+        assert!(r.has(5, 4));
+        assert!(!r.has(20, 6));
+    }
+}

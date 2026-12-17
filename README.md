@@ -1,140 +1,114 @@
-# Avello Native · 1.0.0
+# Avello Native 1.0.0
 
-[Скачать онлайн-установщик AvelloSetup.exe](https://github.com/iDominiqe/Avello/releases/latest/download/AvelloSetup.exe) · [Портативный ZIP](https://github.com/iDominiqe/Avello/releases/latest/download/Avello-Native-x64.zip)
+**English** | [Русский](README.ru.md)
 
-Для Windows 10/11 x64 с системным .NET Framework 4.8. Закройте Avello перед обновлением. Установщик получает последний стабильный выпуск через GitHub Releases и проверяет SHA-256 архива по данным GitHub. При отсутствии WebView2 он скачивает официальный загрузчик Microsoft, проверяет подпись и устанавливает среду. Драйверы устройств не меняются. Установка для текущего пользователя в %LOCALAPPDATA%\Programs\AvelloNative. Удаление через «Установленные приложения» сохраняет профиль. Файлы Avello не подписаны сертификатом издателя.
+[Download Installer (AvelloSetup.exe)](https://github.com/iDominiqe/Avello/releases/latest/download/AvelloSetup.exe) · [Portable ZIP (Avello-Native-x64.zip)](https://github.com/iDominiqe/Avello/releases/latest/download/Avello-Native-x64.zip) · [Changelog](CHANGELOG.md)
 
-Стабильный выпуск для Windows 10/11 x64. Распакуйте архив и запустите AvelloNative.exe. Оставьте WebView2Loader.dll рядом с приложением. Для сайтов нужен установленный Microsoft Edge WebView2 Runtime.
+**Avello Native** is a fast, lightweight desktop browser for **Windows 10 / 11 x64** written in **Rust** on top of native **Win32 GDI / DWM** and **Microsoft Edge WebView2** (`wry`). It combines a low-overhead native UI shell with built-in ad/tracker blocking, encrypted password management, Chromium extension support, isolated user profiles, 60 FPS glass animations, and verified automatic updates.
 
-Оболочка на Rust и Win32 GDI. Для отрисовки сайтов используется WebView2 через Wry. Окна страниц обрезаются средствами Windows. Приложение создаёт WebView при первом переходе на сайт. Скрытым вкладкам передаётся запрос на экономию памяти.
+---
 
-## Возможности 1.0.0
+## Screenshots
 
-- **Avello Shield и YouTube** — блокировка рекламы и трекеров (EasyList/EasyPrivacy), кэш доменов, фильтр YouTube.
-- **Пароли и автозаполнение** — локальное хранилище Windows DPAPI (`vault.dat`), генератор паролей, автоподстановка и очистка буфера обмена.
-- **Расширения Chromium** — установка из Chrome Web Store, локальных папок / `.crx` / `.zip`, импорт из браузеров Chromium и нативное управление WebView2.
-- **Оформление и анимации** — 6 акцентов, 5 процедурных пейзажей, Windows 11 DWM, плавные 60 FPS анимации с нулевой нагрузкой в простое.
-- **Пользовательские профили** — полная изоляция данных, одновременная работа в нескольких окнах, Гостевой режим (`--guest`) и запуск по `--profile <id>`.
-- **Автоматическое обновление** — фоновая проверка GitHub Releases, проверка SHA-256 и безопасная замена с откатом.
-- **Память и производительность** — адаптивный сон вкладок, защита форм и медиа, встроенный Диспетчер задач (`Shift+Esc`).
+### Dark Theme & Procedural Home Screen (`Аврора` Wallpaper)
+![Avello Native Dark Home Screen](docs/screenshots/home-dark.png)
 
-## Avello Shield
+### Light Theme & Settings Drawer (`Лагуна` Wallpaper)
+![Avello Native Light Theme with Settings Drawer](docs/screenshots/home-light-panel.png)
 
-Нажмите на щит слева от адреса или выберите Avello Shield в меню. Счётчик относится к текущей загрузке страницы. В списке видны до 100 доменов с числом блокировок. Нажмите на строку режима, чтобы переключить его для всех вкладок. После изменения параметров нажмите «Обновить страницу» или F5. Сначала сохраните данные форм.
+### Live Web Browsing & Avello Shield
+![Avello Native Web Browsing](docs/screenshots/browsing-web.png)
 
-- Базовый режим использует небольшой встроенный набор рекламных доменов.
-- Сбалансированный включён по умолчанию. Он добавляет известные трекеры и доменные правила [EasyList](https://easylist.to/easylist/easylist.txt) и [EasyPrivacy](https://easylist.to/easylist/easyprivacy.txt).
-- Строгий дополнительно блокирует сторонние скрипты, XMLHttpRequest и ping. Это может нарушить работу входа, оплаты и видеоплееров.
+---
 
-Во всех режимах Shield ограничивает автоматические всплывающие окна и скрывает несколько распространённых типов баннеров. Если сайт перестал работать, нажмите «Отключить на сайте» и обновите страницу. Исключение сохраняется для точного имени хоста. Сторонние cookies управляются отдельно для всех сайтов через экспериментальный метод WebView2 [Network.setCookieControls](https://chromedevtools.github.io/devtools-protocol/tot/Network/#method-setCookieControls). По умолчанию действует политика среды выполнения.
+## Key Features
 
-При запуске фоновый поток читает shield-v1.json из папки профиля. Если файла нет или ему исполнилось семь дней, Avello обращается к easylist.to по HTTPS за двумя списками без адресов посещённых страниц. При ошибке загрузки остаётся прежний кеш. Пока он недоступен, работают встроенные правила. В панели указана сумма записей двух списков без встроенных правил.
+- **🛡️ Avello Shield & YouTube Optimization**
+  - Built-in ad & tracker blocker with **Basic**, **Balanced** (default, caching EasyList & EasyPrivacy rules locally in `shield-v1.json`), and **Strict** modes.
+  - Per-host exceptions, third-party cookie controls (`Network.setCookieControls`), 256-entry domain decision cache per page, and YouTube ad-blocking / `/videoplayback` fast-path on `googlevideo.com`.
+- **🔐 Password Manager & Autofill**
+  - Local credential storage (`vault.dat`) encrypted per Windows user via **Windows DPAPI** (`CryptProtectData` / `CryptUnprotectData`).
+  - Non-blocking save/update offer banner, exact `origin` (`scheme://host[:port]`) autofill and multi-account picker, 18-character `BCryptGenRandom` password generator, clipboard copy with 30-second auto-clear, and WebView2 general form autofill toggle (`Ctrl+Shift+P`).
+- **🧩 Chromium Extensions Support**
+  - Real-time extension management powered by native WebView2 APIs (`ICoreWebView2Profile7` / `ICoreWebView2BrowserExtension`).
+  - Install from the **Chrome Web Store** (by URL or 32-character extension ID), unpacked directories (`manifest.json` MV2/MV3 + `_locales`), or `.crx` / `.zip` packages with pre-extraction ZIP path validation.
+  - One-click import from **Chrome, Edge, Brave, Vivaldi, and Yandex Browser**, plus `chrome-extension://` popup and options pages (`Ctrl+Shift+E`).
+- **🎨 Design & 60 FPS Animations**
+  - Light and Dark themes, **6 color accents** (`Mint`, `Lilac`, `Sky`, `Peach`, `Emerald`, `Rose`), **5 procedural wallpapers**, and Windows 11 DWM rounded corners + accent borders.
+  - Smooth 60 FPS `Motion` engine for theme transitions, gliding tab indicator, address focus glow, loading shimmer, hover effects, toast slides, and drawer panels — automatically halting timers when idle or minimized for 0% idle CPU usage.
+- **👤 User Profiles & Guest Mode**
+  - Complete per-profile data isolation under `%LOCALAPPDATA%\AvelloNative\Profiles\<id>` (WebView2 storage, tabs, preferences, bookmarks, DPAPI vault, extensions).
+  - Run multiple profiles simultaneously in separate windows (`instance.lock` per profile), switch profiles from the avatar panel (`Ctrl+Shift+U`), launch directly with `--profile <id>`, or start a temporary auto-cleaned session via `--guest`.
+- **🔄 Automatic Browser Updates**
+  - Background GitHub Releases check (`native-vX.Y.Z`, 24-hour cooldown) with non-blocking update banner and dedicated Updates panel (`… → Обновление браузера`).
+  - Strict FIPS 180-4 SHA-256 checksum verification against GitHub asset digests, ZIP validation, transactional replacement with `.bak` rollback, and automatic relaunch into the active profile.
+- **⚡ Memory Management & Task Manager**
+  - Three sleep policies (**Balanced**, **Economy**, **Maximum**) with Windows low-memory adaptation (`85%+` memory load or `< 1 GiB` free), form/media/camera/mic protection before sleep, and per-site sleep exclusions.
+  - Built-in **Task Manager** (`Shift+Esc`) tracking memory working set and normalized CPU usage per shell and WebView2 process.
+- **🧭 Customizable Dock & Smart Address Bar**
+  - Move the dock to the left, right, top, or bottom edge; drag buttons to reorder; enable compact or auto-hide mode; switch between horizontal and vertical tabs (`Ctrl+Shift+Y`); and hover tabs for live in-memory previews.
+  - Search open tabs, bookmarks, and local history (`500` unique URLs) directly from `Ctrl+L`, with optional opt-in Google Search suggestions.
 
-Поддерживаются только простые правила вида `||example.org^`. Сложные условия и исключения EasyList не обрабатываются, поэтому возможны ложные срабатывания. Фильтр пропускает основные навигации. Для ресурсов того же регистрируемого домена действуют только специальные правила YouTube.
+---
 
-### Производительность 0.7.2
+## Keyboard Shortcuts
 
-Shield хранит в памяти до 256 решений по доменам на страницу. При переходе, смене настроек или обновлении списков решения пересчитываются. Правила для адресов YouTube продолжают проверяться отдельно. Фильтрация ресурсов ограничена HTTP и HTTPS. При загрузке видеосегментов с поддоменов googlevideo.com на YouTube путь /videoplayback пропускается для медиа, XMLHttpRequest и Fetch, в том числе в строгом режиме. Рекламные вставки внутри таких потоков могут воспроизводиться.
+| Shortcut | Action |
+|---|---|
+| `Ctrl+L` | Focus address bar |
+| `Ctrl+T` / `Ctrl+W` | New tab / Close tab |
+| `Ctrl+Shift+T` | Reopen recently closed tab (up to 25) |
+| `Ctrl+Tab` / `Ctrl+1…9` | Switch tabs |
+| `Ctrl+Shift+Y` | Toggle horizontal / vertical tabs |
+| `Ctrl+Shift+B` | Toggle dock toolbar |
+| `Ctrl+D` / `Ctrl+H` / `Ctrl+J` | Toggle bookmark / History / Downloads |
+| `Ctrl+Shift+P` | Open Passwords & Forms |
+| `Ctrl+Shift+E` | Open Extensions |
+| `Ctrl+Shift+U` | Open User Profiles |
+| `Ctrl+,` | Open Settings |
+| `Shift+Esc` | Open Task Manager |
+| `Ctrl` + `+` / `-` / `0` | Zoom in / out / reset |
+| `Alt+←` / `Alt+→` / `F5` | Back / Forward / Reload |
 
-### YouTube
+---
 
-В панели Shield нажмите «Фильтр YouTube» для переключения на всех вкладках. По умолчанию он включён. Исключение для конкретного сайта имеет приоритет. Обновите открытую страницу для повторной загрузки сетевых ресурсов.
+## Installation & Requirements
 
-На страницах youtube.com и его поддоменов Shield блокирует отдельные рекламные запросы, скрывает рекламные карточки и баннеры, а при показе рекламы нажимает видимую доступную кнопку пропуска. Счётчик панели учитывает сетевые блокировки и всплывающие окна. Скрытые карточки и нажатия в него не входят. Фильтр не перематывает видео, не меняет звук и скорость. Ролики без кнопки пропуска, реклама в самом видеопотоке и интеграции автора могут остаться. Для встроенных на сторонних сайтах плееров специальный фильтр не применяется.
+- **OS**: Windows 10 or Windows 11 (x64).
+- **Installer (`AvelloSetup.exe`)**: Requires .NET Framework 4.8 (built into Windows). Downloads the latest `Avello-Native-x64.zip` from GitHub Releases, verifies its SHA-256 digest, installs Microsoft Edge WebView2 Runtime if missing, and installs Avello per user into `%LOCALAPPDATA%\Programs\AvelloNative` (uninstalling preserves your profile).
+- **Portable (`Avello-Native-x64.zip`)**: Extract `AvelloNative.exe`, `WebView2Loader.dll`, and `README.md` into the same folder and launch `AvelloNative.exe` (requires WebView2 Runtime).
+- **Note**: Binaries are currently unsigned (no publisher code-signing certificate). Close running Avello windows before manual upgrades.
 
-## Пароли и автозаполнение
+---
 
-Нажмите на значок ключа справа в адресной строке, используйте `Ctrl+Shift+P` или откройте «Пароли и формы» в меню «…» и настройках.
+## Privacy & Local Data
 
-- **Локальное хранилище DPAPI**: учётные данные шифруются средствами Windows (`CryptProtectData`) и сохраняются в `vault.dat` в папке профиля с привязкой к текущему пользователю Windows.
-- **Автозаполнение и сохранение**: при входе на сайт в верхней части страницы появляется неблокирующая панель предложения сохранить или обновить пароль. При совпадении точного `origin` (`scheme://host[:port]`) с одной сохранённой записью логин и пароль подставляются автоматически; при нескольких учётных записях их можно выбрать в панели.
-- **Управление записями**: в панели «Пароли и формы» доступны поиск по сайту и логину, добавление и редактирование записей, показ/скрытие пароля, копирование в буфер обмена (с автоматической очисткой через 30 секунд и при закрытии браузера), удаление и встроенный криптографически стойкий генератор паролей (`BCryptGenRandom`).
-- **Обычные формы**: автозаполнение адресов, телефонов и прочих полей форм WebView2 включается и очищается с подтверждением отдельно от паролей.
+All browser state is stored locally under `%LOCALAPPDATA%\AvelloNative` (with additional profiles in `Profiles\<id>`):
+- `profiles.json` — profile registry
+- `profile.json` — settings, open tabs, and up to 500 history entries
+- `bookmarks.json` — saved bookmarks
+- `vault.dat` — Windows DPAPI-encrypted passwords
+- `extensions.json` & `Extensions\` — installed extension metadata and files
+- `shield-v1.json` — cached EasyList / EasyPrivacy domain rules (refreshed weekly)
+- `WebView\` — isolated WebView2 runtime data
 
-## Расширения Chromium
+No telemetry is collected. Optional background connections go only to `easylist.to` (filter list cache), `api.github.com` (update checks), and `suggestqueries.google.com` (only if opt-in Google suggestions are enabled).
 
-Нажмите на значок пазла в адресной строке, используйте `Ctrl+Shift+E` или откройте «Расширения» в меню «…» и настройках.
+---
 
-- **Chrome Web Store**: установка по ссылке из магазина или по 32-символьному ID расширения (загрузка CRX2/CRX3 через WinHTTP с распаковкой и проверкой архива до записи в профиль).
-- **Локальные расширения**: установка из распакованной папки (`manifest.json` Manifest V2/V3 с поддержкой `_locales`) или из файла `.crx` / `.zip`.
-- **Импорт из браузеров**: перенос расширений, установленных в Chrome, Edge, Brave, Vivaldi и Яндекс Браузере.
-- **Управление в реальном времени**: включение, отключение и удаление через нативные интерфейсы WebView2 (`ICoreWebView2Profile7` / `ICoreWebView2BrowserExtension`), а также открытие страниц `chrome-extension://` (Popup и Настройки).
+## Building from Source
 
-## Панель и вкладки
+Requires Rust x64 toolchain (`x86_64-pc-windows-gnu`), Windows resource compiler (`windres`), and PowerShell (with .NET 4.8 `csc.exe` for the installer).
 
-Откройте настройки (Ctrl+,) и прокрутите вниз. Нажатие «Панель» меняет сторону по кругу. Полоса кнопок доступна слева, справа, сверху и снизу. Списки открываются справа для правой полосы и слева для остальных вариантов. Их ширину можно менять перетаскиванием границы с сайтом от 244 до 480 логических пикселей с учётом размера окна.
+```powershell
+# Run release build, unit tests (48 tests), and create Avello-Native-x64.zip
+.\package.ps1
 
-- Ctrl+Shift+B скрывает и возвращает кнопки. Также доступно меню «…».
-- Ctrl+Shift+Y переключает горизонтальные и вертикальные вкладки. Временно открыв другой список, закройте его крестиком для возврата к вкладкам.
-- Перетащите кнопку на другую, чтобы поменять их местами. «Компактный вид» уменьшает кнопки. «Сброс панели» возвращает исходный порядок и настройки.
-- «Автоскрытие» работает при закрытых списках. Подведите мышь к отметке у края страницы. Раскрытие начинается через 350 мс, скрытие через 520 мс после ухода курсора.
-- При наведении на другую вкладку через 480 мс появляется карточка. Последние восемь миниатюр хранятся только в памяти. Если снимок недоступен, видны заголовок, домен и состояние. Предпросмотр можно отключить в настройках.
+# Build the online installer AvelloSetup.exe
+.\installer\build.ps1
 
-## Адресная строка
+# Run the live WebView2 runtime integration test
+cargo test --release --locked runtime_test::sleep_and_resume -- --ignored --nocapture
+```
 
-Ctrl+L выбирает адрес. Начните печатать для поиска по открытым вкладкам, закладкам и истории. Стрелки вверх и вниз выбирают подсказку, Tab дополняет строку, Enter открывает выбранный результат или выполняет введённый запрос. Escape скрывает список. Щелчок по результату открытой вкладки переключает на неё. Shift+Delete или крестик удаляют выбранную запись истории. Закладки и вкладки при этом сохраняются.
-
-Подсказки Google отключены по умолчанию. При включении в настройках после подтверждения текст из 3–80 букв, пробелов и дефисов отправляется в Google после паузы в 350 мс ещё до Enter. Это может включать личные данные или начальную часть адреса. Подсказка Google открывает поиск Google. Для обычного ввода используется выбранная поисковая система.
-
-## Управление памятью
-
-В настройках (Ctrl+,) «Режим» переключает три профиля. В «Балансе» обычный сон наступает через выбранный интервал, глубокий — ещё через 15 минут. Если Windows сообщает о нагрузке на память от 85% или осталось меньше 1 ГиБ, пороги сокращаются до 60 и 90 секунд. В «Экономии» пороги составляют 60 и 75 секунд, при нехватке памяти 20 и 35 секунд. «Максимум» отключает автоматический сон. Смена интервала в «Экономии» возвращает «Баланс».
-
-Глубокий сон выгружает только фоновые страницы, которые ни разу не выбирали после создания. При первом выборе загружается URL. Состояние сценариев при этом теряется. Вкладки, которые вы уже просматривали, автоматически не выгружаются. Для сайтов с важной фоновой работой используйте правый клик по вкладке → «Не усыплять сайт». Правило действует для точного имени хоста. В настройках → «Исключения» выбор имени убирает правило.
-
-Перед автоматическим сном проверяются ввод, формы, фреймы, медиаплееры и признаки использования камеры или микрофона. Запрос доступа к камере, микрофону или захвату экрана защищает вкладку до закрытия её WebView. Проверки не охватывают все нестандартные приложения и звонки. Ручная выгрузка может удалить несохранённый ввод.
-
-## Ресурсы
-
-Shift+Esc или «… → Диспетчер задач» показывает рабочий набор памяти и загрузку CPU оболочки и процессов WebView2. Обновление раз в секунду только при открытой панели. Общие страницы памяти могут учитываться в нескольких процессах, знак ≥ означает неполные данные. Несколько вкладок могут делить один процесс.
-
-В настройках «Экономия памяти» управляет автоматическим сном. «Сон вкладок» меняет задержку от 1 до 30 минут, по умолчанию 5 минут. Сон пропускает активную, закреплённые, загружающиеся и воспроизводящие звук вкладки. При скачивании файла новые запросы сна приостанавливаются. Для непрерывной фоновой работы закрепите вкладку.
-
-Правый клик по фоновой вкладке позволяет усыпить её или выгрузить с подтверждением. При выборе спящая страница возобновляется. Выгруженная открывается заново по адресу без восстановления форм. При сбое процесса отрисовки активная страница автоматически перезагружается один раз за минуту, фоновая восстанавливается при выборе.
-
-## Пользовательские профили
-
-Нажмите на круглый аватар справа от адресной строки, используйте `Ctrl+Shift+U` или откройте «Профили» в меню «…» и настройках.
-
-- **Полная изоляция данных**: каждый пользовательский профиль хранит собственный контекст WebView2 (`WebView/`), вкладки и настройки (`profile.json`), закладки (`bookmarks.json`), зашифрованные пароли (`vault.dat`) и расширения (`extensions.json`, `Extensions/`).
-- **Одновременная работа и переключение**: разные профили можно открывать параллельно в отдельных окнах или переключаться между ними с сохранением текущей сессии.
-- **Гостевой режим (`--guest`)**: запускает временное окно в изолированной папке `%TEMP%`, которая автоматически удаляется при закрытии окна.
-- **Аргумент запуска**: конкретный профиль можно открыть из командной строки с флагом `--profile <id>`.
-
-## Автоматическое обновление
-
-Откройте панель «Обновления» через меню `… → Обновление браузера` или в настройках (`Ctrl+,`).
-
-- **Фоновая проверка**: раз в 24 часа (через 4 секунды после запуска, отключается параметром «Автообновление» в настройках и в панели «Обновления») Avello проверяет последний стабильный выпуск `native-vX.Y.Z` на GitHub Releases (`iDominiqe/Avello`).
-- **Проверка целостности**: загружаемый архив `Avello-Native-x64.zip` проверяется по SHA-256 контрольной сумме из метаданных GitHub и валидируется от опасных путей в каталоге ZIP до распаковки.
-- **Безопасная установка и откат**: при подтверждении «Перезапустить и обновить» выполняется резервное копирование текущих файлов, атомарная замена, обновление версии в реестре (для установленной копии) и автоматический перезапуск браузера с восстановлением активного профиля; при ошибке замены выполняется автоматический откат.
-
-## Оформление
-
-Откройте настройки шестерёнкой на панели или нажмите Ctrl+запятая. Доступны шесть акцентов («Мята», «Сирень», «Небо», «Персик», «Изумруд», «Роза»), пять процедурных пейзажей («Сумерки», «Лагуна», «Янтарь», «Аврора», «Полночь») и переключатели анимаций и эффекта стекла. Пейзаж также можно переключать прямо со стартового экрана, нажав на подпись в правом нижнем углу. На Windows 11 окно использует скруглённые углы и акцентную рамку DWM. Плавные 60 FPS анимации сопровождают смену темы и акцента, переключение вкладок, фокус адресной строки, загрузку страницы, наведение и уведомления; в состоянии покоя и при сворачивании окна таймер полностью останавливается, обеспечивая нулевую нагрузку на CPU. Стекло имитируется оттенками обоев и полупрозрачными на вид границами. Меню и адресная строка используют цвета текущей темы, а выделение текста сохраняет системный цвет Windows.
-
-## Управление
-
-- Ctrl+L выбирает адрес. Поисковые запросы отправляются в выбранную систему после Enter. В настройках доступны Google, DuckDuckGo и Bing.
-- Ctrl+T открывает вкладку, Ctrl+W и средняя кнопка мыши закрывают её. Ctrl+Tab переключает вкладки. Ctrl+1…9 выбирает вкладку.
-- Alt+← и Alt+→ перемещают по истории сайта. F5 обновляет. Кнопка «Домой» заменяет текущую страницу стартовым экраном.
-- Ctrl+D добавляет или удаляет закладку. Ctrl+H открывает историю. На панели находятся новая вкладка, закладки, история и список вкладок.
-- Ctrl и плюс или минус изменяют масштаб, Ctrl+0 сбрасывает его. Справа от адреса находится переключатель оформления.
-- При запуске можно передать несколько HTTP или HTTPS адресов. Первый открывается на экране, остальные загружаются в фоне.
-
-- Справа от адреса расположено меню «…». Правый клик по вкладке открывает закрепление, дублирование и закрытие. Перетащите вкладку на соседнюю для изменения порядка. Закреплённые вкладки остаются слева.
-- Ctrl+Shift+T возвращает до 25 недавно закрытых веб-страниц в пределах текущего сеанса.
-- Ctrl+, открывает настройки. Нажатие строки переключает значение. Масштаб из настроек применяется к новым вкладкам. Ctrl+J показывает загрузки текущего сеанса. Для активных передач доступны пауза и отмена, для поддерживаемых сервером передач — возобновление.
-- При старте загружается активная страница. Остальные открываются при выборе. При отключении восстановления сохраняются только закреплённые вкладки.
-
-## Данные и ограничения
-
-Отдельный корневой каталог данных расположен в %LOCALAPPDATA%\AvelloNative. Список профилей хранится в profiles.json, данные дополнительных профилей — в %LOCALAPPDATA%\AvelloNative\Profiles\<id>. В каждом профиле закладки записываются в bookmarks.json, зашифрованные пароли — в vault.dat (Windows DPAPI), метаданные и файлы расширений — в extensions.json и каталоге Extensions, данные сайтов и общих форм хранятся в WebView. В profile.json локально сохраняются настройки, адреса вкладок и история до 500 уникальных веб-адресов. Изначально восстановление, история и менеджер паролей включены. Отключение записи истории сохраняет старые записи. Очистка списка не затрагивает сессию, закладки и данные WebView2. Восстановление повторно открывает адреса без данных форм и позиции прокрутки. Одновременно можно открыть несколько окон для разных профилей (и одно окно на каждый профиль). Для проверок доступен отдельный корень по аргументу --test-profile и временное гостевое окно по --guest. При закрытии окна несохранённые данные страниц могут быть потеряны. Возможен импорт расширений из Chrome/Edge/Brave/Vivaldi/Yandex; переноса настроек или паролей из сторонних браузеров нет. Новые окна с HTTP(S) адресом открываются как вкладки. Авторизация через связанные всплывающие окна и переходы из about:blank могут не сработать. Интерфейс нарисован вручную и пока не имеет полной поддержки экранных дикторов.
-
-## Сборка и замеры
-
-Для выпуска запустите package.ps1 и installer/build.ps1. Опубликуйте Avello-Native-x64.zip и AvelloSetup.exe в стабильном GitHub Release с тегом native-vX.Y.Z и отметкой Latest. Режим AvelloSetup.exe /check проверяет загрузку и распаковку без установки. Код 0 означает успех.
-
-В каталоге исходников запустите package.ps1 в PowerShell с установленным Rust x64 и ресурсным компилятором Windows. Перед пересборкой закройте запущенные окна Avello. Проверено на x86_64-pc-windows-gnu. Сборка использует Cargo.lock.
-
-first-paint.txt в профиле содержит время от входа в main до завершения первой отрисовки оболочки в миллисекундах. Время запуска процесса ОС, отображения кадра монитором и загрузки сайта сюда не входит. Для оценки памяти учитывайте всё дерево процессов WebView2. Не сравнивайте стартовый экран без WebView2 с открытой веб-страницей.
+See [PERFORMANCE.md](PERFORMANCE.md) for memory/latency benchmarks and [CHANGELOG.md](CHANGELOG.md) for the full 1.0.0 release notes.

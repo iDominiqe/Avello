@@ -1,0 +1,323 @@
+use super::*;
+use std::collections::HashMap;
+use windows::core::Interface;
+use windows_sys::Win32::System::{ProcessStatus::*, Threading::*};
+
+#[derive(Default)]
+pub struct Monitor {
+    previous: HashMap<u32, (u64, u64)>,
+    last: Option<Instant>,
+    pub rows: [String; 3],
+}
+fn ticks(t: FILETIME) -> u64 {
+    (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
+}
+fn sample(pid: u32) -> Option<(u64, u64, usize)> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut mem = PROCESS_MEMORY_COUNTERS::default();
+        let mut created = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        let ok = GetProcessMemoryInfo(h, &mut mem, std::mem::size_of_val(&mem) as u32) != 0
+            && GetProcessTimes(h, &mut created, &mut exit, &mut kernel, &mut user) != 0;
+        CloseHandle(h);
+        ok.then(|| {
+            (
+                ticks(created),
+                ticks(kernel) + ticks(user),
+                mem.WorkingSetSize,
+            )
+        })
+    }
+}
+fn web_pids(v: &WebView) -> windows::core::Result<Vec<u32>> {
+    unsafe {
+        let list = v
+            .environment()
+            .cast::<ICoreWebView2Environment8>()?
+            .GetProcessInfos()?;
+        let mut n = 0;
+        list.Count(&mut n)?;
+        let mut ids = vec![];
+        for i in 0..n {
+            let mut pid = 0;
+            list.GetValueAtIndex(i)?.ProcessId(&mut pid)?;
+            if pid > 0 {
+                ids.push(pid as u32)
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
+    }
+}
+fn usage(delta: u64, seconds: f64, cores: usize) -> f64 {
+    (delta as f64 / 100000. / seconds / cores as f64).min(100.)
+}
+impl Monitor {
+    pub fn update(&mut self, tabs: &[Tab]) {
+        let now = Instant::now();
+        let elapsed = self
+            .last
+            .replace(now)
+            .map(|t| now.duration_since(t).as_secs_f64());
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        let mut next = HashMap::new();
+        let mut partial = [false; 2];
+        let mut ram = [0usize; 2];
+        let mut cpu = [0u64; 2];
+        let mut ids = vec![std::process::id()];
+        if let Some(v) = tabs.iter().find_map(|t| t.web.as_ref()) {
+            match web_pids(v) {
+                Ok(web) => ids.extend(web),
+                Err(_) => partial[1] = true,
+            }
+        }
+        for (index, pid) in ids.into_iter().enumerate() {
+            let group = index.min(1);
+            if let Some((created, time, bytes)) = sample(pid) {
+                ram[group] += bytes;
+                if let Some(&(start, prev)) = self.previous.get(&pid) {
+                    if start == created {
+                        cpu[group] += time.saturating_sub(prev)
+                    }
+                }
+                next.insert(pid, (created, time));
+            } else {
+                partial[group] = true
+            }
+        }
+        self.previous = next;
+        let line = |bytes: usize, time: u64, incomplete: bool| {
+            let percent =
+                elapsed.map_or("…".into(), |s| format!("{:.1}%", usage(time, s, cores)));
+            format!(
+                "{}{:.1} МБ   ·   CPU {}",
+                if incomplete { "≥ " } else { "" },
+                bytes as f64 / 1048576.,
+                percent
+            )
+        };
+        self.rows = [
+            line(ram[0] + ram[1], cpu[0] + cpu[1], partial[0] || partial[1]),
+            line(ram[0], cpu[0], partial[0]),
+            line(ram[1], cpu[1], partial[1]),
+        ];
+    }
+}
+
+impl Tab {
+    pub fn can_retry(&mut self) -> bool {
+        self.last_crash
+            .replace(Instant::now())
+            .is_none_or(|last| last.elapsed().as_secs() >= 60)
+    }
+    pub fn wake(&mut self) {
+        self.probe = None;
+        self.idle = Instant::now();
+        if let Some(v) = &self.web {
+            if let Ok(core) = v.webview().cast::<ICoreWebView2_3>() {
+                unsafe {
+                    let _ = core.Resume();
+                }
+            }
+        }
+        self.asleep = false;
+    }
+    pub fn silent(&self) -> bool {
+        let Some(v) = &self.web else { return false };
+        let Ok(core) = v.webview().cast::<ICoreWebView2_8>() else {
+            return false;
+        };
+        let mut playing = Default::default();
+        unsafe { core.IsDocumentPlayingAudio(&mut playing).is_ok() && !playing.as_bool() }
+    }
+    pub fn suspend(&mut self, h: HWND) -> bool {
+        if self.capture || self.pending || self.asleep || self.busy || self.pinned || !self.silent()
+        {
+            return false;
+        }
+        let Some(v) = &self.web else { return false };
+        let Ok(core) = v.webview().cast::<ICoreWebView2_3>() else {
+            return false;
+        };
+        let id = self.id;
+        self.pending = unsafe {
+            core.TrySuspend(&webview2_com::TrySuspendCompletedHandler::create(Box::new(
+                move |_, _| {
+                    send(h, Event::Suspended(id));
+                    Ok(())
+                },
+            )))
+            .is_ok()
+        };
+        self.pending
+    }
+    pub fn sleeping(&self) -> bool {
+        let Some(v) = &self.web else { return false };
+        let Ok(core) = v.webview().cast::<ICoreWebView2_3>() else {
+            return false;
+        };
+        let mut value = Default::default();
+        unsafe { core.IsSuspended(&mut value).is_ok() && value.as_bool() }
+    }
+    pub fn state(&self, active: bool) -> &'static str {
+        if active {
+            "Активна"
+        } else if self.url.is_empty() {
+            "Стартовая"
+        } else if self.web.is_none() {
+            "Выгружена"
+        } else if self.busy {
+            "Загрузка"
+        } else if self.asleep {
+            "Спит"
+        } else if self.pending {
+            "Засыпает…"
+        } else if self.capture {
+            "Защищена"
+        } else if self.pinned {
+            "Закреплена"
+        } else {
+            "В фоне"
+        }
+    }
+}
+impl Browser {
+    pub fn manage(&mut self) {
+        if self.panel == 6 {
+            self.monitor.update(&self.tabs);
+            unsafe {
+                let rect = RECT {
+                    left: self.px(60),
+                    top: self.px(144),
+                    right: self.px(300),
+                    bottom: self.px(self.hgt),
+                };
+                InvalidateRect(self.h, &rect, 0);
+            }
+        }
+        if !self.prefs.saver || self.downloads.iter().any(|d| d.running) {
+            return;
+        }
+        let (sleep, deep) = self.prefs.limits(policy::pressure());
+        let mut discarded = 0;
+        for (i, t) in self.tabs.iter_mut().enumerate() {
+            if i == self.active
+                || t.capture
+                || t.web.is_none()
+                || t.busy
+                || t.pinned
+                || t.pending
+                || self.prefs.protected(&t.url)
+            {
+                continue;
+            }
+            if t.asleep {
+                if t.can_discard(deep) && discarded < 3 && t.sleeping() && t.silent() {
+                    self.next += 1;
+                    t.id = self.next;
+                    t.web = None;
+                    t.asleep = false;
+                    discarded += 1;
+                } else if self.panel == 6 {
+                    t.asleep = t.sleeping()
+                }
+            } else if t.idle.elapsed().as_secs() >= sleep {
+                if let Some(start) = t.probe {
+                    if start.elapsed().as_secs() > 10 {
+                        t.probe = None;
+                        t.idle = Instant::now();
+                    }
+                } else {
+                    t.check_sleep(self.h);
+                }
+            }
+        }
+    }
+    pub fn apply_policy(&mut self) {
+        for (i, t) in self.tabs.iter_mut().enumerate() {
+            if i == self.active {
+                continue;
+            }
+            let low = self.prefs.saver && !self.prefs.protected(&t.url);
+            if !low {
+                t.wake()
+            }
+            if let Some(v) = &t.web {
+                let _ = v.set_memory_usage_level(if low {
+                    wry::MemoryUsageLevel::Low
+                } else {
+                    wry::MemoryUsageLevel::Normal
+                });
+            }
+        }
+    }
+    pub fn release_tab(&mut self, j: usize, discard: bool) {
+        let Some(t) = self.tabs.get_mut(j) else {
+            return;
+        };
+        if j == self.active
+            || t.capture
+            || t.pinned
+            || t.busy
+            || t.pending
+            || !t.silent()
+            || self.downloads.iter().any(|d| d.running)
+        {
+            self.notify("Вкладка сейчас недоступна");
+            return;
+        }
+        if !discard {
+            if !t.suspend(self.h) {
+                self.notify("Не удалось приостановить вкладку")
+            }
+            return;
+        }
+        if !allowed(&t.url) {
+            return;
+        }
+        unsafe {
+            if MessageBoxW(self.h,wide("При возврате страница загрузится заново. Данные форм и переходы внутри вкладки могут потеряться.").as_ptr(),wide("Выгрузить вкладку?").as_ptr(),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)!=IDYES{return}
+        }
+        self.next += 1;
+        t.id = self.next;
+        t.web = None;
+        t.asleep = false;
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn crash_loop_guard() {
+        let mut tab = Tab::blank(1);
+        assert!(tab.can_retry());
+        assert!(!tab.can_retry());
+    }
+    #[test]
+    fn old_settings() {
+        let p: Prefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(p.delay(), 5);
+        let p: Prefs = serde_json::from_str(r#"{"sleep_minutes":0}"#).unwrap();
+        assert_eq!(p.delay(), 5);
+    }
+    #[test]
+    fn cpu_is_normalized() {
+        assert_eq!(usage(10000000, 1., 4), 25.);
+        assert_eq!(usage(5000000, 2., 2), 12.5);
+    }
+    #[test]
+    fn sample_shell() {
+        let mut m = Monitor::default();
+        m.update(&[]);
+        assert!(m.previous.contains_key(&std::process::id()));
+        m.update(&[]);
+        assert!(m.rows[0].contains('%'));
+    }
+}

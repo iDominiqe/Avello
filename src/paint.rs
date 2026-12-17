@@ -127,8 +127,13 @@ impl Browser {
             return;
         }
         let dc = CreateCompatibleDC(out);
-        let bitmap = CreateCompatibleBitmap(out, dirty.right.max(1), dirty.bottom.max(1));
+        let bitmap = CreateCompatibleBitmap(
+            out,
+            (dirty.right - dirty.left).max(1),
+            (dirty.bottom - dirty.top).max(1),
+        );
         let old = SelectObject(dc, bitmap);
+        SetViewportOrgEx(dc, -dirty.left, -dirty.top, null_mut());
         SetBkMode(dc, TRANSPARENT as i32);
         SelectObject(dc, GetStockObject(NULL_PEN));
         let design::Colors {
@@ -159,8 +164,8 @@ impl Browser {
                 if c.p(y) >= dirty.bottom {
                     break;
                 }
-                let sky =
-                    self.scene[(i as usize * landscape::H / 48) * landscape::W + landscape::W / 2];
+                const SKY: [[u32; 48]; 3] = include!(concat!(env!("OUT_DIR"), "/glass.rs"));
+                let sky = SKY[self.prefs.wallpaper][i as usize];
                 let tint = mix(base, sky, if self.prefs.light { 0.045 } else { 0.13 });
                 c.fill(R(0, y, w + 2, (i + 1) * h / 48 - y + 1), 0, tint);
             }
@@ -346,7 +351,7 @@ impl Browser {
             let state = SaveDC(dc);
             IntersectClipRect(dc, c.p(59), c.p(98), c.p(302), c.p(h - 10));
             let slide = (20. * (1. - progress(self.motion.panel))) as i32;
-            SetViewportOrgEx(dc, -c.p(slide), 0, null_mut());
+            SetViewportOrgEx(dc, -dirty.left - c.p(slide), -dirty.top, null_mut());
             let hit_start = c.hits.len();
             if glass {
                 c.fill(R(60, 98, 239, h - 108), 18, edge);
@@ -360,6 +365,7 @@ impl Browser {
                     2 => "История",
                     4 => "Загрузки",
                     5 => "Настройки",
+                    6 => "Диспетчер задач",
                     _ => "Вкладки",
                 },
                 19,
@@ -369,8 +375,14 @@ impl Browser {
             );
             c.btn(R(260, 106, 30, 30), "\u{e711}", A::Panel(self.panel), false);
             let tabs = self.panel == 3;
-            let settings = self.options();
-            let len = if self.panel == 4 {
+            let settings = if self.panel == 5 {
+                self.options()
+            } else {
+                vec![]
+            };
+            let len = if self.panel == 6 {
+                3 + self.tabs.len()
+            } else if self.panel == 4 {
                 self.downloads.len()
             } else if self.panel == 5 {
                 settings.len()
@@ -393,6 +405,64 @@ impl Browser {
             for i in self.offset..len.min(self.offset + rows) {
                 let y = 150 + (i - self.offset) as i32 * 44;
                 let row = R(64, y, 228, 39);
+                if self.panel == 6 {
+                    if i < 3 {
+                        c.fill(row, 10, if i == 0 { surf } else { self.field() });
+                        c.text(
+                            R(74, y, 204, 20),
+                            [
+                                "Всего · рабочая память",
+                                "Оболочка Avello",
+                                "Процессы WebView2",
+                            ][i],
+                            13,
+                            ink,
+                            600,
+                            false,
+                        );
+                        c.text(
+                            R(74, y + 19, 208, 18),
+                            &self.monitor.rows[i],
+                            12,
+                            accent,
+                            500,
+                            false,
+                        );
+                    } else {
+                        let j = i - 3;
+                        let tab = &self.tabs[j];
+                        let action = A::Select(j);
+                        c.hit(row, action);
+                        if j == self.active || self.hover == action {
+                            c.fill(row, 9, surf)
+                        }
+                        c.text(R(74, y, 170, 20), &tab.title, 13, ink, 500, false);
+                        c.text(
+                            R(74, y + 19, 170, 18),
+                            tab.state(j == self.active),
+                            12,
+                            if tab.asleep { accent } else { dim },
+                            400,
+                            false,
+                        );
+                        if j != self.active
+                            && !tab.pinned
+                            && tab.web.is_some()
+                            && !tab.busy
+                            && !tab.pending
+                            && !tab.asleep
+                            && self.prefs.saver
+                        {
+                            c.btn(
+                                R(251, y + 3, 32, 32),
+                                "\u{e708}",
+                                A::Release(j, false),
+                                false,
+                            );
+                        }
+                    }
+                    continue;
+                }
                 if self.panel == 5 {
                     let (name, value) = &settings[i];
                     let a = A::Option(i);
@@ -464,7 +534,10 @@ impl Browser {
             }
             RestoreDC(dc, state);
         }
-        if t.web.is_none() {
+        if t.web.is_none() && !self.launching {
+            if self.scene.is_empty() {
+                self.scene = landscape::wallpaper(self.prefs.wallpaper);
+            }
             self.home(&mut c, dirty);
         }
         if !self.message.is_empty() {

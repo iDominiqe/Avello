@@ -57,6 +57,39 @@ impl Browser {
                         A::Pin(i),
                     ),
                     ("Дублировать", A::Duplicate(i)),
+                    (
+                        if self.prefs.protected(&t.url) {
+                            "Разрешить сон сайта"
+                        } else {
+                            "Не усыплять сайт"
+                        },
+                        if allowed(&t.url) {
+                            A::Protect(i)
+                        } else {
+                            A::None
+                        },
+                    ),
+                    (
+                        "Усыпить",
+                        if self.prefs.saver
+                            && i != self.active
+                            && t.web.is_some()
+                            && !t.asleep
+                            && !t.pinned
+                        {
+                            A::Release(i, false)
+                        } else {
+                            A::None
+                        },
+                    ),
+                    (
+                        "Выгрузить",
+                        if i != self.active && t.web.is_some() && !t.pinned {
+                            A::Release(i, true)
+                        } else {
+                            A::None
+                        },
+                    ),
                     ("", A::None),
                     ("Вернуть закрытую\tCtrl+Shift+T", undo),
                     ("Закрыть вкладку", A::Close(i)),
@@ -70,6 +103,7 @@ impl Browser {
                     ("Вернуть закрытую\tCtrl+Shift+T", undo),
                     ("", A::None),
                     ("Все вкладки", A::Panel(3)),
+                    ("Диспетчер задач\tShift+Esc", A::Panel(6)),
                     ("Закладки", A::Panel(1)),
                     ("История\tCtrl+H", A::Panel(2)),
                     ("Загрузки\tCtrl+J", A::Panel(4)),
@@ -129,6 +163,16 @@ impl Browser {
                 "Пейзаж",
                 ["Сумерки", "Лагуна", "Янтарь"][self.prefs.wallpaper].into(),
             ),
+            (
+                "Сон вкладок",
+                if self.prefs.saver {
+                    format!("{} мин", self.prefs.limits(false).0 / 60)
+                } else {
+                    "Выкл.".into()
+                },
+            ),
+            ("Режим", self.prefs.mode.label().into()),
+            ("Исключения", self.prefs.exceptions.len().to_string()),
         ]
     }
     pub fn option(&mut self, j: usize) {
@@ -160,17 +204,10 @@ impl Browser {
             }
             6 => {
                 p.saver = !p.saver;
-                for (i, t) in self.tabs.iter().enumerate() {
-                    if i != self.active {
-                        if let Some(v) = &t.web {
-                            let _ = v.set_memory_usage_level(if p.saver {
-                                wry::MemoryUsageLevel::Low
-                            } else {
-                                wry::MemoryUsageLevel::Normal
-                            });
-                        }
-                    }
+                if p.saver && p.mode == policy::Mode::Fast {
+                    p.mode = policy::Mode::Balanced;
                 }
+                self.apply_policy();
             }
             7 => {
                 p.history = !p.history;
@@ -186,7 +223,43 @@ impl Browser {
             11 => p.glass = !p.glass,
             12 => {
                 p.wallpaper = (p.wallpaper + 1) % 3;
-                self.scene = landscape::wallpaper(p.wallpaper)
+                self.scene = vec![]
+            }
+            13 => {
+                if p.mode == policy::Mode::Eco {
+                    p.mode = policy::Mode::Balanced;
+                    p.sleep_minutes = 1;
+                }
+                if !p.saver {
+                    self.option(6);
+                    return;
+                }
+                p.sleep_minutes = match p.delay() {
+                    1 => 5,
+                    5 => 15,
+                    15 => 30,
+                    _ => 1,
+                };
+            }
+            14 => {
+                p.mode = p.mode.next();
+                p.saver = p.mode != policy::Mode::Fast;
+                self.apply_policy();
+            }
+            15 => {
+                if p.exceptions.is_empty() {
+                    self.notify("Правый клик по вкладке → Не усыплять сайт");
+                    return;
+                }
+                let list = p.exceptions.clone();
+                let options: Vec<_> = list
+                    .iter()
+                    .enumerate()
+                    .map(|(i, h)| (h.as_str(), A::Item(i)))
+                    .collect();
+                if let A::Item(i) = choose(self.h, &options) {
+                    p.exceptions.remove(i);
+                }
             }
             _ => return,
         }

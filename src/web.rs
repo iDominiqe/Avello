@@ -15,6 +15,44 @@ impl Drop for Icon {
 pub fn attach(view: &WebView, h: HWND, id: u64) {
     unsafe {
         let mut token = 0;
+        // Be conservative for the lifetime of a WebView which requested capture.
+        if let Ok(v) = view.webview().cast::<ICoreWebView2_27>() {
+            let _ = v.add_ScreenCaptureStarting(
+                &webview2_com::ScreenCaptureStartingEventHandler::create(Box::new(move |_, _| {
+                    send(h, Event::Capture(id));
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+        let _ = view.webview().add_PermissionRequested(
+            &webview2_com::PermissionRequestedEventHandler::create(Box::new(move |_, a| {
+                if let Some(a) = a {
+                    let mut kind = COREWEBVIEW2_PERMISSION_KIND_CAMERA;
+                    a.PermissionKind(&mut kind)?;
+                    if kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA
+                        || kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+                    {
+                        send(h, Event::Capture(id))
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+        let _ = view.webview().add_ProcessFailed(
+            &webview2_com::ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+                    args.ProcessFailedKind(&mut kind)?;
+                    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                        send(h, Event::RendererExited(id));
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
         if let Ok(v) = view.webview().cast::<ICoreWebView2_4>() {
             let _ = v.add_DownloadStarting(
                 &DownloadStartingEventHandler::create(Box::new(move |_, a| {

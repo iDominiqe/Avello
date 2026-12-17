@@ -1,7 +1,11 @@
 #![windows_subsystem = "windows"]
 mod actions;
 mod design;
+mod policy;
 mod profile;
+mod resources;
+#[cfg(test)]
+mod runtime_test;
 mod web;
 use profile::*;
 mod landscape;
@@ -131,12 +135,15 @@ enum A {
     Undo,
     Pin(usize),
     Duplicate(usize),
+    Release(usize, bool),
+    Protect(usize),
     Option(usize),
     Download(usize, bool),
 }
 enum Event {
     Act(A),
     Open(String),
+    Background(String),
     Title(u64, String),
     Source(u64),
     Busy(u64, bool),
@@ -145,6 +152,10 @@ enum Event {
     Blur,
     Scroll(i32),
     Tick,
+    Suspended(u64),
+    Capture(u64),
+    Checked(u64, Instant, bool),
+    RendererExited(u64),
     Favicon(u64),
     Icon(u64, String, web::Icon),
     Download(ICoreWebView2DownloadOperation),
@@ -184,6 +195,7 @@ fn shortcut(key: u32) -> A {
         }
     } else {
         match key {
+            27 if shift => A::Panel(6),
             116 => A::Reload,
             37 if alt => A::Back,
             39 if alt => A::Forward,
@@ -198,6 +210,13 @@ struct Tab {
     url: String,
     web: Option<WebView>,
     busy: bool,
+    idle: Instant,
+    visited: bool,
+    capture: bool,
+    probe: Option<Instant>,
+    pending: bool,
+    asleep: bool,
+    last_crash: Option<Instant>,
     pinned: bool,
     icon: Option<web::Icon>,
     zoom: i32,
@@ -210,6 +229,13 @@ impl Tab {
             url: String::new(),
             web: None,
             busy: false,
+            idle: Instant::now(),
+            visited: false,
+            capture: false,
+            probe: None,
+            pending: false,
+            asleep: false,
+            last_crash: None,
             pinned: false,
             icon: None,
             zoom: 10,
@@ -222,6 +248,7 @@ struct Browser {
     edit: HWND,
     font: HFONT,
     motion: design::Motion,
+    monitor: resources::Monitor,
     scale: f32,
     w: i32,
     hgt: i32,
@@ -242,6 +269,7 @@ struct Browser {
     history: Links,
     marks: Links,
     scene: Vec<u32>,
+    launching: bool,
     message: String,
     until: Option<Instant>,
     minute: u16,
@@ -343,9 +371,10 @@ impl Browser {
             SetFocus(self.h);
         }
         if i != self.active {
+            self.tabs[self.active].idle = Instant::now();
             if let Some(v) = &self.current().web {
                 let _ = v.set_visible(false);
-                if self.prefs.saver {
+                if self.prefs.saver && !self.prefs.protected(&self.current().url) {
                     let _ = v.set_memory_usage_level(wry::MemoryUsageLevel::Low);
                 }
             }
@@ -354,6 +383,8 @@ impl Browser {
             self.motion.start(self.h, self.prefs.motion, false)
         }
         self.active = i;
+        self.tabs[i].visited = true;
+        self.tabs[i].wake();
         if self.current().web.is_none() && allowed(&self.current().url) {
             let url = self.current().url.clone();
             self.address();
@@ -391,8 +422,11 @@ impl Browser {
             }
             return;
         }
+        self.create_view(self.active, url);
+    }
+    fn create_view(&mut self, index: usize, url: String) {
         let h = self.h;
-        let id = self.current().id;
+        let id = self.tabs[index].id;
         let env = self
             .tabs
             .iter()
@@ -400,6 +434,7 @@ impl Browser {
         let mut builder = WebViewBuilder::new_with_web_context(&mut self.context)
             .with_bounds(self.area.bounds())
             .with_visible(false)
+            .with_initialization_script(include_str!("guard.js"))
             .with_url(&url)
             .with_navigation_handler(|s| allowed(&s) || s == "about:blank")
             .with_new_window_req_handler(move |s, _| {
@@ -454,14 +489,19 @@ impl Browser {
             );
         }
         web::attach(&view, h, id);
-        let t = &mut self.tabs[self.active];
+        let t = &mut self.tabs[index];
         t.url = url;
         t.busy = true;
         if t.zoom != 10 {
             let _ = view.zoom(t.zoom as f64 / 10.);
         }
+        if index != self.active && self.prefs.saver && !self.prefs.protected(&t.url) {
+            let _ = view.set_memory_usage_level(wry::MemoryUsageLevel::Low);
+        }
         t.web = Some(view);
-        self.activate(self.active);
+        if index == self.active {
+            self.activate(index);
+        }
     }
 
     fn theme(&mut self) {
@@ -487,7 +527,85 @@ impl Browser {
         ) {
             self.dirty = true
         }
+        if matches!(e, Event::Act(A::Select(_)) | Event::Open(_)) {
+            self.launching = false;
+        }
         match e {
+            Event::Background(url) => {
+                self.next += 1;
+                self.tabs.push(Tab {
+                    zoom: self.prefs.zoom,
+                    url: url.clone(),
+                    ..Tab::blank(self.next)
+                });
+                self.create_view(self.tabs.len() - 1, url);
+                self.dirty = true;
+                return;
+            }
+            Event::RendererExited(id) => {
+                let Some(i) = self.tabs.iter().position(|t| t.id == id) else {
+                    return;
+                };
+                let t = &mut self.tabs[i];
+                t.busy = false;
+                t.asleep = false;
+                t.pending = false;
+                if i != self.active && allowed(&t.url) {
+                    self.next += 1;
+                    t.id = self.next;
+                    t.web = None;
+                } else if t.can_retry() && t.web.as_ref().is_some_and(|v| v.reload().is_ok()) {
+                    self.notify("Сбой страницы · Перезагружаем");
+                } else {
+                    self.notify("Сбой страницы · Обновите через F5");
+                }
+            }
+            Event::Capture(id) => {
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    t.capture = true;
+                    t.wake();
+                }
+            }
+            Event::Checked(id, epoch, ok) => {
+                if let Some((i, t)) = self.tabs.iter_mut().enumerate().find(|(_, t)| t.id == id) {
+                    if epoch != t.idle {
+                        return;
+                    }
+                    t.probe = None;
+                    if i != self.active
+                        && ok
+                        && self.prefs.saver
+                        && self.prefs.mode != policy::Mode::Fast
+                        && !self.prefs.protected(&t.url)
+                        && !self.downloads.iter().any(|d| d.running)
+                        && t.suspend(self.h)
+                    {
+                        return;
+                    }
+                    t.idle = Instant::now();
+                }
+                return;
+            }
+            Event::Suspended(id) => {
+                if let Some((i, t)) = self.tabs.iter_mut().enumerate().find(|(_, t)| t.id == id) {
+                    t.pending = false;
+                    if i == self.active
+                        || t.pinned
+                        || t.capture
+                        || !self.prefs.saver
+                        || self.prefs.protected(&t.url)
+                        || t.busy
+                        || self.downloads.iter().any(|d| d.running)
+                    {
+                        t.wake()
+                    } else {
+                        t.asleep = t.sleeping();
+                        if !t.asleep {
+                            t.idle = Instant::now()
+                        }
+                    }
+                }
+            }
             Event::DropTab(i, j) => reorder(&mut self.tabs, &mut self.active, i, j),
             Event::Download(op) => {
                 self.downloads.insert(0, web::Download::new(op));
@@ -510,7 +628,12 @@ impl Browser {
             }
             Event::Act(a) => self.act(a),
             Event::Open(u) => {
-                self.new_tab();
+                if self.current().web.is_some()
+                    || !self.current().url.is_empty()
+                    || self.current().pinned
+                {
+                    self.new_tab();
+                }
                 self.navigate(u);
             }
             Event::Blur => {
@@ -524,6 +647,7 @@ impl Browser {
                     3 => self.tabs.len(),
                     4 => self.downloads.len(),
                     5 => self.options().len(),
+                    6 => self.tabs.len() + 3,
                     _ => self.items().len(),
                 };
                 let limit = len.saturating_sub(((self.hgt - 158) / 44).max(1) as usize);
@@ -538,6 +662,10 @@ impl Browser {
             }
             Event::Resize => self.layout(false),
             Event::Tick => {
+                self.manage();
+                if self.current().web.is_some() && !self.scene.is_empty() {
+                    self.scene = vec![];
+                }
                 self.save();
                 let mut changed = false;
                 for d in &mut self.downloads {
@@ -578,6 +706,8 @@ impl Browser {
                 } else {
                     if let Event::Busy(_, busy) = e {
                         t.busy = busy;
+                        t.probe = None;
+                        t.idle = Instant::now();
                     }
                     if let Some(url) = t.web.as_ref().and_then(|v| v.url().ok()) {
                         if url == "about:blank" && t.busy && allowed(&t.url) {
@@ -605,12 +735,28 @@ impl Browser {
     fn act(&mut self, a: A) {
         let i = self.active;
         match a {
+            A::Protect(j) => {
+                if let Some(host) = self.tabs.get(j).and_then(|t| policy::host(&t.url)) {
+                    if self.prefs.exceptions.contains(&host) {
+                        self.prefs.exceptions.retain(|h| h != &host);
+                    } else {
+                        self.prefs.exceptions.push(host);
+                        self.apply_policy();
+                    }
+                    self.dirty = true;
+                    self.save();
+                }
+            }
+            A::Release(j, d) => self.release_tab(j, d),
             A::Option(j) => self.option(j),
             A::Menu(tab) => self.menu(tab),
             A::Download(j, cancel) => self.download_action(j, cancel),
             A::Pin(j) => {
                 if let Some(t) = self.tabs.get_mut(j) {
                     t.pinned = !t.pinned;
+                    if t.pinned {
+                        t.wake()
+                    }
                     let boundary = self
                         .tabs
                         .iter()
@@ -734,6 +880,10 @@ impl Browser {
                     }
                 }
                 self.panel = if self.panel == p { 0 } else { p };
+                self.monitor = Default::default();
+                if self.panel == 6 {
+                    self.monitor.update(&self.tabs);
+                }
                 self.motion
                     .start(self.h, self.prefs.motion && self.panel != 0, true);
                 self.offset = 0;
@@ -1099,6 +1249,7 @@ fn main() {
             edit,
             font: null_mut(),
             motion: Default::default(),
+            monitor: Default::default(),
             scale: 1.,
             w: 0,
             hgt: 0,
@@ -1111,7 +1262,8 @@ fn main() {
             hover: A::None,
             panel: 0,
             offset: 0,
-            scene: landscape::wallpaper(profile.prefs.wallpaper),
+            scene: vec![],
+            launching: true,
             prefs: profile.prefs,
             dirty: false,
             closed: VecDeque::new(),
@@ -1130,10 +1282,15 @@ fn main() {
         APP.with(|a| *a.borrow_mut() = Some(b));
         ShowWindow(h, SW_SHOWMAXIMIZED);
         SetTimer(h, 1, 1000, None);
-        if let Some(u) = std::env::args().nth(1).filter(|s| allowed(s)) {
-            send(h, Event::Open(u))
-        } else {
+        let mut urls = std::env::args().skip(1).filter(|s| allowed(s)).peekable();
+        if urls.peek().is_none() {
             send(h, Event::Act(A::Select(active)))
+        }
+        if let Some(first) = urls.next() {
+            send(h, Event::Open(first));
+        }
+        for url in urls {
+            send(h, Event::Background(url));
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -1142,7 +1299,7 @@ fn main() {
                 action = match msg.wParam {
                     13 if msg.hwnd == edit => A::Enter,
                     65 if msg.hwnd == edit && GetKeyState(VK_CONTROL as i32) < 0 => A::Focus,
-                    27 if msg.hwnd == edit => A::Escape,
+                    27 if msg.hwnd == edit && GetKeyState(VK_SHIFT as i32) >= 0 => A::Escape,
                     _ => shortcut(msg.wParam as u32),
                 };
             }

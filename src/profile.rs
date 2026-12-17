@@ -56,10 +56,21 @@ pub struct Prefs {
     pub icons: bool,
     pub shortcuts: bool,
     pub saver: bool,
+    pub mode: policy::Mode,
+    pub exceptions: Vec<String>,
+    pub sleep_minutes: u64,
     pub accent: usize,
     pub motion: bool,
     pub glass: bool,
     pub wallpaper: usize,
+}
+impl Prefs {
+    pub fn delay(&self) -> u64 {
+        match self.sleep_minutes {
+            1 | 5 | 15 | 30 => self.sleep_minutes,
+            _ => 5,
+        }
+    }
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -72,6 +83,9 @@ impl Default for Prefs {
             icons: true,
             shortcuts: true,
             saver: true,
+            mode: Default::default(),
+            exceptions: vec![],
+            sleep_minutes: 5,
             accent: 0,
             motion: true,
             glass: true,

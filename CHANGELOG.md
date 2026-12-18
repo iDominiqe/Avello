@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.5.0] — Local performance work
+
+- Improved first-view rendering and reduced redundant tab activation, layout, bounds and memory-level calls.
+- Reduced WebView2 Shield request costs and strengthened cache/resource evaluation.
+- Improved tab startup, memory adaptation and unified Eco/Balanced/Fast/Gaming performance modes.
+- Strengthened multithreaded download range boundaries and added 2 MiB four-thread SHA-256 coverage.
+- Added a 3-run local benchmark against the 8130484 baseline, Chrome and Edge for 5 and 30 tabs.
+
 ## [1.4.0] — Local build
 
 - View two web tabs together with Ctrl+Shift+S, resize the panes and keep both visible tabs awake.

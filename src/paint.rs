@@ -315,19 +315,21 @@ impl Browser {
                 R(135, 43, 28, 28),
                 "\u{e83d}",
                 A::OpenPage(pages::Page::Shield),
-                b.panel == 7 || b.shield.enabled(t),
+                b.page == Some(pages::Page::Shield) || b.shield.enabled(t),
             );
             c.btn(
                 R(w - 166, 43, 28, 28),
                 "\u{ea86}",
                 A::OpenPage(pages::Page::Extensions),
-                b.panel == 9 || b.extensions.count_enabled() > 0,
+                b.page == Some(pages::Page::Extensions) || b.extensions.count_enabled() > 0,
             );
             c.btn(
                 R(w - 136, 43, 28, 28),
                 "\u{e8d7}",
                 A::OpenPage(pages::Page::Passwords),
-                b.panel == 8 || b.passwords.has_match(&t.url) || b.has_password_offer(),
+                b.page == Some(pages::Page::Passwords)
+                    || b.passwords.has_match(&t.url)
+                    || b.has_password_offer(),
             );
             let marked = b.marks.iter().any(|(_, s)| s == &t.url);
             c.btn(
@@ -339,7 +341,7 @@ impl Browser {
             {
                 let pr = R(w - 70, 43, 28, 28);
                 c.hit(pr, A::OpenPage(pages::Page::Profiles));
-                let active_p = b.panel == 10;
+                let active_p = b.page == Some(pages::Page::Profiles);
                 let hover_p = b.hover == A::OpenPage(pages::Page::Profiles);
                 let (pcol, picon) = if b.profiles.guest {
                     (dim, "\u{e77b}")
@@ -573,7 +575,8 @@ impl Browser {
             return;
         }
         draw_addr_strip(&mut c, self);
-        if self.panel == 5 {
+        if self.page == Some(pages::Page::Settings) {
+            c.fill(R(6, 76, 230, h - 82), 12, surf);
             for (index, label) in pages::SETTINGS_CATEGORIES.iter().enumerate() {
                 let row = R(18, 88 + index as i32 * 38, 218, 34);
                 let action = A::SettingsCategory(index);
@@ -609,9 +612,10 @@ impl Browser {
                     false,
                 );
             }
+            c.fill(R(244, 76, 1, h - 82), 0, edge);
         }
-        if self.panel != 0 {
-            let R(dx, dy, dw, dh) = geo.drawer;
+        if let Some(page) = self.page {
+            let R(dx, dy, dw, dh) = geo.content;
             let extra = dw - 244;
             let h = dh + 108;
             let state = SaveDC(dc);
@@ -620,64 +624,30 @@ impl Browser {
             let oy = c.p(dy - 98);
             SetViewportOrgEx(dc, ox, oy, null_mut());
             let hit_start = c.hits.len();
-            if glass {
-                c.card(R(60, 98, 239 + extra, dh), 18, mix(base, field, 0.36), edge);
-            } else {
-                c.card(
-                    R(60, 98, 239 + extra, dh),
-                    18,
-                    mix(base, field, 0.24),
-                    mix(base, dim, 0.16),
-                );
-            }
-            c.fill(R(73, 143, 210 + extra, 1), 0, mix(base, dim, 0.22));
+            c.fill(R(73, 143, 210 + extra, 1), 0, edge);
             c.text(
-                R(70, 102, if self.panel == 1 { 150 } else { 180 } + extra, 40),
-                match self.panel {
-                    1 => "Закладки",
-                    2 => "История",
-                    4 => "Загрузки",
-                    5 => "Настройки",
-                    6 => "Диспетчер задач",
-                    7 => "Avello Shield",
-                    8 => "Пароли и формы",
-                    9 => "Расширения",
-                    10 => "Профили",
-                    11 => "Обновления",
-                    12 => "О браузере",
-                    _ => "Вкладки",
-                },
+                R(70, 102, 180 + extra, 40),
+                page.title(),
                 19,
                 ink,
                 600,
                 false,
             );
-            if self.panel == 1 {
-                c.btn(
-                    R(226 + extra, 106, 30, 30),
-                    "\u{e712}",
-                    A::BookmarksMenu,
-                    false,
-                );
+            if page == pages::Page::Bookmarks {
+                c.btn(R(dw - 34, 106, 30, 30), "\u{e712}", A::BookmarksMenu, false);
             }
-            c.btn(
-                R(260 + extra, 106, 30, 30),
-                "\u{e711}",
-                A::Close(usize::MAX),
-                false,
-            );
-            let tabs = self.panel == 3;
-            let settings = if self.panel == 5 {
+            let tabs = page == pages::Page::Tabs;
+            let settings = if page == pages::Page::Settings {
                 self.visible_options()
             } else {
                 vec![]
             };
-            let shield = if self.panel == 7 {
+            let shield = if page == pages::Page::Shield {
                 self.shield_rows()
             } else {
                 vec![]
             };
-            let pass_rows = if self.panel == 8 || self.panel == 5 {
+            let pass_rows = if page == pages::Page::Passwords || page == pages::Page::Settings {
                 c.fill(
                     R(64, 150, 228 + extra, 30),
                     10,
@@ -692,38 +662,38 @@ impl Browser {
             } else {
                 vec![]
             };
-            let ext_rows = if self.panel == 9 {
+            let ext_rows = if page == pages::Page::Extensions {
                 self.extension_rows()
             } else {
                 vec![]
             };
-            let prof_rows = if self.panel == 10 {
+            let prof_rows = if page == pages::Page::Profiles {
                 self.profile_rows()
             } else {
                 vec![]
             };
-            let upd_rows = if self.panel == 11 {
+            let upd_rows = if page == pages::Page::Updates {
                 self.update_rows()
             } else {
                 vec![]
             };
-            let len = if self.panel == 11 {
+            let len = if page == pages::Page::Updates {
                 upd_rows.len()
-            } else if self.panel == 12 {
+            } else if page == pages::Page::About {
                 3
-            } else if self.panel == 10 {
+            } else if page == pages::Page::Profiles {
                 prof_rows.len()
-            } else if self.panel == 9 {
+            } else if page == pages::Page::Extensions {
                 ext_rows.len()
-            } else if self.panel == 8 {
+            } else if page == pages::Page::Passwords {
                 pass_rows.len()
-            } else if self.panel == 7 {
+            } else if page == pages::Page::Shield {
                 shield.len()
-            } else if self.panel == 6 {
+            } else if page == pages::Page::Performance {
                 4 + self.tabs.len()
-            } else if self.panel == 4 {
+            } else if page == pages::Page::Downloads {
                 self.downloads.len()
-            } else if self.panel == 5 {
+            } else if page == pages::Page::Settings {
                 settings.len()
             } else if tabs {
                 self.tabs.len()
@@ -733,7 +703,7 @@ impl Browser {
             if len == 0 {
                 c.text(R(72, 155, 206, 32), "Здесь пока пусто", 14, dim, 400, false);
             }
-            if self.panel == 5 {
+            if page == pages::Page::Settings {
                 c.text(
                     R(74, 150, 208 + extra, 30),
                     if self.settings_filter.is_empty() {
@@ -747,7 +717,7 @@ impl Browser {
                     false,
                 );
             }
-            let y_base = if self.panel == 8 || self.panel == 5 {
+            let y_base = if page == pages::Page::Passwords || page == pages::Page::Settings {
                 190
             } else {
                 150
@@ -763,7 +733,7 @@ impl Browser {
             for i in self.offset..len.min(self.offset + rows) {
                 let y = y_base + (i - self.offset) as i32 * 44;
                 let row = R(64, y, 228 + extra, 39);
-                if self.panel == 12 {
+                if page == pages::Page::About {
                     let (label, value) = match i {
                         0 => ("Avello Native", updater::CURRENT_VERSION),
                         1 => ("Внутренние страницы", "Без WebView2"),
@@ -774,7 +744,7 @@ impl Browser {
                     c.text(R(199 + extra, y, 90, 39), value, 12, accent, 500, true);
                     continue;
                 }
-                if self.panel == 11 {
+                if page == pages::Page::Updates {
                     match &upd_rows[i] {
                         updater::UpdateRow::CurrentVersion => {
                             c.fill(row, 10, mix(field, accent, 0.12));
@@ -887,7 +857,7 @@ impl Browser {
                     }
                     continue;
                 }
-                if self.panel == 10 {
+                if page == pages::Page::Profiles {
                     match &prof_rows[i] {
                         profiles::ProfileRow::Create => {
                             let a = A::Profile(0);
@@ -989,7 +959,7 @@ impl Browser {
                     }
                     continue;
                 }
-                if self.panel == 9 {
+                if page == pages::Page::Extensions {
                     match &ext_rows[i] {
                         extensions::ExtRow::InstallStore => {
                             let a = A::Extension(0);
@@ -1125,7 +1095,7 @@ impl Browser {
                     }
                     continue;
                 }
-                if self.panel == 8 {
+                if page == pages::Page::Passwords {
                     match &pass_rows[i] {
                         passwords::PanelRow::AddButton => {
                             let a = A::Password(0);
@@ -1298,7 +1268,7 @@ impl Browser {
                     }
                     continue;
                 }
-                if self.panel == 7 {
+                if page == pages::Page::Shield {
                     let (label, click) = &shield[i];
                     let a = A::Shield(i);
                     if *click {
@@ -1315,7 +1285,7 @@ impl Browser {
                     );
                     continue;
                 }
-                if self.panel == 6 {
+                if page == pages::Page::Performance {
                     if i < 3 {
                         c.fill(row, 10, if i == 0 { surf } else { field });
                         c.text(
@@ -1394,7 +1364,7 @@ impl Browser {
                     }
                     continue;
                 }
-                if self.panel == 5 {
+                if page == pages::Page::Settings {
                     let (option_index, name, value) = &settings[i];
                     let a = A::Option(*option_index);
                     c.hit(row, a);
@@ -1425,7 +1395,7 @@ impl Browser {
                     );
                     continue;
                 }
-                if self.panel == 4 {
+                if page == pages::Page::Downloads {
                     let d = &self.downloads[i];
                     c.fill(row, 9, field);
                     let len = if d.running || d.resumable || d.completed {
@@ -2091,11 +2061,11 @@ impl Browser {
         }
         if self.prefs.resource_widget && (cy - top > 205 || pw > 850) {
             let r = R(left + 14, top + 13, 236, 32);
-            c.hit(r, A::Panel(6));
+            c.hit(r, A::OpenPage(pages::Page::Performance));
             c.card(
                 r,
                 14,
-                if c.hover == A::Panel(6) {
+                if c.hover == A::OpenPage(pages::Page::Performance) {
                     0x334266
                 } else {
                     0x172339

@@ -49,41 +49,6 @@ impl Page {
         }
     }
 
-    pub fn panel(self) -> u8 {
-        match self {
-            Self::Bookmarks => 1,
-            Self::History => 2,
-            Self::Tabs => 3,
-            Self::Downloads => 4,
-            Self::Settings => 5,
-            Self::Performance => 6,
-            Self::Shield => 7,
-            Self::Passwords => 8,
-            Self::Extensions => 9,
-            Self::Profiles => 10,
-            Self::Updates => 11,
-            Self::About => 12,
-        }
-    }
-
-    pub fn from_panel(panel: u8) -> Option<Self> {
-        match panel {
-            1 => Some(Self::Bookmarks),
-            2 => Some(Self::History),
-            3 => Some(Self::Tabs),
-            4 => Some(Self::Downloads),
-            5 => Some(Self::Settings),
-            6 => Some(Self::Performance),
-            7 => Some(Self::Shield),
-            8 => Some(Self::Passwords),
-            9 => Some(Self::Extensions),
-            10 => Some(Self::Profiles),
-            11 => Some(Self::Updates),
-            12 => Some(Self::About),
-            _ => None,
-        }
-    }
-
     pub fn parse(url: &str) -> Option<Self> {
         Some(match url {
             "avello://settings" => Self::Settings,

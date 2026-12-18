@@ -164,7 +164,6 @@ enum A {
     Max,
     Quit,
     Theme,
-    Panel(u8),
     OpenPage(pages::Page),
     SettingsCategory(usize),
     Shield(usize),
@@ -262,22 +261,22 @@ fn shortcut(key: u32) -> A {
     if ctrl {
         match key {
             83 if shift => A::Split(None),
-            80 if shift => A::Panel(8),
-            69 if shift => A::Panel(9),
-            85 if shift => A::Panel(10),
+            80 if shift => A::OpenPage(pages::Page::Passwords),
+            69 if shift => A::OpenPage(pages::Page::Extensions),
+            85 if shift => A::OpenPage(pages::Page::Profiles),
             66 if shift => A::OpenPage(pages::Page::Bookmarks),
             89 if shift => A::OpenPage(pages::Page::Tabs),
             76 => A::Focus,
             70 if !shift => A::Find(3),
             84 if shift => A::Undo,
-            74 => A::Panel(4),
+            74 => A::OpenPage(pages::Page::Downloads),
             188 => A::OpenPage(pages::Page::Settings),
             84 => A::New,
             87 => A::Close(usize::MAX),
             82 => A::Reload,
             68 => A::Mark,
             77 if !shift => A::Mute(usize::MAX),
-            72 => A::Panel(2),
+            72 => A::OpenPage(pages::Page::History),
             9 => A::Cycle(shift),
             49..=57 => A::Select(key as usize - 49),
             187 | 107 => A::Zoom(1),
@@ -288,7 +287,7 @@ fn shortcut(key: u32) -> A {
     } else {
         match key {
             114 => A::Find(if shift { 1 } else { 2 }),
-            27 if shift => A::Panel(6),
+            27 if shift => A::OpenPage(pages::Page::Performance),
             116 => A::Reload,
             37 if alt => A::Back,
             39 if alt => A::Forward,
@@ -368,7 +367,7 @@ struct Browser {
     context: WebContext,
     regions: Vec<(R, A)>,
     hover: A,
-    panel: u8,
+    page: Option<pages::Page>,
     settings_category: usize,
     settings_filter: String,
     offset: usize,
@@ -413,7 +412,7 @@ impl Browser {
             .map_or(A::None, |v| v.1)
     }
     fn items(&self) -> &Links {
-        if self.panel == 1 {
+        if self.page == Some(pages::Page::Bookmarks) {
             &self.marks
         } else {
             &self.history
@@ -493,9 +492,9 @@ impl Browser {
                 self.px(18),
             );
             let search_rect = R(
-                self.px(geo.drawer.0 + 14),
-                self.px(geo.drawer.1 + 56),
-                self.px((geo.drawer.2 - 36).max(40)),
+                self.px(geo.content.0 + 14),
+                self.px(geo.content.1 + 56),
+                self.px((geo.content.2 - 36).max(40)),
                 self.px(22),
             );
             let fw = 340.min(geo.page.2);
@@ -507,7 +506,10 @@ impl Browser {
                 self.px((fw - 178).max(40)),
                 self.px(18),
             );
-            let search_shown = self.panel == 8 || self.panel == 5;
+            let search_shown = matches!(
+                self.page,
+                Some(pages::Page::Passwords | pages::Page::Settings)
+            );
             let find_shown = self.has_find_bar();
             let place_child = |slot: &mut Option<(bool, R)>, hwnd: HWND, shown: bool, rect: R| {
                 if hwnd.is_null() {
@@ -582,7 +584,7 @@ impl Browser {
             }
         }
         let old_active = self.active;
-        self.panel = pages::Page::parse(&self.tabs[i].url).map_or(0, pages::Page::panel);
+        self.page = pages::Page::parse(&self.tabs[i].url);
         let switched = self.shown_id != self.tabs[i].id;
         let from_x = self.tab_x(old_active);
         if i != self.active {
@@ -597,8 +599,8 @@ impl Browser {
         }
         self.motion
             .sync_loading(self.h, self.prefs.motion, self.tabs[i].busy);
-        if self.panel == 3 && self.drag.is_none() {
-            let rows = ((self.geometry().drawer.3 - 50) / 44).max(1) as usize;
+        if self.page == Some(pages::Page::Tabs) && self.drag.is_none() {
+            let rows = ((self.geometry().content.3 - 50) / 44).max(1) as usize;
             self.offset = self.offset.min(i).max((i + 1).saturating_sub(rows));
         }
         self.first_frame = None;
@@ -859,7 +861,7 @@ impl Browser {
         let t = &mut self.tabs[index];
         t.url = url;
         if index == self.active {
-            self.panel = 0;
+            self.page = None;
         }
         t.busy = true;
         if t.zoom != 10 {
@@ -1177,26 +1179,29 @@ impl Browser {
                 }
             }
             Event::Scroll(lines) => {
-                let len = match self.panel {
-                    0 => return,
-                    3 => self.tabs.len(),
-                    4 => self.downloads.len(),
-                    5 => self.visible_options().len(),
-                    6 => self.tabs.len() + 4,
-                    7 => self.shield_rows().len(),
-                    8 => self.password_panel_rows().len(),
-                    9 => self.extension_rows().len(),
-                    10 => self.profile_rows().len(),
-                    11 => self.update_rows().len(),
+                let len = match self.page {
+                    None => return,
+                    Some(pages::Page::Tabs) => self.tabs.len(),
+                    Some(pages::Page::Downloads) => self.downloads.len(),
+                    Some(pages::Page::Settings) => self.visible_options().len(),
+                    Some(pages::Page::Performance) => self.tabs.len() + 4,
+                    Some(pages::Page::Shield) => self.shield_rows().len(),
+                    Some(pages::Page::Passwords) => self.password_panel_rows().len(),
+                    Some(pages::Page::Extensions) => self.extension_rows().len(),
+                    Some(pages::Page::Profiles) => self.profile_rows().len(),
+                    Some(pages::Page::Updates) => self.update_rows().len(),
                     _ => self.items().len(),
                 };
-                let header = if self.panel == 8 || self.panel == 5 {
+                let header = if matches!(
+                    self.page,
+                    Some(pages::Page::Passwords | pages::Page::Settings)
+                ) {
                     114
                 } else {
                     50
                 };
                 let limit =
-                    len.saturating_sub(((self.geometry().drawer.3 - header) / 44).max(1) as usize);
+                    len.saturating_sub(((self.geometry().content.3 - header) / 44).max(1) as usize);
                 self.offset = self.offset.saturating_add_signed(lines as isize).min(limit);
             }
             Event::Hover(x, y) => {
@@ -1223,7 +1228,7 @@ impl Browser {
             Event::Resize => self.layout(false),
             Event::Tick => {
                 self.shield.poll();
-                if self.panel == 7 {
+                if self.page == Some(pages::Page::Shield) {
                     self.redraw()
                 }
                 self.manage();
@@ -1239,7 +1244,7 @@ impl Browser {
                         changed |= was != d.status;
                     }
                 }
-                if changed && self.panel == 4 {
+                if changed && self.page == Some(pages::Page::Downloads) {
                     self.redraw()
                 }
                 let mut st = SYSTEMTIME::default();
@@ -1510,11 +1515,6 @@ impl Browser {
             A::Update(op) => self.update_action(op),
             A::BookmarksMenu => self.bookmarks_menu(),
             A::BookmarkOp(_) => {}
-            A::Panel(p) => {
-                if let Some(page) = pages::Page::from_panel(p) {
-                    self.act(A::OpenPage(page));
-                }
-            }
             A::OpenPage(page) => {
                 if page == pages::Page::Downloads {
                     for d in &mut self.downloads {
@@ -1803,7 +1803,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             let ev = APP.with(|a| {
                 a.try_borrow().ok().and_then(|b| {
                     let b = b.as_ref()?;
-                    if target == b.passwords.search_edit && b.panel == 5 {
+                    if target == b.passwords.search_edit && b.page == Some(pages::Page::Settings) {
                         Some(Event::SettingsSearch)
                     } else if target == b.edit && GetFocus() == target {
                         Some(Event::Edited)
@@ -2013,7 +2013,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                     if APP.with(|a| {
                         a.borrow()
                             .as_ref()
-                            .is_some_and(|b| y < b.px(38) || b.panel == 3)
+                            .is_some_and(|b| y < b.px(38) || b.page == Some(pages::Page::Tabs))
                     }) {
                         SetCapture(h);
                         APP.with(|a| {
@@ -2269,7 +2269,7 @@ fn main() {
             context: WebContext::new(Some(path().join("WebView"))),
             regions: vec![],
             hover: A::None,
-            panel: 0,
+            page: None,
             settings_category: 0,
             settings_filter: String::new(),
             offset: 0,

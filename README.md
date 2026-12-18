@@ -18,7 +18,7 @@ Inspired by [Floorp](https://docs.floorp.app/docs/features/split-view/), [Zen](h
 
 ## Native pages and start page
 
-Settings opens in its own tab with search across setting names and values (`Ctrl+,`). Native internal pages do not create a WebView2: `avello://settings`, `history`, `downloads`, `bookmarks`, `extensions`, `passwords`, `performance`, `shield`, `profiles`, `updates`, `tabs`, and `about` are available in the address bar. Legacy sidebar preferences are ignored and dropped when the profile is next saved; other preferences and saved tabs remain intact. Drag shortcuts on the start page to reorder them. Icons are cached locally after visiting matching sites. The wallpaper menu includes dimming and blur. Enable the CPU and RAM widget or automatic game mode in Settings.
+Settings opens as a full browser tab with search across setting names and values (`Ctrl+,`); its category navigation exists only inside that page. History, downloads, bookmarks, and other native pages also use the full content area rather than a side panel. These pages do not create a WebView2: `avello://settings`, `history`, `downloads`, `bookmarks`, `extensions`, `passwords`, `performance`, `shield`, `profiles`, `updates`, `tabs`, and `about` are available in the address bar. Legacy sidebar preferences are ignored and dropped when the profile is next saved; other preferences and saved tabs remain intact. Drag shortcuts on the start page to reorder them. Icons are cached locally after visiting matching sites. The wallpaper menu includes dimming and blur. Enable the CPU and RAM widget or automatic game mode in Settings.
 
 ## Start page and resource limits
 

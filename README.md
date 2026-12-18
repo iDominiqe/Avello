@@ -1,4 +1,12 @@
-# Avello Native 1.4.0 · local build
+# Avello Native 1.5.0 · Windows x64
+
+## What's new in 1.5.0
+
+- Switch between tabs with fewer calls to WebView2 and less repainting.
+- Choose Eco, Balanced, Turbo or Gaming mode and set CPU and memory limits.
+- Use faster Shield filtering and stricter checks for segmented downloads.
+
+See the [performance measurements and limitations](PERFORMANCE.md) and [release history](CHANGELOG.md).
 
 ## Two pages in one window
 
@@ -123,7 +131,7 @@ No telemetry is collected. Optional background connections go only to `easylist.
 Requires Rust x64 toolchain (`x86_64-pc-windows-gnu`), Windows resource compiler (`windres`), and PowerShell (with .NET 4.8 `csc.exe` for the installer).
 
 ```powershell
-# Run release build, unit tests (48 tests), and create Avello-Native-x64.zip
+# Run release build, unit tests, and create Avello-Native-x64.zip
 .\package.ps1
 
 # Build the online installer AvelloSetup.exe
@@ -133,4 +141,4 @@ Requires Rust x64 toolchain (`x86_64-pc-windows-gnu`), Windows resource compiler
 cargo test --release --locked runtime_test::sleep_and_resume -- --ignored --nocapture
 ```
 
-See [PERFORMANCE.md](PERFORMANCE.md) for memory/latency benchmarks and [CHANGELOG.md](CHANGELOG.md) for the full 1.0.0 release notes.
+See [PERFORMANCE.md](PERFORMANCE.md) for memory/latency benchmarks and [CHANGELOG.md](CHANGELOG.md) for the release history.

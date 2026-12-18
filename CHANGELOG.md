@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.5.0] — Local performance work
+## [1.5.0] — 2026-12-18
 
 - Improved first-view rendering and reduced redundant tab activation, layout, bounds and memory-level calls.
 - Reduced WebView2 Shield request costs and strengthened cache/resource evaluation.

@@ -207,9 +207,6 @@ impl Browser {
             self.prefs.mode
         }
     }
-    pub fn is_gaming_throttled(&self) -> bool {
-        self.effective_mode() == policy::Mode::Gaming
-    }
     pub fn sync_game_mode(&mut self) {
         use windows_sys::Win32::UI::Shell::{
             SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -226,8 +223,6 @@ impl Browser {
             self.game_active = active;
             self.apply_policy();
             if active {
-                self.dock.images.clear();
-                self.dock.capture = None;
                 resources::trim_working_set();
             }
         }
@@ -325,10 +320,6 @@ impl Browser {
     }
     pub fn apply_policy(&mut self) {
         let saves = self.effective_mode().saves_memory();
-        if self.is_gaming_throttled() {
-            self.dock.images.clear();
-            self.dock.capture = None;
-        }
         for (i, t) in self.tabs.iter_mut().enumerate() {
             if i == self.active || self.split.is_some_and(|p| p.has(t.id)) {
                 continue;
@@ -344,7 +335,8 @@ impl Browser {
         let Some(t) = self.tabs.get_mut(j) else {
             return;
         };
-        if j == self.active || self.split.is_some_and(|p|p.has(t.id))
+        if j == self.active
+            || self.split.is_some_and(|p| p.has(t.id))
             || t.capture
             || t.pinned
             || t.busy

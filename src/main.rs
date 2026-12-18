@@ -1,12 +1,13 @@
 #![windows_subsystem = "windows"]
 mod actions;
 mod design;
-mod dock;
 mod downloads;
 mod extensions;
 mod find;
 mod first_frame;
 mod google;
+mod layout;
+mod pages;
 mod passwords;
 mod policy;
 mod preconnect;
@@ -19,14 +20,14 @@ mod shield;
 mod suggest;
 mod transfer;
 mod updater;
-mod web;
 mod view_state;
+mod web;
 use profile::*;
 mod landscape;
-mod start;
-mod split;
 mod limits;
 mod paint;
+mod split;
+mod start;
 use raw_window_handle::*;
 use std::{
     cell::RefCell,
@@ -67,7 +68,9 @@ fn path() -> PathBuf {
 }
 fn set_webview_bg(view: &WebView, bg_rgb: u32) {
     unsafe {
-        if let Ok(c2) = windows::core::Interface::cast::<ICoreWebView2Controller2>(&view.controller()) {
+        if let Ok(c2) =
+            windows::core::Interface::cast::<ICoreWebView2Controller2>(&view.controller())
+        {
             let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
                 A: 255,
                 R: ((bg_rgb >> 16) & 0xff) as u8,
@@ -81,11 +84,14 @@ fn allowed(s: &str) -> bool {
     url::Url::parse(s).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
 }
 fn navigable(s: &str) -> bool {
-    allowed(s) || extensions::is_extension_url(s)
+    allowed(s) || extensions::is_extension_url(s) || pages::Page::parse(s).is_some()
 }
 fn resolve(s: &str, engine: usize) -> String {
     let s = s.trim();
     if allowed(s) {
+        return s.into();
+    }
+    if pages::Page::parse(s).is_some() {
         return s.into();
     }
     let host = s
@@ -159,6 +165,8 @@ enum A {
     Quit,
     Theme,
     Panel(u8),
+    OpenPage(pages::Page),
+    SettingsCategory(usize),
     Shield(usize),
     Password(u8),
     PasswordEntry(u64, u8),
@@ -177,8 +185,6 @@ enum A {
     Item(usize),
     Zoom(i32),
     Drag,
-    Dock(usize),
-    Grip,
     Divider,
     Split(Option<usize>),
     AdjustPair(usize),
@@ -202,6 +208,7 @@ enum Event {
     Cleared(passwords::Kind, bool),
     VaultMessage(u64, String, passwords::PageMsg),
     PasswordSearch,
+    SettingsSearch,
     FindQuery,
     FindResult(u64, u64, usize, usize),
     ClipboardClear,
@@ -226,15 +233,13 @@ enum Event {
     Tips,
     Scroll(i32),
     Tick,
-    DockTimer(usize),
-    Thumbnail(u64, String, web::Thumb),
     Suspended(u64),
     Capture(u64),
     Checked(u64, Instant, bool),
     RendererExited(u64),
     EnvReady(ICoreWebView2Environment),
     Favicon(u64),
-    Icon(u64, String, web::Icon,Vec<u8>),
+    Icon(u64, String, web::Icon, Vec<u8>),
     Audio(u64, bool, bool),
     Download(ICoreWebView2DownloadOperation),
     DownloadProbe,
@@ -260,13 +265,13 @@ fn shortcut(key: u32) -> A {
             80 if shift => A::Panel(8),
             69 if shift => A::Panel(9),
             85 if shift => A::Panel(10),
-            66 if shift => A::Option(18),
-            89 if shift => A::Option(21),
+            66 if shift => A::OpenPage(pages::Page::Bookmarks),
+            89 if shift => A::OpenPage(pages::Page::Tabs),
             76 => A::Focus,
             70 if !shift => A::Find(3),
             84 if shift => A::Undo,
             74 => A::Panel(4),
-            188 => A::Panel(5),
+            188 => A::OpenPage(pages::Page::Settings),
             84 => A::New,
             87 => A::Close(usize::MAX),
             82 => A::Reload,
@@ -341,7 +346,7 @@ impl Tab {
 type Links = Vec<(String, String)>;
 struct Browser {
     first_frame: Option<first_frame::Cover>,
-    split:Option<split::Pair>,
+    split: Option<split::Pair>,
     h: HWND,
     edit: HWND,
     child_state: [Option<(bool, R)>; 3],
@@ -352,7 +357,6 @@ struct Browser {
     font: HFONT,
     paint_buf: paint::BackBuffer,
     motion: design::Motion,
-    dock: dock::State,
     monitor: resources::Monitor,
     scale: f32,
     w: i32,
@@ -365,6 +369,8 @@ struct Browser {
     regions: Vec<(R, A)>,
     hover: A,
     panel: u8,
+    settings_category: usize,
+    settings_filter: String,
     offset: usize,
     shield: shield::Engine,
     passwords: passwords::Manager,
@@ -381,11 +387,11 @@ struct Browser {
     history: Links,
     marks: Links,
     scene: Vec<u32>,
-    tile_page:usize,
-    tile_drag: Option<(usize,i32,i32)>,
+    tile_page: usize,
+    tile_drag: Option<(usize, i32, i32)>,
     tile_icons: start::Icons,
     game_active: bool,
-    budget:limits::Budget,
+    budget: limits::Budget,
     launching: bool,
     message: String,
     until: Option<Instant>,
@@ -419,7 +425,7 @@ impl Browser {
         self.motion.start_toast(self.h, self.prefs.motion);
     }
     fn tab_x(&self, index: usize) -> i32 {
-        if (self.prefs.dock.vertical && self.panel == 3) || self.w < 400 || self.tabs.is_empty() {
+        if self.w < 400 || self.tabs.is_empty() {
             return 108;
         }
         let room = (self.w - 266).max(100);
@@ -501,26 +507,32 @@ impl Browser {
                 self.px((fw - 178).max(40)),
                 self.px(18),
             );
-            let search_shown = self.panel == 8;
+            let search_shown = self.panel == 8 || self.panel == 5;
             let find_shown = self.has_find_bar();
-            let place_child =
-                |slot: &mut Option<(bool, R)>, hwnd: HWND, shown: bool, rect: R| {
-                    if hwnd.is_null() {
-                        return;
+            let place_child = |slot: &mut Option<(bool, R)>, hwnd: HWND, shown: bool, rect: R| {
+                if hwnd.is_null() {
+                    return;
+                }
+                let prev_shown = slot.map(|(s, _)| s);
+                let prev_rect = slot.map(|(_, rr)| rr);
+                if shown && prev_rect != Some(rect) {
+                    MoveWindow(hwnd, rect.0, rect.1, rect.2, rect.3, 1);
+                }
+                if prev_shown != Some(shown) {
+                    if !shown && GetFocus() == hwnd {
+                        SetFocus(self.h);
                     }
-                    let prev_shown = slot.map(|(s, _)| s);
-                    let prev_rect = slot.map(|(_, rr)| rr);
-                    if shown && prev_rect != Some(rect) {
-                        MoveWindow(hwnd, rect.0, rect.1, rect.2, rect.3, 1);
-                    }
-                    if prev_shown != Some(shown) {
-                        if !shown && GetFocus() == hwnd {
-                            SetFocus(self.h);
-                        }
-                        ShowWindow(hwnd, if shown { SW_SHOW } else { SW_HIDE });
-                    }
-                    *slot = Some((shown, if shown { rect } else { prev_rect.unwrap_or(rect) }));
-                };
+                    ShowWindow(hwnd, if shown { SW_SHOW } else { SW_HIDE });
+                }
+                *slot = Some((
+                    shown,
+                    if shown {
+                        rect
+                    } else {
+                        prev_rect.unwrap_or(rect)
+                    },
+                ));
+            };
             place_child(&mut self.child_state[0], self.edit, true, edit_rect);
             place_child(
                 &mut self.child_state[1],
@@ -539,9 +551,9 @@ impl Browser {
             }
             if area != self.area || force {
                 self.area = area;
-                if let Some(pair)=self.split {
-                    let parts=pair.parts(page);
-                    for (side,id) in pair.ids.iter().enumerate(){
+                if let Some(pair) = self.split {
+                    let parts = pair.parts(page);
+                    for (side, id) in pair.ids.iter().enumerate() {
                         let bounds = self.physical(parts[side]);
                         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == *id) {
                             t.resize_view(bounds);
@@ -570,6 +582,7 @@ impl Browser {
             }
         }
         let old_active = self.active;
+        self.panel = pages::Page::parse(&self.tabs[i].url).map_or(0, pages::Page::panel);
         let switched = self.shown_id != self.tabs[i].id;
         let from_x = self.tab_x(old_active);
         if i != self.active {
@@ -584,7 +597,6 @@ impl Browser {
         }
         self.motion
             .sync_loading(self.h, self.prefs.motion, self.tabs[i].busy);
-        self.dock.capture = Some((self.tabs[i].id, Instant::now()));
         if self.panel == 3 && self.drag.is_none() {
             let rows = ((self.geometry().drawer.3 - 50) / 44).max(1) as usize;
             self.offset = self.offset.min(i).max((i + 1).saturating_sub(rows));
@@ -647,16 +659,28 @@ impl Browser {
         });
         self.activate(self.tabs.len() - 1);
     }
+    fn open_page(&mut self, page: pages::Page) {
+        if let Some(i) = self.tabs.iter().position(|tab| tab.url == page.url()) {
+            self.activate(i);
+            return;
+        }
+        self.next += 1;
+        self.tabs.push(Tab {
+            id: self.next,
+            title: page.title().into(),
+            url: page.url().into(),
+            zoom: self.prefs.zoom,
+            ..Tab::blank(self.next)
+        });
+        self.dirty = true;
+        self.activate(self.tabs.len() - 1);
+        self.save();
+    }
     fn webview_env(&self) -> Option<ICoreWebView2Environment> {
         self.tabs
             .iter()
             .find_map(|t| t.web.as_ref().map(|v| v.environment()))
-            .or_else(|| {
-                self.extensions
-                    .temporary
-                    .as_ref()
-                    .map(|v| v.environment())
-            })
+            .or_else(|| self.extensions.temporary.as_ref().map(|v| v.environment()))
             .or_else(|| self.passwords.env())
             .or_else(|| self.warm_env.clone())
     }
@@ -697,6 +721,10 @@ impl Browser {
         }
     }
     fn navigate(&mut self, url: String) {
+        if let Some(page) = pages::Page::parse(&url) {
+            self.open_page(page);
+            return;
+        }
         if !navigable(&url) {
             return;
         }
@@ -717,8 +745,7 @@ impl Browser {
         let h = self.h;
         let id = self.tabs[index].id;
         preconnect::warm_dns_on_commit(&url);
-        let used_warm_env = self.warm_env.is_some()
-            && self.tabs.iter().all(|t| t.web.is_none());
+        let used_warm_env = self.warm_env.is_some() && self.tabs.iter().all(|t| t.web.is_none());
         let env = self.webview_env();
         let page = self.tabs[index].page.clone();
         let nonce = passwords::random_nonce();
@@ -761,7 +788,8 @@ impl Browser {
             // siblings as well, so Chromium cannot overpaint the first-frame cover.
             let mut host = windows::Win32::Foundation::HWND::default();
             if view.controller().ParentWindow(&mut host).is_ok()
-                && !host.0.is_null() && GetParent(host.0) == h
+                && !host.0.is_null()
+                && GetParent(host.0) == h
             {
                 let style = GetWindowLongW(host.0, GWL_STYLE);
                 SetWindowLongW(host.0, GWL_STYLE, style | WS_CLIPSIBLINGS as i32);
@@ -774,10 +802,13 @@ impl Browser {
                 })),
                 &mut token,
             );
-            let _=view.controller().add_GotFocus(
-                &webview2_com::FocusChangedEventHandler::create(Box::new(move|_,_|{
-                    send(h,Event::PaneFocus(id));Ok(())
-                })),&mut token);
+            let _ = view.controller().add_GotFocus(
+                &webview2_com::FocusChangedEventHandler::create(Box::new(move |_, _| {
+                    send(h, Event::PaneFocus(id));
+                    Ok(())
+                })),
+                &mut token,
+            );
             let _ = view.controller().add_AcceleratorKeyPressed(
                 &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
@@ -802,8 +833,7 @@ impl Browser {
         }
         web::attach(&view, h, id, self.download_threads.clone());
         passwords::attach_ipc(&view, h, id, nonce);
-        self.passwords.unavailable =
-            passwords::configure(&view, false, self.prefs.forms).is_err();
+        self.passwords.unavailable = passwords::configure(&view, false, self.prefs.forms).is_err();
         if self.passwords.unavailable {
             self.notify("Настройки паролей недоступны")
         }
@@ -828,16 +858,16 @@ impl Browser {
         let saves = self.effective_mode().saves_memory();
         let t = &mut self.tabs[index];
         t.url = url;
+        if index == self.active {
+            self.panel = 0;
+        }
         t.busy = true;
         if t.zoom != 10 {
             let _ = view.zoom(t.zoom as f64 / 10.);
         }
         t.web = Some(view);
         t.view_state = view_state::ViewState::hidden(self.area);
-        if index != self.active
-            && saves
-            && !self.prefs.protected(&t.url)
-        {
+        if index != self.active && saves && !self.prefs.protected(&t.url) {
             t.memory_target(true);
         }
         if !self.extensions.synced {
@@ -909,12 +939,19 @@ impl Browser {
                 return;
             }
             Event::FirstFrame(id) => {
-                if self.first_frame.as_ref().is_some_and(|cover| cover.id == id) {
+                if self
+                    .first_frame
+                    .as_ref()
+                    .is_some_and(|cover| cover.id == id)
+                {
                     self.first_frame = None;
                 }
                 return;
             }
-            Event::PaneFocus(id)=>{self.pane_focus(id);return}
+            Event::PaneFocus(id) => {
+                self.pane_focus(id);
+                return;
+            }
             Event::Cleared(kind, ok) => self.cleared(kind, ok),
             Event::VaultMessage(tab_id, source, msg) => {
                 self.handle_vault_message(tab_id, source, msg);
@@ -928,6 +965,19 @@ impl Browser {
                     self.passwords.query = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
                 }
                 self.offset = 0;
+            }
+            Event::SettingsSearch => {
+                unsafe {
+                    let h = self.passwords.search_edit;
+                    let len = GetWindowTextLengthW(h);
+                    let mut buf = vec![0u16; len.max(0) as usize + 1];
+                    let n = GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32);
+                    self.settings_filter = String::from_utf16_lossy(&buf[..n.max(0) as usize])
+                        .trim()
+                        .to_lowercase();
+                }
+                self.offset = 0;
+                self.redraw();
             }
             Event::FindQuery => self.find_query_changed(),
             Event::FindResult(tab_id, gen, cur, tot) => {
@@ -971,7 +1021,7 @@ impl Browser {
                 t.pending = false;
                 t.audible = false;
                 t.muted = false;
-                if i != self.active && !self.split.is_some_and(|p|p.has(id)) && allowed(&t.url) {
+                if i != self.active && !self.split.is_some_and(|p| p.has(id)) && allowed(&t.url) {
                     self.next += 1;
                     t.id = self.next;
                     t.web = None;
@@ -994,7 +1044,8 @@ impl Browser {
                         return;
                     }
                     t.probe = None;
-                    if i != self.active && !self.split.is_some_and(|p|p.has(id))
+                    if i != self.active
+                        && !self.split.is_some_and(|p| p.has(id))
                         && ok
                         && saves
                         && !self.prefs.protected(&t.url)
@@ -1012,7 +1063,8 @@ impl Browser {
                 let saves = self.effective_mode().saves_memory();
                 if let Some((i, t)) = self.tabs.iter_mut().enumerate().find(|(_, t)| t.id == id) {
                     t.pending = false;
-                    if i == self.active || self.split.is_some_and(|p|p.has(id))
+                    if i == self.active
+                        || self.split.is_some_and(|p| p.has(id))
                         || t.pinned
                         || t.capture
                         || !saves
@@ -1043,11 +1095,9 @@ impl Browser {
                         continue;
                     };
                     if let Some(info) = res.probe {
-                        if let Ok(job) = downloads::Job::start_from_probe(
-                            info,
-                            pending.dest,
-                            res.threads,
-                        ) {
+                        if let Ok(job) =
+                            downloads::Job::start_from_probe(info, pending.dest, res.threads)
+                        {
                             unsafe {
                                 let _ = pending.args.SetCancel(true);
                                 let _ = pending.args.SetHandled(true);
@@ -1073,10 +1123,10 @@ impl Browser {
                 }
                 return;
             }
-            Event::Icon(id, url, icon,png) => {
+            Event::Icon(id, url, icon, png) => {
                 if self.prefs.icons {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id && t.url == url) {
-                        self.tile_icons.remember(&self.prefs.tiles,&url,&png);
+                        self.tile_icons.remember(&self.prefs.tiles, &url, &png);
                         t.icon = Some(icon)
                     }
                 }
@@ -1092,7 +1142,10 @@ impl Browser {
             }
             Event::Act(a) => {
                 self.act(a);
-                if matches!(a, A::Select(_)) && self.tabs.iter().all(|t| t.web.is_none()) {
+                if matches!(a, A::Select(_))
+                    && self.current().url.is_empty()
+                    && self.tabs.iter().all(|t| t.web.is_none())
+                {
                     self.start_env_warmup();
                 }
             }
@@ -1128,7 +1181,7 @@ impl Browser {
                     0 => return,
                     3 => self.tabs.len(),
                     4 => self.downloads.len(),
-                    5 => self.options().len(),
+                    5 => self.visible_options().len(),
                     6 => self.tabs.len() + 4,
                     7 => self.shield_rows().len(),
                     8 => self.password_panel_rows().len(),
@@ -1137,52 +1190,30 @@ impl Browser {
                     11 => self.update_rows().len(),
                     _ => self.items().len(),
                 };
-                let header = if self.panel == 8 { 96 } else { 50 };
+                let header = if self.panel == 8 || self.panel == 5 {
+                    114
+                } else {
+                    50
+                };
                 let limit =
                     len.saturating_sub(((self.geometry().drawer.3 - header) / 44).max(1) as usize);
                 self.offset = self.offset.saturating_add_signed(lines as isize).min(limit);
             }
-            Event::DockTimer(id) => {
-                self.dock_timer(id);
-                return;
-            }
-            Event::Thumbnail(id, url, img) => {
-                if !self.prefs.dock.preview || !self.tabs.iter().any(|t| t.id == id && t.url == url)
-                {
-                    return;
-                }
-                self.dock.images.retain(|(k, _, _)| *k != id);
-                self.dock.images.push_front((id, url, img));
-                self.dock.images.truncate(8);
-                if self.dock.preview == Some(id) {
-                    unsafe {
-                        InvalidateRect(self.dock.window, null(), 0);
-                    }
-                }
-                return;
-            }
             Event::Hover(x, y) => {
-                if self.split.is_some_and(|p|p.dragging){
-                    if x>=0 && y>=0 {
-                        let area=self.geometry().page;
-                        self.split.as_mut().unwrap().resize(area,(x as f32/self.scale) as i32,(y as f32/self.scale) as i32);
-                        self.layout(true);self.redraw();
-                    }
-                    return
-                }
-                if let Some((start, width)) = self.dock.resize {
-                    if x >= 0 {
-                        let sign = if self.geometry().right { -1 } else { 1 };
-                        self.prefs.dock.width = (width
-                            + sign * ((x - start) as f32 / self.scale) as i32)
-                            .clamp(244, 480);
-                        self.layout(false);
+                if self.split.is_some_and(|p| p.dragging) {
+                    if x >= 0 && y >= 0 {
+                        let area = self.geometry().page;
+                        self.split.as_mut().unwrap().resize(
+                            area,
+                            (x as f32 / self.scale) as i32,
+                            (y as f32 / self.scale) as i32,
+                        );
+                        self.layout(true);
                         self.redraw();
                     }
                     return;
                 }
                 let a = self.at(x, y);
-                self.dock_hover(x, y, a);
                 if self.hover == a {
                     return;
                 }
@@ -1194,22 +1225,6 @@ impl Browser {
                 self.shield.poll();
                 if self.panel == 7 {
                     self.redraw()
-                }
-                if !self.is_gaming_throttled() && self.dock.capture.is_some_and(|(id, start)| {
-                    id == self.current().id
-                        && start.elapsed().as_millis() > 450
-                        && !self.current().busy
-                }) {
-                    self.dock.capture = None;
-                    if self.prefs.dock.preview
-                        && !self.current().capture
-                        && self.current().web.is_some()
-                        && unsafe { IsIconic(self.h) } == 0
-                    {
-                        unsafe {
-                            web::thumbnail(self.current(), self.h);
-                        }
-                    }
                 }
                 self.manage();
                 if self.current().web.is_some() && !self.scene.is_empty() {
@@ -1266,11 +1281,7 @@ impl Browser {
                         preconnect::record_first_busy(self.first.elapsed(), busy);
                         t.busy = busy;
                         if busy {
-                            self.dock.images.retain(|(key, _, _)| *key != id);
                             self.passwords.clear_autofilled(id);
-                        }
-                        if !busy && self.active == i {
-                            self.dock.capture = Some((id, Instant::now()));
                         }
                         t.probe = None;
                         t.idle = Instant::now();
@@ -1307,7 +1318,6 @@ impl Browser {
         self.redraw();
     }
     fn act(&mut self, a: A) {
-        self.clear_preview();
         if let A::Tip(key, index) = a {
             self.tip_key(key, index);
             return;
@@ -1334,10 +1344,10 @@ impl Browser {
             }
             A::Release(j, d) => self.release_tab(j, d),
             A::Option(j) => self.option(j),
-            A::Split(other)=>self.split_action(other),
-            A::AdjustPair(op)=>self.adjust_pair(op),
-            A::PairMenu=>self.pair_menu(),
-            A::CopyClean(j)=>self.copy_clean(j),
+            A::Split(other) => self.split_action(other),
+            A::AdjustPair(op) => self.adjust_pair(op),
+            A::PairMenu => self.pair_menu(),
+            A::CopyClean(j) => self.copy_clean(j),
             A::Menu(tab) => self.menu(tab),
             A::Download(j, op) => self.download_action(j, op),
             A::Mute(j) => {
@@ -1405,12 +1415,11 @@ impl Browser {
                     }
                 }
                 let closed_id = self.tabs.remove(j).id;
-                let mut survivor=None;
-                if let Some(pair)=self.split.filter(|p|p.has(closed_id)){
-                    self.split=None;
-                    survivor=self.tabs.iter().position(|t|pair.has(t.id));
+                let mut survivor = None;
+                if let Some(pair) = self.split.filter(|p| p.has(closed_id)) {
+                    self.split = None;
+                    survivor = self.tabs.iter().position(|t| pair.has(t.id));
                 }
-                self.dock.images.retain(|(id, _, _)| *id != closed_id);
                 self.passwords.on_tab_closed(closed_id);
                 if self.tabs.is_empty() {
                     self.next += 1;
@@ -1419,7 +1428,9 @@ impl Browser {
                         ..Tab::blank(self.next)
                     });
                 }
-                self.active = if let Some(other)=survivor{other}else if j < i {
+                self.active = if let Some(other) = survivor {
+                    other
+                } else if j < i {
                     i - 1
                 } else {
                     i.min(self.tabs.len() - 1)
@@ -1500,40 +1511,75 @@ impl Browser {
             A::BookmarksMenu => self.bookmarks_menu(),
             A::BookmarkOp(_) => {}
             A::Panel(p) => {
-                if p == 4 {
+                if let Some(page) = pages::Page::from_panel(p) {
+                    self.act(A::OpenPage(page));
+                }
+            }
+            A::OpenPage(page) => {
+                if page == pages::Page::Downloads {
                     for d in &mut self.downloads {
-                        d.refresh()
+                        d.refresh();
                     }
                 }
-                self.panel = if self.panel != p {
-                    p
-                } else if p != 3 && self.prefs.dock.vertical && !self.prefs.dock.hidden {
-                    3
-                } else {
-                    if p == 3 {
-                        self.prefs.dock.vertical = false;
-                        self.dirty = true;
-                    }
-                    0
-                };
-                if self.panel != 8 {
+                if page != pages::Page::Passwords {
                     self.passwords.revealed = None;
                 }
-                self.sync_dock();
                 self.monitor = Default::default();
-                if self.panel == 6 || (self.prefs.resource_widget && self.current().web.is_none()) {
+                if page == pages::Page::Performance
+                    || (self.prefs.resource_widget && self.current().web.is_none())
+                {
                     self.monitor.update(&self.tabs);
                 }
-                if self.panel == 9 && !self.extensions.synced {
+                if page == pages::Page::Extensions && !self.extensions.synced {
                     self.sync_extensions();
                 }
-                if self.panel == 10 {
+                if page == pages::Page::Profiles {
                     self.refresh_profiles();
                 }
-                self.motion
-                    .start(self.h, self.prefs.motion && self.panel != 0, true);
+                if page == pages::Page::Settings {
+                    self.settings_filter.clear();
+                    unsafe {
+                        SetWindowTextW(self.passwords.search_edit, wide("").as_ptr());
+                        SendMessageW(
+                            self.passwords.search_edit,
+                            EM_SETCUEBANNER,
+                            1,
+                            wide("Поиск по настройкам...").as_ptr() as isize,
+                        );
+                    }
+                } else if page == pages::Page::Passwords {
+                    unsafe {
+                        SendMessageW(
+                            self.passwords.search_edit,
+                            EM_SETCUEBANNER,
+                            1,
+                            wide("Поиск паролей...").as_ptr() as isize,
+                        );
+                    }
+                }
                 self.offset = 0;
-                self.layout(false);
+                self.open_page(page);
+            }
+            A::SettingsCategory(index) => {
+                if index == 5 {
+                    self.act(A::OpenPage(pages::Page::Shield));
+                } else if index == 6 {
+                    self.act(A::OpenPage(pages::Page::Passwords));
+                } else if index == 7 {
+                    self.act(A::OpenPage(pages::Page::Downloads));
+                } else if index == 8 {
+                    self.act(A::OpenPage(pages::Page::Extensions));
+                } else if index == 9 {
+                    self.act(A::OpenPage(pages::Page::Profiles));
+                } else if index == 10 {
+                    self.act(A::OpenPage(pages::Page::Updates));
+                } else if index == 11 {
+                    self.act(A::OpenPage(pages::Page::About));
+                } else {
+                    self.settings_category = index;
+                    self.offset = 0;
+                    self.redraw();
+                }
             }
             A::Mark => {
                 let u = self.current().url.clone();
@@ -1551,14 +1597,18 @@ impl Browser {
                     self.notify("Ошибка записи закладок")
                 }
             }
-            A::Link(j) => if let Some(tile)=self.prefs.tiles.get(j){self.navigate(tile.url.clone())}else{self.edit_link(None)},
-            A::EditLink(j)=>self.link_menu(j),
-            A::NextLinks=>self.tile_page=self.tile_page.wrapping_add(1),
+            A::Link(j) => {
+                if let Some(tile) = self.prefs.tiles.get(j) {
+                    self.navigate(tile.url.clone())
+                } else {
+                    self.edit_link(None)
+                }
+            }
+            A::EditLink(j) => self.link_menu(j),
+            A::NextLinks => self.tile_page = self.tile_page.wrapping_add(1),
             A::Item(j) => {
                 if let Some((_, s)) = self.items().get(j) {
                     let u = s.clone();
-                    self.panel = if self.prefs.dock.vertical && !self.prefs.dock.hidden { 3 } else { 0 };
-                    self.sync_dock();
                     self.navigate(u)
                 }
             }
@@ -1581,7 +1631,6 @@ impl Browser {
         unsafe {
             self.paint_buf.release();
         }
-        self.dock.images.clear();
         if self.current().web.is_some() {
             self.scene.clear();
         }
@@ -1590,7 +1639,8 @@ impl Browser {
             let downloading =
                 self.downloads.iter().any(|d| d.running) || web::has_pending_downloads();
             for (idx, t) in self.tabs.iter_mut().enumerate() {
-                if idx == self.active || self.split.is_some_and(|p|p.has(t.id))
+                if idx == self.active
+                    || self.split.is_some_and(|p| p.has(t.id))
                     || t.pinned
                     || t.capture
                     || t.busy
@@ -1744,7 +1794,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 if let Ok(mut state) = a.try_borrow_mut() {
                     if let Some(b) = state.as_mut() {
                         b.hide_popup();
-                        b.clear_preview();
                     }
                 }
             });
@@ -1754,7 +1803,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             let ev = APP.with(|a| {
                 a.try_borrow().ok().and_then(|b| {
                     let b = b.as_ref()?;
-                    if target == b.edit && GetFocus() == target {
+                    if target == b.passwords.search_edit && b.panel == 5 {
+                        Some(Event::SettingsSearch)
+                    } else if target == b.edit && GetFocus() == target {
                         Some(Event::Edited)
                     } else if target == b.passwords.search_edit {
                         Some(Event::PasswordSearch)
@@ -1830,11 +1881,21 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             }
         }
         WM_RBUTTONUP => {
-            if APP.with(|a| a.try_borrow().ok().is_some_and(|b|b.as_ref().is_some_and(|b|b.at(x,y)==A::Divider))){
-                send(h,Event::Act(A::PairMenu));return 0;
+            if APP.with(|a| {
+                a.try_borrow()
+                    .ok()
+                    .is_some_and(|b| b.as_ref().is_some_and(|b| b.at(x, y) == A::Divider))
+            }) {
+                send(h, Event::Act(A::PairMenu));
+                return 0;
             }
-            if let Some(A::Link(j))=APP.with(|a|a.try_borrow().ok().and_then(|b|b.as_ref().map(|b|b.at(x,y)))){
-              send(h,Event::Act(A::EditLink(j)));return 0
+            if let Some(A::Link(j)) = APP.with(|a| {
+                a.try_borrow()
+                    .ok()
+                    .and_then(|b| b.as_ref().map(|b| b.at(x, y)))
+            }) {
+                send(h, Event::Act(A::EditLink(j)));
+                return 0;
             }
             let tab = APP.with(|a| {
                 a.try_borrow().ok().and_then(|b| {
@@ -1853,43 +1914,26 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             let picked = APP.with(|a| {
                 let mut app = a.try_borrow_mut().ok()?;
                 let b = app.as_mut()?;
-                if let Some(p)=b.split.as_mut().filter(|p|p.dragging){
-                    p.dragging=false;b.redraw();return Some(A::None)
-                }
-                if let Some((from,sx,sy))=b.tile_drag.take(){
-                    let target=b.at(x,y);
+                if let Some(p) = b.split.as_mut().filter(|p| p.dragging) {
+                    p.dragging = false;
                     b.redraw();
-                    if target==A::Link(from) && (x-sx).abs()+(y-sy).abs()<=b.px(6){
+                    return Some(A::None);
+                }
+                if let Some((from, sx, sy)) = b.tile_drag.take() {
+                    let target = b.at(x, y);
+                    b.redraw();
+                    if target == A::Link(from) && (x - sx).abs() + (y - sy).abs() <= b.px(6) {
                         return Some(target);
                     }
-                    if let A::Link(to)=target{
-                        if start::reorder(&mut b.prefs.tiles,from,to){b.dirty=true;b.save();}
-                    }
-                    return Some(A::None)
-                }
-                if b.dock.resize.take().is_some() {
-                    b.dirty = true;
-                    return Some(A::None);
-                }
-                let (i, sx, sy) = b.dock.press.take()?;
-                if (x - sx).abs() + (y - sy).abs() > b.px(6) {
-                    if let A::Dock(j) = b.at(x, y) {
-                        b.prefs.dock.order.swap(i, j);
-                        b.dirty = true;
+                    if let A::Link(to) = target {
+                        if start::reorder(&mut b.prefs.tiles, from, to) {
+                            b.dirty = true;
+                            b.save();
+                        }
                     }
                     return Some(A::None);
                 }
-                Some(
-                    [
-                        A::New,
-                        A::Panel(1),
-                        A::Panel(2),
-                        A::Panel(3),
-                        A::Panel(4),
-                        A::Theme,
-                        A::Panel(5),
-                    ][b.prefs.dock.order[i]],
-                )
+                None
             });
             if let Some(a) = picked {
                 ReleaseCapture();
@@ -1922,10 +1966,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 if let Ok(mut b) = a.try_borrow_mut() {
                     if let Some(b) = b.as_mut() {
                         b.drag = None;
-                        if let Some(p)=b.split.as_mut(){p.dragging=false;}
-                        if b.tile_drag.take().is_some(){b.redraw();}
-                        b.dock.press = None;
-                        b.dock.resize = None;
+                        if let Some(p) = b.split.as_mut() {
+                            p.dragging = false;
+                        }
+                        if b.tile_drag.take().is_some() {
+                            b.redraw();
+                        }
                     }
                 }
             });
@@ -1943,33 +1989,25 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 }
             } else {
                 SetFocus(h);
-                if a==A::Divider{
-                    SetCapture(h);
-                    APP.with(|app|if let Some(p)=app.borrow_mut().as_mut().and_then(|b|b.split.as_mut()){p.dragging=true;});
-                    return 0
-                }
-                if let A::Link(i)=a{
-                    if i!=usize::MAX {
-                        SetCapture(h);
-                        APP.with(|app|if let Some(b)=app.borrow_mut().as_mut(){
-                            b.tile_drag=Some((i,x,y));
-                        });
-                        return 0
-                    }
-                }
-                if matches!(a, A::Dock(_) | A::Grip) {
+                if a == A::Divider {
                     SetCapture(h);
                     APP.with(|app| {
-                        if let Some(b) = app.borrow_mut().as_mut() {
-                            b.clear_preview();
-                            if let A::Dock(i) = a {
-                                b.dock.press = Some((i, x, y));
-                            } else {
-                                b.dock.resize = Some((x, b.geometry().drawer.2));
-                            }
+                        if let Some(p) = app.borrow_mut().as_mut().and_then(|b| b.split.as_mut()) {
+                            p.dragging = true;
                         }
                     });
                     return 0;
+                }
+                if let A::Link(i) = a {
+                    if i != usize::MAX {
+                        SetCapture(h);
+                        APP.with(|app| {
+                            if let Some(b) = app.borrow_mut().as_mut() {
+                                b.tile_drag = Some((i, x, y));
+                            }
+                        });
+                        return 0;
+                    }
                 }
                 if let A::Select(i) = a {
                     if APP.with(|a| {
@@ -2024,18 +2062,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             let mut pos = POINT::default();
             GetCursorPos(&mut pos);
             ScreenToClient(h, &mut pos);
-            if let Some(vertical)=APP.with(|a|{
-                let app=a.try_borrow().ok()?;
-                let b=app.as_ref()?;let p=b.split?;
-                (p.dragging||b.at(pos.x,pos.y)==A::Divider).then(||p.vertical(b.geometry().page))
-            }){
-                SetCursor(LoadCursorW(null_mut(),if vertical{IDC_SIZENS}else{IDC_SIZEWE}));return 1;
-            }
-            if APP.with(|a| {
-                a.try_borrow()
-                    .is_ok_and(|b| b.as_ref().is_some_and(|b| b.at(pos.x, pos.y) == A::Grip))
+            if let Some(vertical) = APP.with(|a| {
+                let app = a.try_borrow().ok()?;
+                let b = app.as_ref()?;
+                let p = b.split?;
+                (p.dragging || b.at(pos.x, pos.y) == A::Divider)
+                    .then(|| p.vertical(b.geometry().page))
             }) {
-                SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
+                SetCursor(LoadCursorW(
+                    null_mut(),
+                    if vertical { IDC_SIZENS } else { IDC_SIZEWE },
+                ));
                 return 1;
             }
         }
@@ -2047,11 +2084,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
         WM_TIMER if w == 7 => {
             KillTimer(h, 7);
             send(h, Event::ClipboardClear);
-            return 0;
-        }
-        WM_TIMER if (4..=6).contains(&w) => {
-            KillTimer(h, w);
-            send(h, Event::DockTimer(w));
             return 0;
         }
         WM_TIMER if w == 3 => {
@@ -2201,7 +2233,7 @@ fn main() {
             .and_then(|d| serde_json::from_slice(&d).ok())
             .unwrap_or_default();
         let mut profile = Profile::load();
-        let budget=limits::Budget::apply(&mut profile.prefs);
+        let budget = limits::Budget::apply(&mut profile.prefs);
         let (mut tabs, active) = profile.restore();
         let next = tabs.iter().map(|t| t.id).max().unwrap_or(1);
         for t in &mut tabs {
@@ -2212,7 +2244,7 @@ fn main() {
         let dl_threads = Arc::new(AtomicUsize::new(profile.prefs.valid_threads()));
         let mut b = Browser {
             first_frame: None,
-            split:None,
+            split: None,
             h,
             edit,
             child_state: [None; 3],
@@ -2226,10 +2258,6 @@ fn main() {
             font: null_mut(),
             paint_buf: Default::default(),
             motion: Default::default(),
-            dock: dock::State {
-                window: suggest::create(h, instance),
-                ..Default::default()
-            },
             monitor: Default::default(),
             scale: 1.,
             w: 0,
@@ -2241,14 +2269,13 @@ fn main() {
             context: WebContext::new(Some(path().join("WebView"))),
             regions: vec![],
             hover: A::None,
-            panel: if profile.prefs.dock.vertical && !profile.prefs.dock.hidden {
-                3
-            } else {
-                0
-            },
+            panel: 0,
+            settings_category: 0,
+            settings_filter: String::new(),
             offset: 0,
             scene: vec![],
-            tile_page:0,budget,
+            tile_page: 0,
+            budget,
             tile_drag: None,
             tile_icons: start::Icons::default(),
             game_active: false,
@@ -2273,7 +2300,6 @@ fn main() {
             minute: 61,
             first,
         };
-        b.sync_dock();
         b.motion.sync_refresh(h, b.prefs.target_hz);
         b.dirty = false;
         b.theme();

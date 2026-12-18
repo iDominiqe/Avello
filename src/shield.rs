@@ -1,9 +1,12 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     rc::Rc,
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        mpsc, Arc, OnceLock,
+    },
     time::Duration,
 };
 use webview2_com::{
@@ -11,6 +14,41 @@ use webview2_com::{
     WebResourceRequestedEventHandler,
 };
 use windows::core::{w, Interface, HSTRING, PWSTR};
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+
+static SHIELD_TRACE_PATH: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+static TRACE_CALLS: AtomicUsize = AtomicUsize::new(0);
+static TRACE_BLOCKED: AtomicUsize = AtomicUsize::new(0);
+static TRACE_FONT_SKIP: AtomicUsize = AtomicUsize::new(0);
+static TRACE_DOC_SKIP: AtomicUsize = AtomicUsize::new(0);
+static TRACE_NS: AtomicU64 = AtomicU64::new(0);
+
+fn trace_enabled() -> bool {
+    SHIELD_TRACE_PATH
+        .get_or_init(|| std::env::var_os("AVELLO_SHIELD_TRACE").map(std::path::PathBuf::from))
+        .is_some()
+}
+
+pub fn write_trace_if_requested() {
+    let Some(path) = SHIELD_TRACE_PATH
+        .get_or_init(|| std::env::var_os("AVELLO_SHIELD_TRACE").map(std::path::PathBuf::from))
+        .as_ref()
+    else {
+        return;
+    };
+    let calls = TRACE_CALLS.load(Ordering::Relaxed);
+    let blocked = TRACE_BLOCKED.load(Ordering::Relaxed);
+    let fonts = TRACE_FONT_SKIP.load(Ordering::Relaxed);
+    let docs = TRACE_DOC_SKIP.load(Ordering::Relaxed);
+    let ns = TRACE_NS.load(Ordering::Relaxed);
+    let _ = std::fs::write(
+        path,
+        format!(
+            "calls={calls}\nblocked={blocked}\nfont_skip={fonts}\ndoc_skip={docs}\ntotal_us={:.2}\n",
+            ns as f64 / 1000.0
+        ),
+    );
+}
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Config {
@@ -30,14 +68,39 @@ enum Mode {
 #[derive(Default)]
 pub struct Page {
     host: String,
+    site_root: String,
+    is_youtube: bool,
     count: u64,
     domains: HashMap<String, u64>,
     cookie_error: bool,
     generation: u64,
-    decisions: HashMap<String, [bool; 2]>,
+    decisions: HashMap<Arc<str>, [bool; 3]>,
+    order: VecDeque<Arc<str>>,
+    last: Option<(Arc<str>, [bool; 3])>,
 }
 pub type State = Rc<RefCell<Page>>;
 impl Page {
+    fn from_host(host: String, cookie_error: bool) -> Self {
+        let is_youtube = youtube(&host);
+        let site_root = if host.is_empty() {
+            String::new()
+        } else {
+            root_domain(&host).to_owned()
+        };
+        Self {
+            host,
+            site_root,
+            is_youtube,
+            cookie_error,
+            ..Default::default()
+        }
+    }
+    fn ensure_site_meta(&mut self) {
+        if !self.host.is_empty() && self.site_root.is_empty() {
+            self.is_youtube = youtube(&self.host);
+            self.site_root = root_domain(&self.host).to_owned();
+        }
+    }
     fn record(&mut self, name: String) {
         self.count += 1;
         if self.domains.len() < 100 || self.domains.contains_key(&name) {
@@ -45,6 +108,29 @@ impl Page {
         }
     }
 }
+pub fn fast_host_path(raw: &str) -> Option<(&str, &str)> {
+    let rest = raw
+        .strip_prefix("https://")
+        .or_else(|| raw.strip_prefix("http://"))?;
+    let no_frag = rest.split(['?', '#']).next().unwrap_or_default();
+    let (authority, path) = match no_frag.find('/') {
+        Some(idx) => (&no_frag[..idx], &no_frag[idx..]),
+        None => (no_frag, "/"),
+    };
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if host_port.starts_with('[') {
+        let end = host_port.find(']')?;
+        &host_port[..=end]
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    let host = host.trim_end_matches('.');
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, path))
+}
+
 fn host(s: &str) -> Option<String> {
     let u = url::Url::parse(s).ok()?;
     if !matches!(u.scheme(), "http" | "https") {
@@ -65,11 +151,7 @@ pub fn navigate(page: &State, s: &str) -> bool {
         return false;
     };
     let mut p = page.borrow_mut();
-    *p = Page {
-        host,
-        cookie_error: p.cookie_error,
-        ..Default::default()
-    };
+    *p = Page::from_host(host, p.cookie_error);
     true
 }
 #[derive(Default, Serialize, Deserialize)]
@@ -136,10 +218,7 @@ fn host_is(host: &str, domain: &str) -> bool {
 fn any_host(host: &str, domains: &[&str]) -> bool {
     domains.iter().any(|&d| host_is(host, d))
 }
-fn same_party(site: &str, target: &str) -> bool {
-    if root_domain(site) == root_domain(target) {
-        return true;
-    }
+fn same_party_cdn(site: &str, target: &str) -> bool {
     const GROUPS: [(&[&str], &[&str]); 13] = [
         (
             &["github.com", "github.io"],
@@ -172,8 +251,8 @@ impl Rules {
     fn yt(&self, site: &str) -> bool {
         youtube(site) && self.enabled(site) && !self.cfg.youtube_off
     }
-    fn ad_path(&self, site: &str, target: &str, path: &str) -> bool {
-        self.yt(site)
+    fn ad_path_known(&self, yt_active: bool, target: &str, path: &str) -> bool {
+        yt_active
             && youtube(target)
             && (path.starts_with("/pagead/")
                 || path.starts_with("/ptracking")
@@ -187,65 +266,27 @@ impl Rules {
                         | "/get_midroll_info"
                 ))
     }
+    #[cfg(test)]
+    fn ad_path(&self, site: &str, target: &str, path: &str) -> bool {
+        self.ad_path_known(self.yt(site), target, path)
+    }
     fn enabled(&self, site: &str) -> bool {
         !site.is_empty() && !self.cfg.exceptions.contains(site)
     }
-    // Cache only host decisions. Path-specific rules and exceptions must stay live.
-    fn request(
-        &self,
-        pg: &mut Page,
-        target: &str,
-        path: &str,
-        ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
-    ) -> bool {
-        if !self.enabled(&pg.host) {
-            return false;
+    fn decision_slot(&self, ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> usize {
+        if self.cfg.mode != Mode::Strict {
+            return 0;
         }
-        if self.ad_path(&pg.host, target, path) {
-            return true;
+        match ctx {
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT
+            | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST => 1,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => 2,
+            _ => 0,
         }
-        if pg.host == target {
-            return false;
-        }
-        if youtube(&pg.host)
-            && target.ends_with(".googlevideo.com")
-            && path == "/videoplayback"
-            && matches!(
-                ctx,
-                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA
-                    | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
-                    | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH
-            )
-        {
-            return false;
-        }
-        if pg.generation != self.generation {
-            pg.decisions.clear();
-            pg.generation = self.generation;
-        }
-        let strict = self.cfg.mode == Mode::Strict
-            && matches!(
-                ctx,
-                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT
-                    | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
-                    | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING
-            );
-        if let Some(hit) = pg.decisions.get(target) {
-            return hit[strict as usize];
-        }
-        let normal = self.block(&pg.host, target, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE);
-        let active = normal
-            || (self.cfg.mode == Mode::Strict
-                && self.block(&pg.host, target, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT));
-        if pg.decisions.len() >= 256 {
-            pg.decisions.clear()
-        }
-        pg.decisions.insert(target.to_owned(), [normal, active]);
-        normal || (strict && active)
     }
-    fn block(&self, site: &str, target: &str, context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> bool {
-        if !self.enabled(site) || site == target || root_domain(site) == root_domain(target) {
-            return false;
+    fn evaluate_host_tiers(&self, site: &str, site_root: &str, target: &str) -> [bool; 3] {
+        if site == target || site_root == root_domain(target) {
+            return [false, false, false];
         }
         let mut suffix = target;
         loop {
@@ -277,7 +318,7 @@ impl Rules {
                     | "an.yandex.ru"
             ) || self.lists.ads.contains(suffix)
             {
-                return true;
+                return [true, true, true];
             }
             if self.cfg.mode != Mode::Basic
                 && (matches!(
@@ -290,24 +331,88 @@ impl Rules {
                         | "scorecardresearch.com"
                 ) || self.lists.tracking.contains(suffix))
             {
-                return true;
+                return [true, true, true];
             }
             let Some((_, rest)) = suffix.split_once('.') else {
                 break;
             };
             suffix = rest;
         }
-        if self.cfg.mode == Mode::Strict
+        if self.cfg.mode == Mode::Strict {
+            [false, !same_party_cdn(site, target), true]
+        } else {
+            [false, false, false]
+        }
+    }
+    // Cache host decisions per page & generation; path rules and exceptions stay live.
+    fn request(
+        &self,
+        pg: &mut Page,
+        target: &str,
+        path: &str,
+        ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    ) -> bool {
+        if !self.enabled(&pg.host) {
+            return false;
+        }
+        pg.ensure_site_meta();
+        if self.ad_path_known(pg.is_youtube && !self.cfg.youtube_off, target, path) {
+            return true;
+        }
+        if pg.host == target {
+            return false;
+        }
+        if pg.is_youtube
+            && target.ends_with(".googlevideo.com")
+            && path == "/videoplayback"
             && matches!(
-                context,
-                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT
+                ctx,
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA
                     | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
-                    | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING
+                    | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH
             )
         {
-            return context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING || !same_party(site, target);
+            return false;
         }
-        false
+        if pg.generation != self.generation {
+            pg.decisions.clear();
+            pg.order.clear();
+            pg.last = None;
+            pg.generation = self.generation;
+        }
+        let slot = self.decision_slot(ctx);
+        if let Some((last_host, hit)) = &pg.last {
+            if &**last_host == target {
+                return hit[slot];
+            }
+        }
+        if let Some((key, &hit)) = pg.decisions.get_key_value(target) {
+            pg.last = Some((Arc::clone(key), hit));
+            return hit[slot];
+        }
+        let hit = self.evaluate_host_tiers(&pg.host, &pg.site_root, target);
+        if pg.decisions.len() >= 256 {
+            while pg.decisions.len() >= 256 {
+                let Some(oldest) = pg.order.pop_front() else {
+                    pg.decisions.clear();
+                    break;
+                };
+                pg.decisions.remove(&oldest);
+            }
+        }
+        let key: Arc<str> = Arc::from(target);
+        pg.order.push_back(Arc::clone(&key));
+        pg.decisions.insert(Arc::clone(&key), hit);
+        pg.last = Some((key, hit));
+        hit[slot]
+    }
+    #[cfg(test)]
+    fn block(&self, site: &str, target: &str, context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> bool {
+        if !self.enabled(site) {
+            return false;
+        }
+        let slot = self.decision_slot(context);
+        self.evaluate_host_tiers(site, root_domain(site), target)[slot]
     }
 }
 type Shared = Rc<RefCell<Rules>>;
@@ -459,43 +564,64 @@ pub fn attach(view: &WebView, h: HWND, page: State, rules: Shared) -> windows::c
         }
         wv.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, a| {
+                let t0 = trace_enabled().then(Instant::now);
                 let Some(a) = a else { return Ok(()) };
-                if !rules.borrow().enabled(&page.borrow().host) {
-                    return Ok(());
-                }
                 let mut context = Default::default();
                 a.ResourceContext(&mut context)?;
-                let req = a.Request()?;
-                if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
-                    let mut dest = PWSTR::null();
-                    if req
-                        .Headers()?
-                        .GetHeader(w!("Sec-Fetch-Dest"), &mut dest)
-                        .is_err()
-                        || !matches!(take_pwstr(dest).as_str(), "iframe" | "frame")
-                    {
-                        return Ok(());
+                if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT {
+                    if let Some(t) = t0 {
+                        TRACE_CALLS.fetch_add(1, Ordering::Relaxed);
+                        TRACE_FONT_SKIP.fetch_add(1, Ordering::Relaxed);
+                        TRACE_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     }
+                    return Ok(());
+                }
+                let r = rules.borrow();
+                let mut pg = page.borrow_mut();
+                if !r.enabled(&pg.host) {
+                    if let Some(t) = t0 {
+                        TRACE_CALLS.fetch_add(1, Ordering::Relaxed);
+                        TRACE_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    }
+                    return Ok(());
+                }
+                let req = a.Request()?;
+                if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT && !is_frame_dest(&req) {
+                    if let Some(t) = t0 {
+                        TRACE_CALLS.fetch_add(1, Ordering::Relaxed);
+                        TRACE_DOC_SKIP.fetch_add(1, Ordering::Relaxed);
+                        TRACE_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    }
+                    return Ok(());
                 }
                 let mut uri = PWSTR::null();
                 req.Uri(&mut uri)?;
-                let raw = take_pwstr(uri);
-                // Query strings can be very large for video segments and are never matched.
-                let address = raw.split(['?', '#']).next().unwrap_or_default();
-                let Ok(url) = url::Url::parse(address) else {
-                    return Ok(());
-                };
-                if !matches!(url.scheme(), "http" | "https") {
-                    return Ok(());
-                }
-                let Some(target) = url.host_str().map(|s| s.trim_end_matches('.')) else {
-                    return Ok(());
-                };
-                let blocked =
-                    rules
-                        .borrow()
-                        .request(&mut page.borrow_mut(), target, url.path(), context);
-                if blocked {
+                let mut blocked_host: Option<String> = None;
+                let blocked = with_pwstr(uri, |raw| {
+                    let Some((host_raw, path)) = fast_host_path(raw) else {
+                        return false;
+                    };
+                    let mut lower_buf = [0u8; 256];
+                    let has_upper = host_raw.bytes().any(|b| b.is_ascii_uppercase());
+                    let owned;
+                    let target: &str = if !has_upper {
+                        host_raw
+                    } else if host_raw.len() <= lower_buf.len() {
+                        for (dst, &src) in lower_buf.iter_mut().zip(host_raw.as_bytes()) {
+                            *dst = src.to_ascii_lowercase();
+                        }
+                        std::str::from_utf8(&lower_buf[..host_raw.len()]).unwrap_or(host_raw)
+                    } else {
+                        owned = host_raw.to_ascii_lowercase();
+                        &owned
+                    };
+                    let deny = r.request(&mut pg, target, path, context);
+                    if deny {
+                        blocked_host = Some(target.to_owned());
+                    }
+                    deny
+                });
+                if let Some(host_name) = blocked_host {
                     let res = env.CreateWebResourceResponse(
                         None::<&windows::Win32::System::Com::IStream>,
                         403,
@@ -503,7 +629,15 @@ pub fn attach(view: &WebView, h: HWND, page: State, rules: Shared) -> windows::c
                         w!("Cache-Control: no-store"),
                     )?;
                     a.SetResponse(&res)?;
-                    page.borrow_mut().record(target.to_owned())
+                    pg.record(host_name);
+                    if t0.is_some() {
+                        TRACE_BLOCKED.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                let _ = blocked;
+                if let Some(t) = t0 {
+                    TRACE_CALLS.fetch_add(1, Ordering::Relaxed);
+                    TRACE_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 }
                 Ok(())
             })),
@@ -512,6 +646,58 @@ pub fn attach(view: &WebView, h: HWND, page: State, rules: Shared) -> windows::c
     }
     Ok(())
 }
+struct CoTaskGuard(PWSTR);
+impl Drop for CoTaskGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CoTaskMemFree(self.0.as_ptr() as *const _);
+            }
+        }
+    }
+}
+
+unsafe fn pwstr_slice<'a>(p: PWSTR) -> &'a [u16] {
+    if p.is_null() {
+        return &[];
+    }
+    let mut len = 0usize;
+    while *p.0.add(len) != 0 {
+        len += 1;
+    }
+    std::slice::from_raw_parts(p.0, len)
+}
+
+unsafe fn with_pwstr<R>(p: PWSTR, f: impl FnOnce(&str) -> R) -> R {
+    let _guard = CoTaskGuard(p);
+    let wide = pwstr_slice(p);
+    let mut ascii = [0u8; 512];
+    if wide.len() <= ascii.len() && wide.iter().all(|&c| c < 0x80) {
+        for (dst, &src) in ascii.iter_mut().zip(wide.iter()) {
+            *dst = src as u8;
+        }
+        let s = std::str::from_utf8_unchecked(&ascii[..wide.len()]);
+        f(s)
+    } else {
+        let s = String::from_utf16_lossy(wide);
+        f(&s)
+    }
+}
+
+unsafe fn is_frame_dest(req: &ICoreWebView2WebResourceRequest) -> bool {
+    let Ok(headers) = req.Headers() else {
+        return false;
+    };
+    let mut dest = PWSTR::null();
+    if headers.GetHeader(w!("Sec-Fetch-Dest"), &mut dest).is_err() {
+        return false;
+    }
+    let _guard = CoTaskGuard(dest);
+    let wide = pwstr_slice(dest);
+    wide == [b'i' as u16, b'f' as u16, b'r' as u16, b'a' as u16, b'm' as u16, b'e' as u16]
+        || wide == [b'f' as u16, b'r' as u16, b'a' as u16, b'm' as u16, b'e' as u16]
+}
+
 impl Browser {
     pub fn shield_rows(&self) -> Vec<(String, bool)> {
         let p = self.current().page.borrow();
@@ -692,6 +878,32 @@ fn strict_mode_allows_github_companion_assets() {
     assert!(r.block("github.com", "www.google-analytics.com", script));
     assert!(r.block("github.com", "ad.doubleclick.net", script));
     assert!(r.block("github.com", "cdn.other.co.uk", script));
+}
+
+#[test]
+fn fast_host_path_parsing() {
+    assert_eq!(
+        fast_host_path("https://example.com/a/b?x=1&y=2"),
+        Some(("example.com", "/a/b"))
+    );
+    assert_eq!(
+        fast_host_path("http://localhost:8080/path#frag"),
+        Some(("localhost", "/path"))
+    );
+    assert_eq!(
+        fast_host_path("https://SUB.Example.COM./p"),
+        Some(("SUB.Example.COM", "/p"))
+    );
+    assert_eq!(
+        fast_host_path("https://[::1]:8080/x"),
+        Some(("[::1]", "/x"))
+    );
+    assert_eq!(
+        fast_host_path("https://example.com"),
+        Some(("example.com", "/"))
+    );
+    assert_eq!(fast_host_path("javascript:alert(1)"), None);
+    assert_eq!(fast_host_path("data:text/plain,hi"), None);
 }
 #[cfg(test)]
 pub fn verify_runtime(
@@ -892,12 +1104,25 @@ fn cached_decisions() {
             "/videoplayback",
             xhr
         ));
-        assert!(!r.request(&mut p, "www.youtube.com", "/watch", xhr));
+        assert_eq!(
+            r.request(&mut p, "www.youtube.com", "/watch", xhr),
+            false
+        );
         assert!(r.request(&mut p, "www.youtube.com", "/pagead/a", xhr));
+        // Strict mode must block PING even to same-party companion hosts, while allowing subdomains of the site.
+        let ping = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING;
+        let script = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT;
+        drop(p);
+        navigate(&page, "https://github.com/repo");
+        let mut p = page.borrow_mut();
+        assert!(!r.request(&mut p, "github.githubassets.com", "/a.js", script));
+        assert!(r.request(&mut p, "github.githubassets.com", "/metrics", ping));
+        assert!(!r.request(&mut p, "gist.github.com", "/ping", ping));
         for i in 0..400 {
             r.request(&mut p, &format!("cdn{i}.example.net"), "/", image);
         }
         assert!(p.decisions.len() <= 256);
+        assert!(p.order.len() <= 256);
     }
     navigate(&page, "https://example.com");
     assert!(page.borrow().decisions.is_empty());
@@ -936,5 +1161,39 @@ fn decision_cost() {
         }
         assert_eq!(blocked, 20000);
         println!("100k decisions cached={cached} {:?}", start.elapsed());
+    }
+    // Strict mode comparison (miss vs cached, 100k decisions)
+    let mut strict_rules = Rules::default();
+    strict_rules.cfg.mode = Mode::Strict;
+    for i in 0..1000 {
+        strict_rules.lists.ads.insert(format!("ad{i}.tracker.example"));
+        strict_rules.lists.tracking.insert(format!("trk{i}.metrics.example"));
+    }
+    pg = Page::from_host("github.com".into(), false);
+    for cached in [false, true] {
+        let start = Instant::now();
+        let mut blocked = 0;
+        let strict_hosts = [
+            "github.githubassets.com",
+            "avatars.githubusercontent.com",
+            "googleads.g.doubleclick.net",
+            "trk42.metrics.example",
+            "cdn.thirdparty.net",
+        ];
+        for _ in 0..20000 {
+            for target in strict_hosts {
+                let t = black_box(target);
+                let ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT;
+                let deny = if cached {
+                    strict_rules.request(&mut pg, t, "/bundle.js", ctx)
+                } else {
+                    strict_rules.ad_path(&pg.host, t, "/bundle.js")
+                        || strict_rules.block(&pg.host, t, ctx)
+                };
+                blocked += usize::from(deny);
+            }
+        }
+        assert_eq!(blocked, 60000);
+        println!("100k strict decisions cached={cached} {:?}", start.elapsed());
     }
 }

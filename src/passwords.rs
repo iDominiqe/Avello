@@ -100,6 +100,8 @@ pub enum PanelRow {
     ToggleForms,
     ClearPasswords,
     ClearForms,
+    ImportCsv,
+    ExportCsv,
     Status(String),
 }
 
@@ -339,7 +341,7 @@ pub fn save_vault(dir: &Path, vault: &VaultData) -> std::io::Result<()> {
     fs::rename(temp, dest)
 }
 
-fn upsert_credential(
+pub(crate) fn upsert_credential(
     vault: &mut VaultData,
     origin: String,
     host: String,
@@ -540,6 +542,7 @@ pub fn attach_ipc(view: &WebView, h: HWND, tab_id: u64, nonce: String) {
                     return Ok(());
                 }
                 match val.get("t").and_then(|v| v.as_str()) {
+                    Some("firstFrame") => send(h, Event::FirstFrame(tab_id)),
                     Some("ready") => send(h, Event::VaultMessage(tab_id, source, PageMsg::Ready)),
                     Some("submit") => {
                         let username = val
@@ -1080,6 +1083,9 @@ impl Browser {
         rows.push(PanelRow::ToggleForms);
         rows.push(PanelRow::ClearPasswords);
         rows.push(PanelRow::ClearForms);
+        rows.push(PanelRow::Section("Перенос данных"));
+        rows.push(PanelRow::ImportCsv);
+        rows.push(PanelRow::ExportCsv);
 
         let status = if self.passwords.pending.is_some() {
             "Идёт очистка…".into()
@@ -1235,6 +1241,80 @@ impl Browser {
                     self.passwords.pending = Some(kind);
                 } else {
                     self.notify("Не удалось запустить очистку");
+                }
+            }
+            6 => {
+                let Some(file) = transfer::pick_open_file(
+                    self.h,
+                    "Пароли CSV (*.csv)\0*.csv\0Все файлы (*.*)\0*.*\0\0",
+                    "Импорт паролей из CSV",
+                ) else {
+                    return;
+                };
+                let text = match transfer::read_limited(&file) {
+                    Ok(t) => t,
+                    Err(msg) => {
+                        self.notify(msg);
+                        return;
+                    }
+                };
+                let imported = match transfer::parse_passwords_csv(&text) {
+                    Ok(rows) => rows,
+                    Err(msg) => {
+                        self.notify(msg);
+                        return;
+                    }
+                };
+                if imported.is_empty() {
+                    self.notify("Подходящие записи не найдены");
+                    return;
+                }
+                let mut added = 0usize;
+                let mut updated = 0usize;
+                for (origin, host, user, pass) in imported {
+                    if upsert_credential(&mut self.passwords.vault, origin, host, user, pass, None) {
+                        updated += 1;
+                    } else {
+                        added += 1;
+                    }
+                }
+                self.passwords.revealed = None;
+                self.save_vault_checked();
+                self.layout(false);
+                self.notify(&format!("Импорт: +{}, обн. {}", added, updated));
+            }
+            7 => {
+                if self.passwords.vault.entries.is_empty() {
+                    self.notify("Нет сохранённых паролей");
+                    return;
+                }
+                if unsafe {
+                    MessageBoxW(
+                        self.h,
+                        wide("Пароли будут сохранены в CSV-файл в открытом (незашифрованном) виде. Продолжить?").as_ptr(),
+                        wide("Avello · Экспорт паролей").as_ptr(),
+                        MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+                    )
+                } != IDYES
+                {
+                    return;
+                }
+                let Some(dest) = transfer::pick_save_file(
+                    self.h,
+                    "Пароли CSV (*.csv)\0*.csv\0Все файлы (*.*)\0*.*\0\0",
+                    "avello-passwords.csv",
+                    "csv",
+                    "Экспорт паролей в CSV",
+                ) else {
+                    return;
+                };
+                let csv = transfer::format_passwords_csv(&self.passwords.vault.entries);
+                match fs::write(&dest, csv.as_bytes()) {
+                    Ok(()) => self.notify(&format!(
+                        "Экспортировано паролей: {}",
+                        self.passwords.vault.entries.len()
+                    )),
+                    Err(_) => self.notify("Не удалось сохранить файл"),
                 }
             }
             _ => {}

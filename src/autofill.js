@@ -1,6 +1,19 @@
 (() => {
     if (window.top !== window) return;
     const NONCE = __AVELLO_NONCE__;
+    // Only a new background document needs a first-paint signal.
+    if (document.hidden && location.protocol !== 'about:') {
+        try {
+            const observer = new PerformanceObserver((list) => {
+                if (!list.getEntries().some(e => e.name === 'first-paint')) return;
+                observer.disconnect();
+                // first-paint can precede presentation by the compositor.
+                requestAnimationFrame(() => requestAnimationFrame(() =>
+                    window.chrome.webview.postMessage(JSON.stringify({n: NONCE, t: 'firstFrame'}))));
+            });
+            observer.observe({type: 'paint', buffered: true});
+        } catch {}
+    }
     let lastReadyUrl = '';
     let lastSent = '';
     let timer = 0;
@@ -69,8 +82,26 @@
 
     function scheduleDetect() {
         clearTimeout(timer);
-        timer = setTimeout(detectReady, 250);
+        timer = setTimeout(detectReady, 500);
     }
+
+    function hasPasswordNode(node) {
+        if (!node || node.nodeType !== 1) return false;
+        if (node.tagName === 'INPUT') return (node.type || '').toLowerCase() === 'password';
+        return !!node.querySelector?.('input[type="password"]');
+    }
+
+    const observer = new MutationObserver(mutations => {
+        for (let i = 0; i < mutations.length; i++) {
+            const added = mutations[i].addedNodes;
+            for (let j = 0; j < added.length; j++) {
+                if (hasPasswordNode(added[j])) {
+                    scheduleDetect();
+                    return;
+                }
+            }
+        }
+    });
 
     function captureFrom(container) {
         const pass = findPasswordInput(container || document, true) || findPasswordInput(document, true);
@@ -130,7 +161,6 @@
     addEventListener('popstate', scheduleDetect, true);
     addEventListener('hashchange', scheduleDetect, true);
 
-    const observer = new MutationObserver(scheduleDetect);
     const start = () => {
         if (document.documentElement) {
             observer.observe(document.documentElement, { childList: true, subtree: true });

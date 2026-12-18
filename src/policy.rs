@@ -1,52 +1,95 @@
 use super::*;
 use serde::{Deserialize, Serialize};
-#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Mode {
     Eco,
     #[default]
     Balanced,
+    #[serde(alias = "Turbo")]
     Fast,
+    Gaming,
 }
 impl Mode {
     pub fn label(self) -> &'static str {
         match self {
             Self::Eco => "Экономия",
             Self::Balanced => "Баланс",
-            Self::Fast => "Максимум",
+            Self::Fast => "Турбо",
+            Self::Gaming => "Игровой",
         }
     }
-    pub fn next(self) -> Self {
-        match self {
-            Self::Balanced => Self::Eco,
-            Self::Eco => Self::Fast,
-            Self::Fast => Self::Balanced,
-        }
+    pub fn saves_memory(self) -> bool {
+        self != Self::Fast
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressure {
+    Normal,
+    Elevated,
+    Critical,
+}
+
 pub fn host(url: &str) -> Option<String> {
     url::Url::parse(url).ok()?.host_str().map(str::to_owned)
 }
-pub fn pressure() -> bool {
-    let mut s = MEMORYSTATUSEX::default();
-    s.dwLength = std::mem::size_of_val(&s) as u32;
-    unsafe {
-        GlobalMemoryStatusEx(&mut s) != 0
-            && (s.dwMemoryLoad >= 85 || s.ullAvailPhys < 1024 * 1024 * 1024)
+
+pub fn classify_memory(load_pct: u32, avail_bytes: u64, budget: Option<(u64, u64)>) -> Pressure {
+    if load_pct >= 85
+        || avail_bytes < 1024 * 1024 * 1024
+        || budget.is_some_and(|(used, limit)| limit > 0 && used >= limit * 8 / 10)
+    {
+        Pressure::Critical
+    } else if load_pct >= 75
+        || avail_bytes < 2 * 1024 * 1024 * 1024
+        || budget.is_some_and(|(used, limit)| limit > 0 && used >= limit * 65 / 100)
+    {
+        Pressure::Elevated
+    } else {
+        Pressure::Normal
     }
 }
+
+pub fn pressure_level(budget: Option<(u64, u64)>) -> Pressure {
+    let mut s = MEMORYSTATUSEX::default();
+    s.dwLength = std::mem::size_of_val(&s) as u32;
+    if unsafe { GlobalMemoryStatusEx(&mut s) } == 0 {
+        return Pressure::Normal;
+    }
+    classify_memory(s.dwMemoryLoad, s.ullAvailPhys, budget)
+}
+
+#[allow(dead_code)]
+pub fn pressure() -> bool {
+    pressure_level(None) == Pressure::Critical
+}
+
 impl Prefs {
     pub fn protected(&self, url: &str) -> bool {
         !self.exceptions.is_empty() && host(url).is_some_and(|h| self.exceptions.contains(&h))
     }
-    pub fn limits(&self, low: bool) -> (u64, u64) {
+    pub fn limits_for_mode(&self, mode: Mode, pressure: Pressure) -> (u64, u64) {
         let normal = self.delay() * 60;
-        match (self.mode, low) {
+        match (mode, pressure) {
             (Mode::Fast, _) => (u64::MAX, u64::MAX),
-            (Mode::Eco, true) => (20, 35),
-            (Mode::Eco, false) => (normal.min(60), 75),
-            (Mode::Balanced, true) => (normal.min(60), 90),
-            (Mode::Balanced, false) => (normal, normal + 900),
+            (Mode::Gaming, _) => (20, u64::MAX),
+            (Mode::Eco, Pressure::Critical) => (20, 35),
+            (Mode::Eco, Pressure::Elevated) => (normal.min(35), 55),
+            (Mode::Eco, Pressure::Normal) => (normal.min(60), 75),
+            (Mode::Balanced, Pressure::Critical) => (normal.min(60), 90),
+            (Mode::Balanced, Pressure::Elevated) => (normal.min(120), 300),
+            (Mode::Balanced, Pressure::Normal) => (normal, normal + 900),
         }
+    }
+    #[cfg(test)]
+    pub fn limits(&self, low: bool) -> (u64, u64) {
+        self.limits_for_mode(
+            self.mode,
+            if low {
+                Pressure::Critical
+            } else {
+                Pressure::Normal
+            },
+        )
     }
 }
 impl Tab {
@@ -85,6 +128,34 @@ mod tests {
         assert_eq!(p.limits(true), (60, 90));
         p.mode = Mode::Eco;
         assert_eq!(p.limits(false), (60, 75));
+        assert_eq!(
+            p.limits_for_mode(p.mode, Pressure::Elevated),
+            (35, 55)
+        );
+        p.mode = Mode::Balanced;
+        assert_eq!(
+            p.limits_for_mode(p.mode, Pressure::Elevated),
+            (120, 300)
+        );
+        p.mode = Mode::Gaming;
+        assert_eq!(p.limits(false), (20, u64::MAX));
+        assert_eq!(p.limits(true), (20, u64::MAX));
+        assert_eq!(
+            classify_memory(76, 4 << 30, None),
+            Pressure::Elevated
+        );
+        assert_eq!(
+            classify_memory(50, 1500 << 20, None),
+            Pressure::Elevated
+        );
+        assert_eq!(
+            classify_memory(50, 4 << 30, Some((70, 100))),
+            Pressure::Elevated
+        );
+        assert_eq!(
+            classify_memory(86, 4 << 30, None),
+            Pressure::Critical
+        );
         p.mode = Mode::Fast;
         assert_eq!(p.limits(true).0, u64::MAX);
     }

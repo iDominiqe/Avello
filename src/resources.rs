@@ -184,6 +184,10 @@ impl Tab {
             "Загрузка"
         } else if self.asleep {
             "Спит"
+        } else if self.muted {
+            "Без звука"
+        } else if self.audible {
+            "Звук"
         } else if self.pending {
             "Засыпает…"
         } else if self.capture {
@@ -196,9 +200,59 @@ impl Tab {
     }
 }
 impl Browser {
+    pub fn effective_mode(&self) -> policy::Mode {
+        if self.game_active {
+            policy::Mode::Gaming
+        } else {
+            self.prefs.mode
+        }
+    }
+    pub fn is_gaming_throttled(&self) -> bool {
+        self.effective_mode() == policy::Mode::Gaming
+    }
+    pub fn sync_game_mode(&mut self) {
+        use windows_sys::Win32::UI::Shell::{
+            SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN,
+        };
+        let mut state = 0;
+        let active = self.prefs.gaming
+            && unsafe {
+                IsIconic(self.h) != 0
+                    || (GetForegroundWindow() != self.h
+                        && SHQueryUserNotificationState(&mut state) >= 0
+                        && state == QUNS_RUNNING_D3D_FULL_SCREEN)
+            };
+        if active != self.game_active {
+            self.game_active = active;
+            self.apply_policy();
+            if active {
+                self.dock.images.clear();
+                self.dock.capture = None;
+                resources::trim_working_set();
+            }
+        }
+    }
     pub fn manage(&mut self) {
-        if self.panel == 6 {
+        self.sync_game_mode();
+        let widget = self.prefs.resource_widget
+            && self.current().web.is_none()
+            && unsafe { IsIconic(self.h) == 0 };
+        if widget || self.panel == 6 {
             self.monitor.update(&self.tabs);
+        }
+        if widget {
+            let R(x, y, w, h) = self.area;
+            let rect = RECT {
+                left: x,
+                top: y,
+                right: (x + self.px(268)).min(x + w),
+                bottom: (y + self.px(60)).min(y + h),
+            };
+            unsafe {
+                InvalidateRect(self.h, &rect, 0);
+            }
+        }
+        if self.panel == 6 {
             unsafe {
                 let rect = RECT {
                     left: self.px(self.geometry().drawer.0),
@@ -209,13 +263,26 @@ impl Browser {
                 InvalidateRect(self.h, &rect, 0);
             }
         }
-        if !self.prefs.saver || self.downloads.iter().any(|d| d.running) {
+        let mode = self.effective_mode();
+        if !mode.saves_memory()
+            || self.downloads.iter().any(|d| d.running)
+            || web::has_pending_downloads()
+        {
             return;
         }
-        let (sleep, deep) = self.prefs.limits(policy::pressure());
+        let pressure = if mode == policy::Mode::Gaming {
+            policy::Pressure::Critical
+        } else {
+            policy::pressure_level(self.budget.usage_ratio())
+        };
+        let (sleep, deep) = self.prefs.limits_for_mode(mode, pressure);
+        if sleep == u64::MAX && deep == u64::MAX {
+            return;
+        }
         let mut discarded = 0;
         for (i, t) in self.tabs.iter_mut().enumerate() {
             if i == self.active
+                || self.split.is_some_and(|p| p.has(t.id))
                 || t.capture
                 || t.web.is_none()
                 || t.busy
@@ -223,6 +290,10 @@ impl Browser {
                 || t.pending
                 || self.prefs.protected(&t.url)
             {
+                continue;
+            }
+            if t.audible || !t.silent() {
+                t.idle = Instant::now();
                 continue;
             }
             if t.asleep {
@@ -246,36 +317,41 @@ impl Browser {
                 }
             }
         }
+        if discarded > 0
+            || (pressure == policy::Pressure::Critical && self.tabs.iter().any(|t| t.asleep))
+        {
+            trim_working_set();
+        }
     }
     pub fn apply_policy(&mut self) {
+        let saves = self.effective_mode().saves_memory();
+        if self.is_gaming_throttled() {
+            self.dock.images.clear();
+            self.dock.capture = None;
+        }
         for (i, t) in self.tabs.iter_mut().enumerate() {
-            if i == self.active {
+            if i == self.active || self.split.is_some_and(|p| p.has(t.id)) {
                 continue;
             }
-            let low = self.prefs.saver && !self.prefs.protected(&t.url);
+            let low = saves && !self.prefs.protected(&t.url);
             if !low {
                 t.wake()
             }
-            if let Some(v) = &t.web {
-                let _ = v.set_memory_usage_level(if low {
-                    wry::MemoryUsageLevel::Low
-                } else {
-                    wry::MemoryUsageLevel::Normal
-                });
-            }
+            t.memory_target(low);
         }
     }
     pub fn release_tab(&mut self, j: usize, discard: bool) {
         let Some(t) = self.tabs.get_mut(j) else {
             return;
         };
-        if j == self.active
+        if j == self.active || self.split.is_some_and(|p|p.has(t.id))
             || t.capture
             || t.pinned
             || t.busy
             || t.pending
             || !t.silent()
             || self.downloads.iter().any(|d| d.running)
+            || web::has_pending_downloads()
         {
             self.notify("Вкладка сейчас недоступна");
             return;

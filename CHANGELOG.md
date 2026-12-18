@@ -1,5 +1,51 @@
 # Changelog
 
+## [1.4.0] — Local build
+
+- View two web tabs together with Ctrl+Shift+S, resize the panes and keep both visible tabs awake.
+- Copy links without common marketing parameters from the tab or main menu. Preserve recognized signed URLs.
+
+## [1.3.0] — Local build
+
+- Hide the dock in new profiles and keep explicit visibility preferences.
+- Add shortcut reordering by drag and drop, cached site icons and adaptive icon contrast.
+- Add wallpaper blur and dimming, an optional resource widget and automatic game mode.
+
+## [1.2.0] — Local build
+
+- Added custom and plain backgrounds, editable shortcuts and responsive pagination.
+- Added optional Windows job limits for logical processors and committed memory, plus a --no-limits recovery switch.
+
+## [1.1.1] — Heavy Page Performance, Flicker Fix & Compact Chrome
+
+### Added
+
+- **Bookmark & Password Import/Export (`src/transfer.rs`)**:
+  - Bookmarks panel (`Ctrl+D` / Bookmarks header `…`): one-click import from **Chrome**, **Edge**, **Brave**, **Vivaldi**, and **Yandex Browser** (`Default\Bookmarks` JSON), Netscape HTML bookmark import (`<A HREF>`), and Netscape HTML export (`avello-bookmarks.html`).
+  - Passwords & Forms panel (`Ctrl+Shift+P`): **Импорт из CSV…** supporting Chrome/Edge, Firefox, and Bitwarden RFC 4180 CSV headers, plus **Экспорт в CSV…** (`avello-passwords.csv`) guarded by a plain-text security confirmation dialog.
+- **Open File & Reveal in Folder in Downloads (`Ctrl+J`)**
+  - Completed downloads (both WebView2 and multi-threaded) now show **Open file** and **Show in folder** action buttons directly in the Downloads panel.
+- **Tab Audio Indicator & Quick Mute (`Ctrl+M`)**
+  - Displays live speaker/muted status on horizontal and vertical tabs (via `ICoreWebView2_8` audio/mute events), toggles audio with a single click, `Ctrl+M`, or tab context menu, and shows audio state in Task Manager.
+- **Find on Page (`Ctrl+F` / `F3`, `src/find.rs`)**
+  - Compact find bar with live match counter (`current / total`), `Enter` / `Shift+Enter` / `F3` navigation, `Esc` close, and non-destructive `CSS.highlights` page text highlighting.
+- **Unique Procedural Wallpapers (`src/landscape.rs`)**
+  - Redesigned all 5 built-in Start Page landscapes (*Сумерки*, *Лагуна*, *Янтарь*, *Аврора*, *Полночь*) as distinct scenes: ocean laguna, dusk desert dunes, alpine arctic fjord aurora, and deep-space crescent planet nebula.
+
+### Improved & Fixed
+
+- **Hardware Composition & Anti-Flicker**
+  - Set `ICoreWebView2Controller2::SetDefaultBackgroundColor` to the active theme background color on creation and theme change, eliminating white flashes when opening pages in Dark mode.
+  - Reordered `Browser::activate` to resize and show the target WebView before hiding the previous one, removing blank-frame flicker on tab switching.
+  - Removed software `SetWindowRgn` clipping from the child WebView2 HWND (`Browser::layout`), keeping hardware DirectFlip / MPO active on heavy pages, high refresh displays, and 4K video playback.
+- **Heavy Page Responsiveness**
+  - Filtered `autofill.js` `MutationObserver` to added `input[type="password"]` nodes (500 ms debounce) instead of rescanning the DOM on every SPA mutation.
+  - Replaced `url::Url::parse` in `shield.rs` hot request hook with zero-allocation `fast_host_path` parsing and early exit for `FONT` resources.
+  - Throttled loading-only address bar shimmer to 30 FPS (keeping 60–240 Hz exclusively for interactive animations) and added a partial address-strip paint fast path in `paint.rs`.
+  - Fixed `BackBuffer` full-fill initialization on fresh buffer allocation and corrected drawer viewport origin offset.
+- **Compact Chrome (`98 px → 76 px`)**
+  - Reduced top chrome height from `98 px` to `76 px` (`38 px` tab strip + `38 px` address bar), scaled window/nav/address icons to `28×28`, compacted the dock (`40 px` default / `32 px` compact), and reduced outer margins (`6 px`).
+
 ## [1.1.0] — High Refresh Rate, Performance, Multi-Threaded Downloads & Shield Refinement
 
 ### Added & Improved
@@ -51,6 +97,17 @@ Avello Native 1.0.0 completes the native Rust + Win32 + WebView2 browser roadmap
   - **Avello Shield**: Built-in ad & tracker blocker with Basic, Balanced (EasyList + EasyPrivacy cached weekly in `shield-v1.json`), and Strict modes, per-site exceptions, third-party cookie controls, domain decision cache (256 entries per page), and YouTube ad-blocking / skip optimization (`/videoplayback` fast-path on `googlevideo.com`).
   - **Customizable Dock & Tab Previews**: Dockable toolbar (left, right, top, bottom), drag-to-reorder buttons, auto-hide mode, compact mode, horizontal/vertical tab layouts (`Ctrl+Shift+Y`), and in-memory live tab hover preview cards.
   - **Smart Address Bar**: Unified search across open tabs, bookmarks, and history (`500` unique URLs), optional opt-in Google Search suggestions, and multi-URL startup support.
+
+### Added
+
+- **Open File & Reveal in Folder in Downloads (`Ctrl+J`)**
+  - Completed downloads (both WebView2 and multi-threaded) now show **Open file** and **Show in folder** action buttons directly in the Downloads panel.
+- **Tab Audio Indicator & Quick Mute (`Ctrl+M`)**
+  - Displays live speaker/muted status on horizontal and vertical tabs (via `ICoreWebView2_8` audio/mute events), toggles audio with a single click, `Ctrl+M`, or tab context menu, and shows audio state in Task Manager.
+- **Find on Page (`Ctrl+F` / `F3`, `src/find.rs`)**
+  - Compact find bar with live match counter (`current / total`), `Enter` / `Shift+Enter` / `F3` navigation, `Esc` close, and non-destructive `CSS.highlights` page text highlighting.
+- **Unique Procedural Wallpapers (`src/landscape.rs`)**
+  - Redesigned all 5 built-in Start Page landscapes (*Сумерки*, *Лагуна*, *Янтарь*, *Аврора*, *Полночь*) as distinct scenes: ocean laguna, dusk desert dunes, alpine arctic fjord aurora, and deep-space crescent planet nebula.
 
 ### Improved & Fixed (`1.0.0` Stable Release)
 

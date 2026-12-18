@@ -77,6 +77,23 @@ fn sleep_and_resume() {
         })
         .unwrap();
         pump(|| ready.load(Ordering::SeqCst));
+        // Verify onbeforeunload, active video/audio, and RTCPeerConnection protections in guard.js.
+        let guard_ok = ready.clone();
+        ready.store(false, Ordering::SeqCst);
+        view.evaluate_script_with_callback(
+            "(()=>{document.body.innerHTML='<video id=v></video>';const v=document.getElementById('v');Object.defineProperty(v,'paused',{get:()=>false});const vBlk=window.__avelloCanSleep()===false;v.remove();window.onbeforeunload=()=>'unsaved';const buBlk=window.__avelloCanSleep()===false;window.onbeforeunload=null;let rtcBlk=true;if(typeof RTCPeerConnection==='function'){const pc=new RTCPeerConnection();Object.defineProperty(pc,'connectionState',{value:'connected'});rtcBlk=window.__avelloCanSleep()===false;pc.close();}return vBlk&&buBlk&&rtcBlk;})()",
+            move |res| guard_ok.store(res == "true", Ordering::SeqCst),
+        )
+        .unwrap();
+        pump(|| ready.load(Ordering::SeqCst));
+        let restore_input = ready.clone();
+        ready.store(false, Ordering::SeqCst);
+        view.evaluate_script_with_callback(
+            "document.body.innerHTML=\"<input id='draft'>\";document.getElementById('draft').value='saved';",
+            move |_| restore_input.store(true, Ordering::SeqCst),
+        )
+        .unwrap();
+        pump(|| ready.load(Ordering::SeqCst));
         tab.web = Some(view);
         tab.capture = true;
         assert!(!tab.suspend(h));
@@ -107,7 +124,32 @@ fn sleep_and_resume() {
             .unwrap();
         pump(|| ready.load(Ordering::SeqCst));
         assert!(!tab.sleeping());
-        tab.web.as_ref().unwrap().set_visible(true).unwrap();
+        // Check the actual controller after wake, split resizing and reselect.
+        tab.reveal();
+        tab.resize_view(R(4, 8, 300, 360));
+        tab.resize_view(R(4, 8, 300, 360));
+        let assert_view = |tab: &Tab, visible: bool, width: i32| {
+            let v = tab.web.as_ref().unwrap();
+            let mut shown = Default::default();
+            v.controller().IsVisible(&mut shown).unwrap();
+            assert_eq!(shown.as_bool(), visible);
+            let mut rect = windows::Win32::Foundation::RECT::default();
+            v.controller().Bounds(&mut rect).unwrap();
+            assert_eq!(rect.right - rect.left, width);
+            let core: ICoreWebView2_19 = windows::core::Interface::cast(&v.webview()).unwrap();
+            let mut memory = Default::default();
+            core.MemoryUsageTargetLevel(&mut memory).unwrap();
+            assert_eq!(memory.0, i32::from(!visible));
+        };
+        assert_view(&tab, true, 300);
+        let prefs = Prefs::default();
+        tab.hide(true, &prefs);
+        tab.hide(true, &prefs);
+        assert_view(&tab, false, 300);
+        tab.resize_view(R(0, 0, 600, 360));
+        tab.reveal();
+        tab.reveal();
+        assert_view(&tab, true, 600);
         SetWindowPos(
             h,
             HWND_BOTTOM,
@@ -159,6 +201,12 @@ fn sleep_and_resume() {
         )
         .unwrap();
         extensions::verify_runtime(view, h, &ext_dir, |pred| pump(pred));
+        assert!(!web::is_muted(view));
+        assert!(web::set_muted(view, true));
+        assert!(web::is_muted(view));
+        assert!(web::set_muted(view, false));
+        assert!(!web::is_muted(view));
+        find::verify_runtime(view, |flag| pump(|| flag.load(Ordering::SeqCst)));
         drop(tab);
         shield::verify_runtime(&mut context, h, |flag| pump(|| flag.load(Ordering::SeqCst)));
         drop(context);

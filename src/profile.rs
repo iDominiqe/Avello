@@ -59,6 +59,13 @@ pub struct Prefs {
     pub zoom: i32,
     pub icons: bool,
     pub shortcuts: bool,
+    pub dim_percent: u8,
+    pub blur_radius: u8,
+    pub resource_widget: bool,
+    pub gaming: bool,
+    pub tiles: Vec<start::Tile>,
+    pub cpu_count: usize,
+    pub ram_gb: usize,
     pub saver: bool,
     pub google_tips: bool,
     pub mode: policy::Mode,
@@ -85,6 +92,24 @@ impl Prefs {
             _ => 5,
         }
     }
+    pub fn migrate_mode(&mut self) {
+        if !self.saver && self.mode == policy::Mode::Balanced {
+            self.mode = policy::Mode::Fast;
+        }
+        self.saver = self.mode.saves_memory();
+        self.sleep_minutes = self.delay();
+        self.download_threads = self.valid_threads();
+    }
+    pub fn reset_performance(&mut self) {
+        self.mode = policy::Mode::Balanced;
+        self.saver = true;
+        self.sleep_minutes = 5;
+        self.gaming = false;
+        self.cpu_count = 0;
+        self.ram_gb = 0;
+        self.target_hz = 0;
+        self.download_threads = 6;
+    }
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -100,6 +125,13 @@ impl Default for Prefs {
             zoom: 10,
             icons: true,
             shortcuts: true,
+            dim_percent: 0,
+            blur_radius: 0,
+            resource_widget: false,
+            gaming: false,
+            tiles: start::defaults(),
+            cpu_count: 0,
+            ram_gb: 0,
             saver: true,
             google_tips: false,
             mode: Default::default(),
@@ -142,13 +174,23 @@ impl Profile {
             });
         data.prefs.dock.validate();
         data.prefs.accent %= design::ACCENTS;
-        data.prefs.wallpaper %= landscape::WALLPAPERS;
+        if data.prefs.wallpaper > start::CUSTOM {
+            data.prefs.wallpaper = 0
+        }
+        data.prefs.dim_percent = data.prefs.dim_percent.min(75);
+        data.prefs.blur_radius = data.prefs.blur_radius.min(24);
+        data.prefs.tiles.retain(start::valid);
+        data.prefs.tiles.truncate(start::MAX);
+        if !limits::RAM.contains(&data.prefs.ram_gb) {
+            data.prefs.ram_gb = 0
+        }
         data.prefs.engine %= ENGINES.len();
         data.prefs.zoom = data.prefs.zoom.clamp(5, 20);
         if !matches!(data.prefs.target_hz, 0 | 60 | 120 | 144 | 240) {
             data.prefs.target_hz = 0;
         }
         data.prefs.download_threads = data.prefs.valid_threads();
+        data.prefs.migrate_mode();
         data.history.retain(|(_, s)| safe_url(s));
         data.history.truncate(500);
         data
@@ -278,5 +320,61 @@ mod tests {
         reorder(&mut tabs, &mut active, 2, 0);
         assert_eq!(tabs[0].id, 3);
         assert_eq!(active, 1);
+    }
+    #[test]
+    fn mode_migration_and_restart_roundtrip() {
+        // Legacy profile with saver=false and missing mode migrates to Turbo (Mode::Fast).
+        let mut legacy: Profile = serde_json::from_str(r#"{"prefs":{"saver":false}}"#).unwrap();
+        legacy.prefs.migrate_mode();
+        assert_eq!(legacy.prefs.mode, policy::Mode::Fast);
+        assert!(!legacy.prefs.saver);
+
+        // Benchmark/new profile specifying only mode keeps saver synchronized.
+        let mut eco: Profile =
+            serde_json::from_str(r#"{"prefs":{"sleep_minutes":1,"mode":"Eco"}}"#).unwrap();
+        eco.prefs.migrate_mode();
+        assert_eq!(eco.prefs.mode, policy::Mode::Eco);
+        assert!(eco.prefs.saver);
+        assert_eq!(eco.prefs.delay(), 1);
+
+        // "Turbo" alias and "Gaming" serialize/deserialize cleanly across restarts.
+        let mut gaming: Profile =
+            serde_json::from_str(r#"{"prefs":{"mode":"Gaming","gaming":true}}"#).unwrap();
+        gaming.prefs.migrate_mode();
+        assert_eq!(gaming.prefs.mode, policy::Mode::Gaming);
+        assert!(gaming.prefs.saver);
+        assert!(gaming.prefs.gaming);
+
+        let turbo: Profile = serde_json::from_str(r#"{"prefs":{"mode":"Turbo"}}"#).unwrap();
+        assert_eq!(turbo.prefs.mode, policy::Mode::Fast);
+
+        // Reset restores all performance & limit fields to defaults cleanly.
+        let mut modified = gaming.prefs.clone();
+        modified.cpu_count = 2;
+        modified.ram_gb = 4;
+        modified.target_hz = 144;
+        modified.download_threads = 8;
+        modified.sleep_minutes = 30;
+        modified.reset_performance();
+        let defaults = Prefs::default();
+        assert_eq!(modified.mode, defaults.mode);
+        assert_eq!(modified.saver, defaults.saver);
+        assert_eq!(modified.gaming, defaults.gaming);
+        assert_eq!(
+            (
+                modified.cpu_count,
+                modified.ram_gb,
+                modified.sleep_minutes,
+                modified.target_hz,
+                modified.download_threads
+            ),
+            (
+                defaults.cpu_count,
+                defaults.ram_gb,
+                defaults.sleep_minutes,
+                defaults.target_hz,
+                defaults.download_threads
+            )
+        );
     }
 }

@@ -1,4 +1,12 @@
-# Avello Native 1.1.0
+# Avello Native 1.4.0 · local build
+
+## Two pages in one window
+
+Open two websites and press **Ctrl+Shift+S**, or right-click the second tab and choose **Открыть рядом**. Drag the divider to resize. Right-click it to swap, stack, equalize or end the split. Narrow windows stack automatically. Both pages stay awake. Selecting a third tab or restarting ends the pairing.
+
+**Копировать чистую ссылку** in the main or tab menu removes common tracking tags from the copied URL only. Recognized signature and authorization parameters preserve the original URL.
+
+Inspired by [Floorp](https://docs.floorp.app/docs/features/split-view/), [Zen](https://docs.zen-browser.app/user-manual/split-view), [Brave](https://brave.com/glossary/utm/).
 
 **English** | [Русский](README.ru.md)
 
@@ -7,6 +15,16 @@
 **Avello Native** is a fast, lightweight desktop browser for **Windows 10 / 11 x64** written in **Rust** on top of native **Win32 GDI / DWM** and **Microsoft Edge WebView2** (`wry`). It combines a low-overhead native UI shell with built-in ad/tracker blocking, encrypted password management, Chromium extension support, isolated user profiles, 60 FPS glass animations, and verified automatic updates.
 
 ---
+
+## Sidebar and start page
+
+New profiles start with the sidebar hidden. Press Ctrl+Shift+B to toggle it. Existing profiles keep their choice. Drag shortcuts to reorder them. Icons are cached locally after visiting matching sites. The wallpaper menu includes dimming and blur. Enable the CPU and RAM widget or automatic game mode in Settings. Game mode applies a shorter idle timeout to eligible background tabs while Avello is minimized or Windows reports a full-screen Direct3D game.
+
+## Start page and resource limits
+
+Select the wallpaper button at the bottom right to import a JPEG, PNG or BMP, restore the last custom image or use a plain theme background. Use Add to create shortcuts. Right-click to edit, move or delete them. Each profile stores up to 48 shortcuts.
+
+The final two settings control logical processors and committed memory for the Avello process tree after restart. Both limits are optional. Child processes may inherit them. A low memory cap can cause allocation failures and data loss. Start AvelloNative.exe with `--no-limits` to recover and reset both settings. GitHub download links point to the latest published release.
 
 ## Screenshots
 
@@ -28,7 +46,9 @@
   - Per-host exceptions, third-party cookie controls (`Network.setCookieControls`), 256-entry domain decision cache per page, and YouTube ad-blocking / `/videoplayback` fast-path on `googlevideo.com`.
 - **🔐 Password Manager & Autofill**
   - Local credential storage (`vault.dat`) encrypted per Windows user via **Windows DPAPI** (`CryptProtectData` / `CryptUnprotectData`).
-  - Non-blocking save/update offer banner, exact `origin` (`scheme://host[:port]`) autofill and multi-account picker, 18-character `BCryptGenRandom` password generator, clipboard copy with 30-second auto-clear, and WebView2 general form autofill toggle (`Ctrl+Shift+P`).
+  - Non-blocking save/update offer banner, exact `origin` (`scheme://host[:port]`) autofill and multi-account picker, 18-character `BCryptGenRandom` password generator, clipboard copy with 30-second auto-clear, WebView2 general form autofill toggle (`Ctrl+Shift+P`), and RFC 4180 CSV credential import/export (Chrome/Firefox/Bitwarden compatible).
+- **🔖 Bookmarks Import & Export**
+  - One-click import from **Chrome, Edge, Brave, Vivaldi, and Yandex Browser**, plus Netscape HTML bookmark file import and export directly from the Bookmarks panel.
 - **🧩 Chromium Extensions Support**
   - Real-time extension management powered by native WebView2 APIs (`ICoreWebView2Profile7` / `ICoreWebView2BrowserExtension`).
   - Install from the **Chrome Web Store** (by URL or 32-character extension ID), unpacked directories (`manifest.json` MV2/MV3 + `_locales`), or `.crx` / `.zip` packages with pre-extraction ZIP path validation.
@@ -56,7 +76,9 @@
 | Shortcut | Action |
 |---|---|
 | `Ctrl+L` | Focus address bar |
+| `Ctrl+F` / `F3` | Find on page (next / previous with `Enter` / `Shift+Enter`) |
 | `Ctrl+T` / `Ctrl+W` | New tab / Close tab |
+| `Ctrl+M` | Mute / unmute tab audio |
 | `Ctrl+Shift+T` | Reopen recently closed tab (up to 25) |
 | `Ctrl+Tab` / `Ctrl+1…9` | Switch tabs |
 | `Ctrl+Shift+Y` | Toggle horizontal / vertical tabs |

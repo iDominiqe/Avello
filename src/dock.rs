@@ -45,7 +45,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             side: Side::Left,
-            hidden: false,
+            hidden: true,
             auto: false,
             compact: false,
             vertical: false,
@@ -87,32 +87,32 @@ pub struct Layout {
 }
 impl Config {
     pub fn layout(&self, w: i32, h: i32, open: bool, fraction: f32) -> Layout {
-        let step = if self.compact { 36 } else { 46 };
+        let step = if self.compact { 32 } else { 40 };
         let size = if self.hidden {
             0
         } else {
             ((step + 4) as f32 * fraction.clamp(0., 1.)).round() as i32
         };
-        let mut page = R(10, 98, w - 20, h - 108);
+        let mut page = R(6, 76, w - 12, h - 82);
         let right = self.side == Side::Right;
         let bar = match self.side {
             Side::Left => {
                 page.0 += size;
                 page.2 -= size;
-                R(10 + size - step - 4, 98, step, h - 108)
+                R(6 + size - step - 4, 76, step, h - 82)
             }
             Side::Right => {
                 page.2 -= size;
-                R(w - 6 - size, 98, step, h - 108)
+                R(w - 2 - size, 76, step, h - 82)
             }
             Side::Top => {
                 page.1 += size;
                 page.3 -= size;
-                R(10, 98 + size - step - 4, w - 20, step)
+                R(6, 76 + size - step - 4, w - 12, step)
             }
             Side::Bottom => {
                 page.3 -= size;
-                R(10, h - 6 - size, w - 20, step)
+                R(6, h - 2 - size, w - 12, step)
             }
         };
         let width = if open {
@@ -153,6 +153,10 @@ impl Browser {
             geo.page.1 += 44;
             geo.page.3 = (geo.page.3 - 44).max(1);
         }
+        if self.has_find_bar() {
+            geo.page.1 += 38;
+            geo.page.3 = (geo.page.3 - 38).max(1);
+        }
         geo
     }
     pub fn sync_dock(&mut self) {
@@ -182,9 +186,9 @@ impl Browser {
             let near = x >= 0
                 && y >= 0
                 && match cfg.side {
-                    Side::Left => x < range && y >= 98,
-                    Side::Right => x >= self.w - range && y >= 98,
-                    Side::Top => y >= 94 && y < 98 + range,
+                    Side::Left => x < range && y >= 76,
+                    Side::Right => x >= self.w - range && y >= 76,
+                    Side::Top => y >= 72 && y < 76 + range,
                     Side::Bottom => y >= self.hgt - range,
                 };
             if near != self.dock.edge {
@@ -274,15 +278,15 @@ impl Browser {
             }
             let width = self.px(284);
             let height = self.px(178);
-            pt.x = if pt.y < self.px(48) {
+            pt.x = if pt.y < self.px(38) {
                 (pt.x - width / 2).clamp(0, (self.px(self.w) - width).max(0))
             } else if self.geometry().right {
                 self.area.0 + self.area.2 - width
             } else {
                 self.area.0
             };
-            pt.y = if pt.y < self.px(48) {
-                self.px(49)
+            pt.y = if pt.y < self.px(38) {
+                self.px(39)
             } else {
                 pt.y.min(self.px(self.hgt) - height)
             };
@@ -324,13 +328,14 @@ mod tests {
                 for f in [0., 0.5, 1.] {
                     let cfg = Config {
                         side,
+                        hidden: false,
                         width: 480,
                         ..Default::default()
                     };
                     let l = cfg.layout(w, 540, true, f);
                     assert!(l.page.2 >= 360 && l.page.3 >= 382);
-                    assert!(l.page.0 >= 10 && l.page.0 + l.page.2 <= w - 10);
-                    assert!(l.page.1 >= 98 && l.page.1 + l.page.3 <= 530);
+                    assert!(l.page.0 >= 6 && l.page.0 + l.page.2 <= w - 6);
+                    assert!(l.page.1 >= 76 && l.page.1 + l.page.3 <= 534);
                     assert!(
                         l.drawer.0 + l.drawer.2 <= l.page.0 || l.page.0 + l.page.2 <= l.drawer.0
                     );
@@ -340,6 +345,9 @@ mod tests {
     }
     #[test]
     fn hidden() {
+        assert!(Prefs::default().dock.hidden);
+        let existing: Prefs = serde_json::from_str(r#"{"dock":{"hidden":false}}"#).unwrap();
+        assert!(!existing.dock.hidden);
         let mut c = Config {
             order: [999; 7],
             hidden: true,
@@ -347,6 +355,6 @@ mod tests {
         };
         c.validate();
         assert_eq!(c.order, Config::default().order);
-        assert_eq!(c.layout(800, 600, false, 1.).page, R(10, 98, 780, 492));
+        assert_eq!(c.layout(800, 600, false, 1.).page, R(6, 76, 788, 518));
     }
 }

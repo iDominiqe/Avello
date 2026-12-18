@@ -5,9 +5,84 @@ use std::sync::{Arc, Mutex, OnceLock};
 use webview2_com::{
     take_pwstr, DownloadStartingEventHandler, FaviconChangedEventHandler,
     GetCookiesCompletedHandler, GetFaviconCompletedHandler,
+    IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
 };
 use windows::core::{Interface, HSTRING, PWSTR};
-pub struct Icon(pub HICON);
+pub struct Icon(pub HICON, pub bool);
+impl Icon {
+    // Inspect the small favicon once when it is decoded, never in the paint loop.
+    pub fn favicon(h: HICON) -> Self {
+        unsafe {
+            let mut info = ICONINFO::default();
+            if GetIconInfo(h, &mut info) == 0 {
+                return Self(h, false);
+            }
+            let mut bitmap = BITMAP::default();
+            let mut light = false;
+            if !info.hbmColor.is_null()
+                && GetObjectW(
+                    info.hbmColor,
+                    std::mem::size_of::<BITMAP>() as i32,
+                    (&mut bitmap as *mut BITMAP).cast(),
+                ) != 0
+                && (1..=64).contains(&bitmap.bmWidth)
+                && (1..=64).contains(&bitmap.bmHeight)
+            {
+                let mut data = vec![0u32; (bitmap.bmWidth * bitmap.bmHeight) as usize];
+                let mut desc = BITMAPINFO::default();
+                desc.bmiHeader = BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: bitmap.bmWidth,
+                    biHeight: bitmap.bmHeight,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..Default::default()
+                };
+                let dc = CreateCompatibleDC(null_mut());
+                if !dc.is_null() {
+                    if GetDIBits(
+                        dc,
+                        info.hbmColor,
+                        0,
+                        bitmap.bmHeight as u32,
+                        data.as_mut_ptr().cast(),
+                        &mut desc,
+                        DIB_RGB_COLORS,
+                    ) > 0
+                    {
+                        light = bright_icon(&data);
+                    }
+                    DeleteDC(dc);
+                }
+            }
+            if !info.hbmColor.is_null() {
+                DeleteObject(info.hbmColor);
+            }
+            if !info.hbmMask.is_null() {
+                DeleteObject(info.hbmMask);
+            }
+            Self(h, light)
+        }
+    }
+}
+fn bright_icon(data: &[u32]) -> bool {
+    let mut count = 0;
+    let mut luma = 0;
+    for &pixel in data {
+        if pixel >> 24 < 128 {
+            continue;
+        }
+        luma += ((pixel >> 16) & 255) * 3 + ((pixel >> 8) & 255) * 6 + (pixel & 255);
+        count += 1;
+    }
+    count > 0 && luma > count * 1700
+}
+#[test]
+fn icon_contrast() {
+    assert!(bright_icon(&[0, 0, 0xffffffff, 0xfff9f9f9]));
+    assert!(!bright_icon(&[0, 0xff121218]));
+}
 impl Drop for Icon {
     fn drop(&mut self) {
         unsafe {
@@ -17,16 +92,14 @@ impl Drop for Icon {
 }
 pub struct ProbeResult {
     pub id: u64,
-    pub total: Option<u64>,
+    pub probe: Option<downloads::ProbeInfo>,
     pub threads: usize,
-    pub cookies: String,
 }
 
 pub struct PendingProbe {
     pub args: ICoreWebView2DownloadStartingEventArgs,
     pub deferral: ICoreWebView2Deferral,
     pub op: ICoreWebView2DownloadOperation,
-    pub url: String,
     pub dest: PathBuf,
 }
 
@@ -41,6 +114,10 @@ fn probe_inbox() -> &'static Mutex<VecDeque<ProbeResult>> {
     PROBE_INBOX.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
+pub fn has_pending_downloads() -> bool {
+    PENDING_PROBES.with(|m| !m.borrow().is_empty())
+}
+
 pub fn take_pending_probe(id: u64) -> Option<PendingProbe> {
     PENDING_PROBES.with(|m| m.borrow_mut().remove(&id))
 }
@@ -52,12 +129,11 @@ pub fn take_probe_results() -> Vec<ProbeResult> {
 fn spawn_probe(id: u64, url: String, cookies: String, threads: usize, h: HWND) {
     let hwnd = h as usize;
     std::thread::spawn(move || {
-        let total = downloads::probe_range(&url, &cookies);
+        let probe = downloads::probe_download(&url, &cookies);
         probe_inbox().lock().unwrap().push_back(ProbeResult {
             id,
-            total,
+            probe,
             threads,
-            cookies,
         });
         unsafe {
             PostMessageW(hwnd as HWND, WM_APP + 8, 0, 0);
@@ -144,7 +220,6 @@ pub fn attach(view: &WebView, h: HWND, id: u64, threads: Arc<AtomicUsize>) {
                                             args: args.clone(),
                                             deferral,
                                             op: op.clone(),
-                                            url: url.clone(),
                                             dest: PathBuf::from(dest_str),
                                         },
                                     );
@@ -173,7 +248,8 @@ pub fn attach(view: &WebView, h: HWND, id: u64, threads: Arc<AtomicUsize>) {
                                                                             && c.Value(&mut v)
                                                                                 .is_ok()
                                                                         {
-                                                                            let name = take_pwstr(n);
+                                                                            let name =
+                                                                                take_pwstr(n);
                                                                             let val = take_pwstr(v);
                                                                             if !hdr.is_empty() {
                                                                                 hdr.push_str("; ");
@@ -227,6 +303,51 @@ pub fn attach(view: &WebView, h: HWND, id: u64, threads: Arc<AtomicUsize>) {
                 &mut token,
             );
         }
+        if let Ok(v) = view.webview().cast::<ICoreWebView2_8>() {
+            let read_audio = |core: &ICoreWebView2_8| {
+                let mut playing = Default::default();
+                let mut muted = Default::default();
+                let _ = core.IsDocumentPlayingAudio(&mut playing);
+                let _ = core.IsMuted(&mut muted);
+                (playing.as_bool(), muted.as_bool())
+            };
+            let _ = v.add_IsDocumentPlayingAudioChanged(
+                &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |sender, _| {
+                    if let Some(core) = sender.and_then(|s| s.cast::<ICoreWebView2_8>().ok()) {
+                        let (playing, muted) = read_audio(&core);
+                        send(h, Event::Audio(id, playing, muted));
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+            let _ = v.add_IsMutedChanged(
+                &IsMutedChangedEventHandler::create(Box::new(move |sender, _| {
+                    if let Some(core) = sender.and_then(|s| s.cast::<ICoreWebView2_8>().ok()) {
+                        let (playing, muted) = read_audio(&core);
+                        send(h, Event::Audio(id, playing, muted));
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+    }
+}
+pub fn set_muted(view: &WebView, muted: bool) -> bool {
+    unsafe {
+        view.webview()
+            .cast::<ICoreWebView2_8>()
+            .is_ok_and(|core| core.SetIsMuted(muted).is_ok())
+    }
+}
+#[cfg(test)]
+pub fn is_muted(view: &WebView) -> bool {
+    unsafe {
+        view.webview().cast::<ICoreWebView2_8>().is_ok_and(|core| {
+            let mut m = Default::default();
+            core.IsMuted(&mut m).is_ok() && m.as_bool()
+        })
     }
 }
 pub fn request_icon(tab: &Tab, h: HWND) {
@@ -255,7 +376,8 @@ pub fn request_icon(tab: &Tab, h: HWND) {
                     {
                         let icon = CreateIconFromResourceEx(png.as_ptr(), n, 1, 0x30000, 20, 20, 0);
                         if !icon.is_null() {
-                            send(h, Event::Icon(id, url, Icon(icon)));
+                            png.truncate(n as usize);
+                            send(h, Event::Icon(id, url, Icon::favicon(icon), png));
                         }
                     }
                 }
@@ -288,7 +410,9 @@ pub struct Download {
     pub status: String,
     pub running: bool,
     pub resumable: bool,
+    pub completed: bool,
     pub progress: f32,
+    pub path: PathBuf,
 }
 impl Download {
     pub fn new(op: ICoreWebView2DownloadOperation) -> Self {
@@ -298,7 +422,9 @@ impl Download {
             status: String::new(),
             running: true,
             resumable: false,
+            completed: false,
             progress: 0.0,
+            path: PathBuf::new(),
         };
         d.refresh();
         d
@@ -311,7 +437,9 @@ impl Download {
             status: snap.status,
             running: snap.running,
             resumable: snap.resumable,
+            completed: snap.completed,
             progress: snap.progress,
+            path: snap.path,
         }
     }
     pub fn refresh(&mut self) {
@@ -322,7 +450,9 @@ impl Download {
                 self.status = snap.status;
                 self.running = snap.running;
                 self.resumable = snap.resumable;
+                self.completed = snap.completed;
                 self.progress = snap.progress;
+                self.path = snap.path;
             }
             DownloadKind::WebView(op) => unsafe {
                 let mut file = PWSTR::null();
@@ -331,6 +461,7 @@ impl Download {
                     if let Some(name) = path.file_name() {
                         self.name = name.to_string_lossy().into_owned()
                     }
+                    self.path = path;
                 }
                 let mut state = COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED;
                 let mut got = 0;
@@ -341,10 +472,11 @@ impl Download {
                 let _ = op.TotalBytesToReceive(&mut total);
                 let _ = op.CanResume(&mut can_resume);
                 self.running = state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                self.completed = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
                 self.resumable = can_resume.as_bool() && !self.running;
                 self.progress = if self.running && total > 0 {
                     (got as f64 / total as f64).clamp(0.0, 1.0) as f32
-                } else if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+                } else if self.completed {
                     1.0
                 } else {
                     0.0
@@ -353,7 +485,7 @@ impl Download {
                     format!("{}%  ·  {}", got.saturating_mul(100) / total, size(got))
                 } else if self.running {
                     size(got)
-                } else if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+                } else if self.completed {
                     format!("Готово  ·  {}", size(got))
                 } else if self.resumable {
                     "Пауза".into()
@@ -363,6 +495,77 @@ impl Download {
             },
         }
     }
+}
+
+pub fn explorer_select_arg(path: &std::path::Path) -> String {
+    let clean: String = path
+        .to_string_lossy()
+        .chars()
+        .filter(|&c| c != '"' && c != '\r' && c != '\n')
+        .collect();
+    format!("/select,\"{clean}\"")
+}
+
+pub fn open_download_file(h: HWND, path: &std::path::Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let path_str = path.to_string_lossy();
+    unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            h,
+            wide("open").as_ptr(),
+            wide(&path_str).as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        ) as isize
+            > 32
+    }
+}
+
+pub fn reveal_in_folder(h: HWND, path: &std::path::Path) -> bool {
+    unsafe {
+        if path.exists() {
+            let arg = explorer_select_arg(path);
+            return windows_sys::Win32::UI::Shell::ShellExecuteW(
+                h,
+                wide("open").as_ptr(),
+                wide("explorer.exe").as_ptr(),
+                wide(&arg).as_ptr(),
+                null(),
+                SW_SHOWNORMAL,
+            ) as isize
+                > 32;
+        }
+        if let Some(parent) = path.parent() {
+            if parent.is_dir() {
+                let p = parent.to_string_lossy();
+                return windows_sys::Win32::UI::Shell::ShellExecuteW(
+                    h,
+                    wide("open").as_ptr(),
+                    wide(&p).as_ptr(),
+                    null(),
+                    null(),
+                    SW_SHOWNORMAL,
+                ) as isize
+                    > 32;
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn explorer_select_formatting() {
+    assert_eq!(
+        explorer_select_arg(std::path::Path::new(r"C:\Users\Test\Downloads\app.zip")),
+        r#"/select,"C:\Users\Test\Downloads\app.zip""#
+    );
+    assert_eq!(
+        explorer_select_arg(std::path::Path::new("bad\"name\n.zip")),
+        r#"/select,"badname.zip""#
+    );
 }
 
 pub struct Thumb(pub Icon, pub i32, pub i32);
@@ -433,7 +636,7 @@ pub unsafe fn thumbnail(tab: &Tab, h: HWND) {
                                 id,
                                 url.clone(),
                                 Thumb(
-                                    Icon(ico),
+                                    Icon(ico, false),
                                     (w as f32 * f / 1.5).round() as i32,
                                     (height as f32 * f / 1.5).round() as i32,
                                 ),

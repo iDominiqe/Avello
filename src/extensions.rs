@@ -781,6 +781,8 @@ fn pick_archive(parent: HWND) -> Option<PathBuf> {
 }
 
 struct StoreDlgState {
+    title_edit:HWND,
+    tile:Option<start::Tile>,
     bg: HBRUSH,
     field_bg: HBRUSH,
     ink: u32,
@@ -804,6 +806,12 @@ unsafe extern "system" fn store_dlg_proc(h: HWND, m: u32, w: usize, l: isize) ->
     }
     let st = &mut *ptr;
     match m {
+        WM_ERASEBKGND => {
+            let mut rc=RECT::default();
+            GetClientRect(h,&mut rc);
+            FillRect(w as HDC,&rc,st.bg);
+            return 1;
+        }
         WM_CTLCOLORDLG => return st.bg as isize,
         WM_CTLCOLORSTATIC => {
             let dc = w as HDC;
@@ -823,7 +831,16 @@ unsafe extern "system" fn store_dlg_proc(h: HWND, m: u32, w: usize, l: isize) ->
                 let mut buf = vec![0u16; len.max(0) as usize + 1];
                 let n = GetWindowTextW(st.edit, buf.as_mut_ptr(), buf.len() as i32);
                 let text = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
-                if let Some(id) = parse_store_id(&text) {
+                if !st.title_edit.is_null(){
+                    let mut title=[0u16; 128];
+                    let n=GetWindowTextW(st.title_edit,title.as_mut_ptr(),128);
+                    if let Some(t)=start::tile(&String::from_utf16_lossy(&title[..n.max(0) as usize]),&text){
+                      st.tile=Some(t);st.done=true;
+                    }else{
+                      MessageBoxW(h,wide("Введите адрес сайта HTTP или HTTPS без логина и пароля.").as_ptr(),wide("Ярлык").as_ptr(),MB_OK|MB_ICONWARNING);
+                      SetFocus(st.edit);
+                    }
+                }else if let Some(id) = parse_store_id(&text) {
                     st.result = Some(id);
                     st.done = true;
                 } else {
@@ -853,6 +870,13 @@ unsafe extern "system" fn store_dlg_proc(h: HWND, m: u32, w: usize, l: isize) ->
 }
 
 fn prompt_store_input(parent: HWND, prefs: &Prefs, initial: Option<&str>) -> Option<String> {
+    input_dialog(parent,prefs,initial,None)?.0
+}
+pub fn prompt_tile(parent:HWND,prefs:&Prefs,initial:Option<&start::Tile>,active:Option<&str>)->Option<start::Tile>{
+ input_dialog(parent,prefs,initial.map(|t|t.url.as_str()).or(active),Some(initial.map_or("",|t|t.title.as_str())))?.1
+}
+fn input_dialog(parent:HWND,prefs:&Prefs,initial:Option<&str>,title:Option<&str>)->Option<(Option<String>,Option<start::Tile>)>{
+    let shortcut=title.is_some();
     static CLASS_ONCE: Once = Once::new();
     let cls = wide("AvelloExtStoreDialog");
     unsafe {
@@ -871,6 +895,7 @@ fn prompt_store_input(parent: HWND, prefs: &Prefs, initial: Option<&str>) -> Opt
         let px = |v: i32| (v as f32 * dpi).round() as i32;
         let c = design::colors(prefs);
         let mut st = StoreDlgState {
+            title_edit:null_mut(),tile:None,
             bg: CreateSolidBrush(rgb(c.base)),
             field_bg: CreateSolidBrush(rgb(c.field)),
             ink: c.ink,
@@ -882,7 +907,7 @@ fn prompt_store_input(parent: HWND, prefs: &Prefs, initial: Option<&str>) -> Opt
             result: None,
         };
         let dw = px(440);
-        let dh = px(178);
+        let dh = px(if shortcut{235}else{178});
         let mut pr = RECT::default();
         GetWindowRect(parent, &mut pr);
         let x = pr.left + ((pr.right - pr.left) - dw) / 2;
@@ -890,8 +915,8 @@ fn prompt_store_input(parent: HWND, prefs: &Prefs, initial: Option<&str>) -> Opt
         let dlg = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             cls.as_ptr(),
-            wide("Установить из Chrome Web Store").as_ptr(),
-            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            wide(if shortcut{"Avello · Ярлык"}else{"Установить из Chrome Web Store"}).as_ptr(),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU,
             x,
             y,
             dw,
@@ -936,7 +961,7 @@ fn prompt_store_input(parent: HWND, prefs: &Prefs, initial: Option<&str>) -> Opt
 
         add_ctrl(
             "STATIC",
-            "Ссылка Chrome Web Store или ID расширения",
+            if shortcut{"Адрес сайта"}else{"Ссылка Chrome Web Store или ID расширения"},
             0,
             20,
             14,
@@ -954,12 +979,18 @@ fn prompt_store_input(parent: HWND, prefs: &Prefs, initial: Option<&str>) -> Opt
             26,
             101,
         );
+        if let Some(value)=title{
+          add_ctrl("STATIC","Название · можно оставить пустым",0,20,75,390,20,0);
+          st.title_edit=add_ctrl("EDIT",value,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL as u32,20,100,384,26,102);
+          SendMessageW(st.title_edit,EM_SETLIMITTEXT,40,0);
+          SendMessageW(st.edit,EM_SETLIMITTEXT,4096,0);
+        }
         add_ctrl(
             "BUTTON",
-            "Установить",
+            if shortcut{"Сохранить"}else{"Установить"},
             WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
             208,
-            84,
+            if shortcut{143}else{84},
             98,
             30,
             1,
@@ -969,13 +1000,14 @@ fn prompt_store_input(parent: HWND, prefs: &Prefs, initial: Option<&str>) -> Opt
             "Отмена",
             WS_TABSTOP | BS_PUSHBUTTON as u32,
             314,
-            84,
+            if shortcut{143}else{84},
             90,
             30,
             2,
         );
 
         EnableWindow(parent, 0);
+        ShowWindow(dlg, SW_SHOW);
         SetFocus(st.edit);
         SendMessageW(st.edit, EM_SETSEL, 0, -1);
 
@@ -997,7 +1029,7 @@ fn prompt_store_input(parent: HWND, prefs: &Prefs, initial: Option<&str>) -> Opt
         DeleteObject(st.bg);
         DeleteObject(st.field_bg);
         DeleteObject(st.font);
-        st.result
+        Some((st.result,st.tile))
     }
 }
 

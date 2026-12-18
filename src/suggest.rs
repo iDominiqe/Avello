@@ -111,8 +111,8 @@ impl Browser {
         self.position_popup();
     }
     pub fn position_popup(&mut self) {
-        let room = ((self.hgt - 112) / 46).clamp(0, 7) as usize;
-        let width = self.w - 246;
+        let room = ((self.hgt - 90) / 46).clamp(0, 7) as usize;
+        let width = self.w - 208;
         let p = &mut self.popup;
         p.width = width;
         p.list.truncate(room);
@@ -133,8 +133,8 @@ impl Browser {
                 DeleteObject(clip);
             }
             let mut origin = POINT {
-                x: self.px(157),
-                y: self.px(96),
+                x: self.px(132),
+                y: self.px(75),
             };
             ClientToScreen(self.h, &mut origin);
             SetWindowPos(

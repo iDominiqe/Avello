@@ -73,6 +73,12 @@ thread_local! {
 pub fn set_theme(p: &Prefs) {
     PALETTE.with(|v| v.set(colors(p)))
 }
+pub unsafe fn page_brush(dc: HDC) -> isize {
+    let base = rgb(PALETTE.with(Cell::get).base);
+    SetBkColor(dc, base);
+    SetDCBrushColor(dc, base);
+    GetStockObject(DC_BRUSH) as isize
+}
 pub unsafe fn edit_color(dc: HDC) -> isize {
     let c = PALETTE.with(Cell::get);
     SetBkMode(dc, OPAQUE as i32);
@@ -256,7 +262,7 @@ pub struct Motion {
     pub monitor_hz: u32,
     pub target_hz: u32,
     high_res: bool,
-    timer_active: bool,
+    timer_interval: u32,
 }
 impl Drop for Motion {
     fn drop(&mut self) {
@@ -290,6 +296,14 @@ pub fn progress_ms(t: Option<Instant>, ms: f32) -> f32 {
     })
 }
 impl Motion {
+    pub fn has_interactive(&self) -> bool {
+        self.panel.is_some()
+            || self.tab.is_some()
+            || self.hover.is_some()
+            || self.focus.is_some()
+            || self.toast.is_some()
+            || self.theme.is_some()
+    }
     pub fn active_hz(&self) -> u32 {
         effective_hz(self.monitor_hz.max(60), self.target_hz)
     }
@@ -298,7 +312,7 @@ impl Motion {
         let changed = self.monitor_hz != detected || self.target_hz != target_hz;
         self.monitor_hz = detected;
         self.target_hz = target_hz;
-        if changed && self.timer_active && !h.is_null() {
+        if changed && self.timer_interval > 0 && !h.is_null() {
             self.ensure_timer(h, true);
         }
     }
@@ -308,7 +322,7 @@ impl Motion {
                 KillTimer(h, 2);
             }
         }
-        self.timer_active = false;
+        self.timer_interval = 0;
         if self.high_res {
             self.high_res = false;
             unsafe {
@@ -318,7 +332,11 @@ impl Motion {
     }
     pub fn ensure_timer(&mut self, h: HWND, enabled: bool) {
         if enabled && !h.is_null() {
-            let interval = frame_interval_ms(self.active_hz());
+            let interval = if !self.has_interactive() && self.loading.is_some() {
+                33
+            } else {
+                frame_interval_ms(self.active_hz())
+            };
             unsafe {
                 if interval < 15 && !self.high_res {
                     timeBeginPeriod(1);
@@ -327,9 +345,11 @@ impl Motion {
                     timeEndPeriod(1);
                     self.high_res = false;
                 }
-                SetTimer(h, 2, interval, None);
+                if self.timer_interval != interval {
+                    SetTimer(h, 2, interval, None);
+                    self.timer_interval = interval;
+                }
             }
-            self.timer_active = true;
         }
     }
     pub fn start(&mut self, h: HWND, enabled: bool, panel: bool) {
@@ -458,7 +478,7 @@ impl Browser {
             if progress_ms(self.motion.tab, 220.) >= 1. {
                 self.motion.tab = None;
             }
-            invalidate_rect(0, 0, full_w, (48. * self.scale).ceil() as i32);
+            invalidate_rect(0, 0, full_w, (38. * self.scale).ceil() as i32);
         }
         if self.motion.hover.is_some() {
             if progress_ms(self.motion.hover, 120.) >= 1. {
@@ -475,9 +495,9 @@ impl Browser {
             }
             invalidate_rect(
                 0,
-                (48. * self.scale).floor() as i32,
+                (38. * self.scale).floor() as i32,
                 full_w,
-                (96. * self.scale).ceil() as i32,
+                (76. * self.scale).ceil() as i32,
             );
         }
         let toast_exit = !self.message.is_empty()
@@ -492,19 +512,16 @@ impl Browser {
                 (full_w / 2 - (200. * self.scale) as i32).max(0),
                 0,
                 (full_w / 2 + (200. * self.scale) as i32).min(full_w),
-                (56. * self.scale).ceil() as i32,
+                (48. * self.scale).ceil() as i32,
             );
         }
-        if self.motion.panel.is_none()
-            && self.motion.tab.is_none()
-            && self.motion.hover.is_none()
-            && self.motion.focus.is_none()
-            && self.motion.toast.is_none()
-            && self.motion.theme.is_none()
+        if !self.motion.has_interactive()
             && self.motion.loading.is_none()
             && !toast_exit
         {
             self.motion.stop_timer(self.h);
+        } else if !self.motion.has_interactive() && self.motion.loading.is_some() {
+            self.motion.ensure_timer(self.h, true);
         }
     }
 }

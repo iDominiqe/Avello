@@ -57,6 +57,20 @@ impl Browser {
                         A::Pin(i),
                     ),
                     ("Дублировать", A::Duplicate(i)),
+                    (if self.split.is_some(){"Завершить разделение"}else{"Открыть рядом"},A::Split(Some(i))),
+                    ("Копировать чистую ссылку",if allowed(&t.url){A::CopyClean(i)}else{A::None}),
+                    (
+                        if t.muted {
+                            "Включить звук"
+                        } else {
+                            "Отключить звук\tCtrl+M"
+                        },
+                        if t.web.is_some() {
+                            A::Mute(i)
+                        } else {
+                            A::None
+                        },
+                    ),
                     (
                         if self.prefs.protected(&t.url) {
                             "Разрешить сон сайта"
@@ -71,8 +85,8 @@ impl Browser {
                     ),
                     (
                         "Усыпить",
-                        if self.prefs.saver
-                            && i != self.active
+                        if self.effective_mode().saves_memory()
+                            && i != self.active && !self.split.is_some_and(|p|p.has(t.id))
                             && t.web.is_some()
                             && !t.asleep
                             && !t.pinned
@@ -84,7 +98,7 @@ impl Browser {
                     ),
                     (
                         "Выгрузить",
-                        if i != self.active && t.web.is_some() && !t.pinned {
+                        if i != self.active && !self.split.is_some_and(|p|p.has(t.id)) && t.web.is_some() && !t.pinned {
                             A::Release(i, true)
                         } else {
                             A::None
@@ -102,7 +116,12 @@ impl Browser {
                     ("Новая вкладка\tCtrl+T", A::New),
                     ("Вернуть закрытую\tCtrl+Shift+T", undo),
                     ("", A::None),
-                    ("Показать / скрыть панель\tCtrl+Shift+B", A::Option(18)),
+                    ("Обновить\tF5", A::Reload),
+                    (if self.split.is_some(){"Завершить разделение\tCtrl+Shift+S"}else{"Две вкладки рядом\tCtrl+Shift+S"},A::Split(None)),
+                    ("Поменять местами",if self.split.is_some(){A::AdjustPair(0)}else{A::None}),
+                    ("Копировать чистую ссылку",if allowed(&self.current().url){A::CopyClean(self.active)}else{A::None}),
+                    ("Найти на странице\tCtrl+F", A::Find(3)),
+                    (if self.prefs.dock.hidden {"Показать панель\tCtrl+Shift+B"}else{"Скрыть панель\tCtrl+Shift+B"}, A::Option(18)),
                     ("Вертикальные вкладки\tCtrl+Shift+Y", A::Option(21)),
                     ("Avello Shield", A::Panel(7)),
                     ("Пароли и формы\tCtrl+Shift+P", A::Panel(8)),
@@ -155,9 +174,9 @@ impl Browser {
             ("Вернуть вкладки", check(self.prefs.restore)),
             ("Поиск", ENGINES[self.prefs.engine].0.into()),
             ("Масштаб вкладок", format!("{}%", self.prefs.zoom * 10)),
-            ("Быстрые ссылки", check(self.prefs.shortcuts)),
+            ("Показ ярлыков", check(self.prefs.shortcuts)),
             ("Иконки сайтов", check(self.prefs.icons)),
-            ("Экономия памяти", check(self.prefs.saver)),
+            ("Профиль работы", self.prefs.mode.label().into()),
             ("Запись истории", check(self.prefs.history)),
             ("Очистить историю", format!("{}", self.history.len())),
             (
@@ -167,18 +186,19 @@ impl Browser {
             ("Анимации", check(self.prefs.motion)),
             ("Стекло", check(self.prefs.glass)),
             (
-                "Пейзаж",
-                landscape::WALLPAPER_NAMES[self.prefs.wallpaper % landscape::WALLPAPERS].into(),
+                "Фон вкладки",
+                start::name(self.prefs.wallpaper).into(),
             ),
             (
                 "Сон вкладок",
-                if self.prefs.saver {
-                    format!("{} мин", self.prefs.limits(false).0 / 60)
-                } else {
-                    "Выкл.".into()
+                match self.prefs.mode {
+                    policy::Mode::Fast => "Выкл.".into(),
+                    policy::Mode::Gaming => "20 с".into(),
+                    policy::Mode::Eco => "до 60 с".into(),
+                    policy::Mode::Balanced => format!("{} мин", self.prefs.delay()),
                 },
             ),
-            ("Режим", self.prefs.mode.label().into()),
+            ("Сброс режима", "Стандарт".into()),
             ("Исключения", self.prefs.exceptions.len().to_string()),
             ("Подсказки Google", check(self.prefs.google_tips)),
             ("Панель", self.prefs.dock.side.label().into()),
@@ -209,6 +229,13 @@ impl Browser {
                     n => format!("{n} потоков"),
                 },
             ),
+            ("Ярлыки",format!("{}  ·  Правка",self.prefs.tiles.len())),
+            ("Процессоры",self.budget.cpu_label(self.prefs.cpu_count)),
+            ("Лимит памяти",limits::ram_label(self.prefs.ram_gb)),
+            ("Виджет CPU и RAM", check(self.prefs.resource_widget)),
+            ("Авто-игровой", check(self.prefs.gaming)),
+            ("Затемнение", format!("{}%", self.prefs.dim_percent)),
+            ("Размытие", format!("{} пкс", self.prefs.blur_radius)),
         ]
     }
     pub fn option(&mut self, j: usize) {
@@ -239,11 +266,8 @@ impl Browser {
                 }
             }
             6 => {
-                p.saver = !p.saver;
-                if p.saver && p.mode == policy::Mode::Fast {
-                    p.mode = policy::Mode::Balanced;
-                }
-                self.apply_policy();
+                self.profile_mode_menu();
+                return;
             }
             7 => {
                 p.history = !p.history;
@@ -262,30 +286,27 @@ impl Browser {
             }
             10 => p.motion = !p.motion,
             11 => p.glass = !p.glass,
-            12 => {
-                p.wallpaper = (p.wallpaper + 1) % landscape::WALLPAPERS;
-                self.scene = vec![]
-            }
+            12 => { self.background_menu();return }
+            31=>{self.tiles_menu();return}
+            32|33=>{self.limit_menu(j==32);return}
             13 => {
-                if p.mode == policy::Mode::Eco {
+                if p.mode != policy::Mode::Balanced {
                     p.mode = policy::Mode::Balanced;
-                    p.sleep_minutes = 1;
+                    p.saver = true;
+                    p.sleep_minutes = 5;
+                    self.apply_policy();
+                } else {
+                    p.sleep_minutes = match p.delay() {
+                        1 => 5,
+                        5 => 15,
+                        15 => 30,
+                        _ => 1,
+                    };
                 }
-                if !p.saver {
-                    self.option(6);
-                    return;
-                }
-                p.sleep_minutes = match p.delay() {
-                    1 => 5,
-                    5 => 15,
-                    15 => 30,
-                    _ => 1,
-                };
             }
             14 => {
-                p.mode = p.mode.next();
-                p.saver = p.mode != policy::Mode::Fast;
-                self.apply_policy();
+                self.reset_performance_defaults();
+                return;
             }
             15 => {
                 if p.exceptions.is_empty() {
@@ -336,6 +357,15 @@ impl Browser {
                 };
                 self.motion.sync_refresh(self.h, p.target_hz);
             }
+            34 => {
+                p.resource_widget = !p.resource_widget;
+                if p.resource_widget { self.monitor.update(&self.tabs); }
+            }
+            35 => {
+                p.gaming = !p.gaming;
+                self.sync_game_mode();
+            }
+            36 | 37 => { self.effect_menu(j == 36); return }
             30 => {
                 let next = match p.valid_threads() {
                     1 => 4,
@@ -357,8 +387,8 @@ impl Browser {
                     18 => {
                         d.hidden = !d.hidden;
                         if d.hidden {
-                            self.panel = 0;
-                        } else if d.vertical {
+                            if self.panel==3 {self.panel=0;}
+                        } else if d.vertical && self.panel!=5 {
                             self.panel = 3;
                         }
                     }
@@ -393,42 +423,116 @@ impl Browser {
         self.dirty = true;
         self.save();
     }
-    pub fn download_action(&mut self, j: usize, cancel: bool) {
+    pub fn download_action(&mut self, j: usize, op: u8) {
         let Some(d) = self.downloads.get_mut(j) else {
             return;
         };
         let mut msg: Option<String> = None;
-        match &d.kind {
-            web::DownloadKind::Multi(job) => {
-                if cancel {
-                    job.cancel();
-                } else if d.running {
-                    job.pause();
-                } else if d.resumable {
-                    if let Err(e) = job.resume() {
-                        msg = Some(e);
-                    }
+        match op {
+            2 => {
+                if !d.completed || !web::open_download_file(self.h, &d.path) {
+                    msg = Some("Файл не найден".into());
                 }
-                d.refresh();
             }
-            web::DownloadKind::WebView(op) => unsafe {
-                let res = if cancel {
-                    op.Cancel()
-                } else if d.running {
-                    op.Pause()
-                } else if d.resumable {
-                    op.Resume()
-                } else {
-                    return;
-                };
-                d.refresh();
-                if res.is_err() {
-                    msg = Some("Действие недоступно".into());
+            3 => {
+                if d.path.as_os_str().is_empty() || !web::reveal_in_folder(self.h, &d.path) {
+                    msg = Some("Папка недоступна".into());
                 }
-            },
+            }
+            _ => {
+                let cancel = op == 1;
+                match &d.kind {
+                    web::DownloadKind::Multi(job) => {
+                        if cancel {
+                            job.cancel();
+                        } else if d.running {
+                            job.pause();
+                        } else if d.resumable {
+                            if let Err(e) = job.resume() {
+                                msg = Some(e);
+                            }
+                        }
+                        d.refresh();
+                    }
+                    web::DownloadKind::WebView(wop) => unsafe {
+                        let res = if cancel {
+                            wop.Cancel()
+                        } else if d.running {
+                            wop.Pause()
+                        } else if d.resumable {
+                            wop.Resume()
+                        } else {
+                            return;
+                        };
+                        d.refresh();
+                        if res.is_err() {
+                            msg = Some("Действие недоступно".into());
+                        }
+                    },
+                }
+            }
         }
         if let Some(m) = msg {
             self.notify(&m);
+        }
+    }
+    pub fn profile_mode_menu(&mut self) {
+        let modes = [
+            (policy::Mode::Eco, "Экономия  ·  сон до 60 с, минимум ОЗУ"),
+            (policy::Mode::Balanced, "Баланс  ·  сон и автоадаптация"),
+            (policy::Mode::Fast, "Турбо  ·  без автосна, максимум отклика"),
+            (policy::Mode::Gaming, "Игровой  ·  сон 20 с, пауза миниатюр"),
+        ];
+        let labels: Vec<String> = modes
+            .iter()
+            .map(|(m, desc)| {
+                format!(
+                    "{}{}",
+                    if self.prefs.mode == *m { "✓  " } else { "     " },
+                    desc
+                )
+            })
+            .collect();
+        let mut items: Vec<(&str, A)> = labels
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.as_str(), A::Item(i)))
+            .collect();
+        items.push(("", A::None));
+        items.push(("Сбросить режим и лимиты", A::Item(100)));
+
+        let A::Item(choice) = choose(self.h, &items) else {
+            return;
+        };
+        if choice == 100 {
+            self.reset_performance_defaults();
+            return;
+        }
+        let Some(&(mode, _)) = modes.get(choice) else {
+            return;
+        };
+        self.prefs.mode = mode;
+        self.prefs.saver = mode.saves_memory();
+        self.apply_policy();
+        self.dirty = true;
+        self.save();
+        self.notify(&format!("Профиль: {}", mode.label()));
+    }
+    pub fn reset_performance_defaults(&mut self) {
+        self.prefs.reset_performance();
+        self.download_threads.store(
+            self.prefs.download_threads,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.motion.sync_refresh(self.h, self.prefs.target_hz);
+        self.sync_game_mode();
+        self.apply_policy();
+        self.dirty = true;
+        self.save();
+        if self.budget.has_active_limits() {
+            self.notify("Сброс выполнен · лимиты CPU/RAM после перезапуска");
+        } else {
+            self.notify("Профиль производительности: Баланс");
         }
     }
 }

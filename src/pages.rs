@@ -15,6 +15,19 @@ pub enum Page {
 }
 
 impl Page {
+    pub fn settings_category_page(category: usize) -> Self {
+        match category {
+            5 => Self::Shield,
+            6 => Self::Passwords,
+            7 => Self::Downloads,
+            8 => Self::Extensions,
+            9 => Self::Profiles,
+            10 => Self::Updates,
+            11 => Self::About,
+            _ => Self::Settings,
+        }
+    }
+
     pub fn url(self) -> &'static str {
         match self {
             Self::Settings => "avello://settings",
@@ -46,41 +59,6 @@ impl Page {
             Self::Updates => "Обновления",
             Self::Tabs => "Вкладки",
             Self::About => "О браузере",
-        }
-    }
-
-    pub fn panel(self) -> u8 {
-        match self {
-            Self::Bookmarks => 1,
-            Self::History => 2,
-            Self::Tabs => 3,
-            Self::Downloads => 4,
-            Self::Settings => 5,
-            Self::Performance => 6,
-            Self::Shield => 7,
-            Self::Passwords => 8,
-            Self::Extensions => 9,
-            Self::Profiles => 10,
-            Self::Updates => 11,
-            Self::About => 12,
-        }
-    }
-
-    pub fn from_panel(panel: u8) -> Option<Self> {
-        match panel {
-            1 => Some(Self::Bookmarks),
-            2 => Some(Self::History),
-            3 => Some(Self::Tabs),
-            4 => Some(Self::Downloads),
-            5 => Some(Self::Settings),
-            6 => Some(Self::Performance),
-            7 => Some(Self::Shield),
-            8 => Some(Self::Passwords),
-            9 => Some(Self::Extensions),
-            10 => Some(Self::Profiles),
-            11 => Some(Self::Updates),
-            12 => Some(Self::About),
-            _ => None,
         }
     }
 
@@ -170,5 +148,18 @@ mod tests {
                 "setting index {index}"
             );
         }
+    }
+
+    #[test]
+    fn settings_categories_stay_inside_the_settings_route() {
+        assert_eq!(Page::settings_category_page(0), Page::Settings);
+        assert_eq!(Page::settings_category_page(4), Page::Settings);
+        assert_eq!(Page::settings_category_page(5), Page::Shield);
+        assert_eq!(Page::settings_category_page(6), Page::Passwords);
+        assert_eq!(Page::settings_category_page(7), Page::Downloads);
+        assert_eq!(Page::settings_category_page(8), Page::Extensions);
+        assert_eq!(Page::settings_category_page(9), Page::Profiles);
+        assert_eq!(Page::settings_category_page(10), Page::Updates);
+        assert_eq!(Page::settings_category_page(11), Page::About);
     }
 }

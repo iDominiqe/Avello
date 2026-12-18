@@ -232,7 +232,7 @@ impl Browser {
         let widget = self.prefs.resource_widget
             && self.current().web.is_none()
             && unsafe { IsIconic(self.h) == 0 };
-        if widget || self.panel == 6 {
+        if widget || self.page == Some(pages::Page::Performance) {
             self.monitor.update(&self.tabs);
         }
         if widget {
@@ -247,12 +247,12 @@ impl Browser {
                 InvalidateRect(self.h, &rect, 0);
             }
         }
-        if self.panel == 6 {
+        if self.page == Some(pages::Page::Performance) {
             unsafe {
                 let rect = RECT {
-                    left: self.px(self.geometry().drawer.0),
-                    top: self.px(self.geometry().drawer.1),
-                    right: self.px(self.geometry().drawer.0 + self.geometry().drawer.2),
+                    left: self.px(self.geometry().content.0),
+                    top: self.px(self.geometry().content.1),
+                    right: self.px(self.geometry().content.0 + self.geometry().content.2),
                     bottom: self.px(self.hgt),
                 };
                 InvalidateRect(self.h, &rect, 0);
@@ -298,7 +298,7 @@ impl Browser {
                     t.web = None;
                     t.asleep = false;
                     discarded += 1;
-                } else if self.panel == 6 {
+                } else if self.page == Some(pages::Page::Performance) {
                     t.asleep = t.sleeping()
                 }
             } else if t.idle.elapsed().as_secs() >= sleep {

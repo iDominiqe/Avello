@@ -2,13 +2,13 @@ use super::*;
 
 pub struct Layout {
     pub page: R,
-    pub drawer: R,
+    pub content: R,
 }
 
 fn internal_page(page: pages::Page, w: i32, h: i32) -> Layout {
     Layout {
         page: R(6, 76, w - 12, h - 82),
-        drawer: if page == pages::Page::Settings {
+        content: if page == pages::Page::Settings {
             R(250, 76, w - 256, h - 82)
         } else {
             R(16, 76, w - 32, h - 82)
@@ -33,7 +33,7 @@ impl Browser {
         }
         Layout {
             page,
-            drawer: R::default(),
+            content: R::default(),
         }
     }
 }
@@ -46,10 +46,10 @@ mod tests {
     fn internal_pages_use_full_width_except_settings_navigation() {
         let settings = internal_page(pages::Page::Settings, 1200, 800);
         assert_eq!(settings.page, R(6, 76, 1188, 718));
-        assert_eq!(settings.drawer, R(250, 76, 944, 718));
+        assert_eq!(settings.content, R(250, 76, 944, 718));
 
         let history = internal_page(pages::Page::History, 1200, 800);
         assert_eq!(history.page, R(6, 76, 1188, 718));
-        assert_eq!(history.drawer, R(16, 76, 1168, 718));
+        assert_eq!(history.content, R(16, 76, 1168, 718));
     }
 }

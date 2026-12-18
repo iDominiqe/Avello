@@ -315,7 +315,7 @@ fn open_range_request(
                 .ok_or_else(|| "Отсутствует заголовок Content-Range".to_string())?;
             let (resp_start, resp_end, resp_total) = parse_content_range(&content_range)
                 .ok_or_else(|| "Некорректный заголовок Content-Range".to_string())?;
-            if resp_start != start || resp_end > end {
+            if resp_start != start || resp_end != end {
                 return Err("Неверные границы Content-Range".into());
             }
             if expected_total.is_some_and(|t| t != resp_total) {
@@ -793,7 +793,7 @@ mod tests {
 
     #[test]
     fn multi_thread_range_download_and_sha256() {
-        let payload: Vec<u8> = (0..(256 * 1024))
+        let payload: Vec<u8> = (0..(MIN_MULTI_SIZE as usize))
             .map(|i| ((i * 31 + 7) % 251) as u8)
             .collect();
         let expected_sha = updater::sha256_hex(&payload);
@@ -858,6 +858,7 @@ mod tests {
             4,
         )
         .unwrap();
+        assert_eq!(job.threads, 4);
 
         for _ in 0..100 {
             let snap = job.snapshot();

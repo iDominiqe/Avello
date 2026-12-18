@@ -577,8 +577,10 @@ impl Browser {
         draw_addr_strip(&mut c, self);
         if self.page == Some(pages::Page::Settings) {
             c.fill(R(6, 76, 230, h - 82), 12, surf);
+            c.text(R(24, 78, 196, 28), "Настройки", 17, ink, 600, false);
+            c.fill(R(18, 106, 210, 1), 0, edge);
             for (index, label) in pages::SETTINGS_CATEGORIES.iter().enumerate() {
-                let row = R(18, 88 + index as i32 * 38, 218, 34);
+                let row = R(18, 112 + index as i32 * 31, 218, 28);
                 let action = A::SettingsCategory(index);
                 c.hit(row, action);
                 if self.settings_category == index || self.hover == action {
@@ -593,7 +595,7 @@ impl Browser {
                     );
                 }
                 if self.settings_category == index {
-                    c.fill(R(18, row.1 + 7, 3, 20), 1, accent);
+                    c.fill(R(18, row.1 + 5, 3, 18), 1, accent);
                 }
                 c.text(
                     R(31, row.1, 198, row.3),
@@ -615,6 +617,8 @@ impl Browser {
             c.fill(R(244, 76, 1, h - 82), 0, edge);
         }
         if let Some(page) = self.page {
+            let settings_view = page == pages::Page::Settings;
+            let page = self.content_page().unwrap_or(page);
             let R(dx, dy, dw, dh) = geo.content;
             let extra = dw - 244;
             let h = dh + 108;
@@ -678,7 +682,7 @@ impl Browser {
                 vec![]
             };
             let len = if page == pages::Page::Updates {
-                upd_rows.len()
+                upd_rows.len() + usize::from(settings_view && self.settings_category == 10)
             } else if page == pages::Page::About {
                 3
             } else if page == pages::Page::Profiles {
@@ -692,7 +696,7 @@ impl Browser {
             } else if page == pages::Page::Performance {
                 4 + self.tabs.len()
             } else if page == pages::Page::Downloads {
-                self.downloads.len()
+                self.downloads.len() + usize::from(settings_view && self.settings_category == 7)
             } else if page == pages::Page::Settings {
                 settings.len()
             } else if tabs {
@@ -745,7 +749,33 @@ impl Browser {
                     continue;
                 }
                 if page == pages::Page::Updates {
-                    match &upd_rows[i] {
+                    if settings_view && i == 0 {
+                        let a = A::Option(27);
+                        let on = self.prefs.auto_update;
+                        c.hit(row, a);
+                        c.fill(row, 10, if self.hover == a { surf } else { field });
+                        c.text(
+                            R(74, y, 159 + extra, 39),
+                            "Автоматически проверять обновления",
+                            13,
+                            ink,
+                            500,
+                            false,
+                        );
+                        c.fill(
+                            R(237 + extra, y + 10, 40, 20),
+                            10,
+                            if on { accent } else { mix(surf, dim, 0.45) },
+                        );
+                        c.fill(
+                            R(extra + if on { 259 } else { 240 }, y + 13, 14, 14),
+                            7,
+                            if on { base } else { ink },
+                        );
+                        continue;
+                    }
+                    let update_index = i - usize::from(settings_view);
+                    match &upd_rows[update_index] {
                         updater::UpdateRow::CurrentVersion => {
                             c.fill(row, 10, mix(field, accent, 0.12));
                             c.icon(R(70, y + 4, 28, 31), "\u{e895}", 14, accent);
@@ -1396,7 +1426,24 @@ impl Browser {
                     continue;
                 }
                 if page == pages::Page::Downloads {
-                    let d = &self.downloads[i];
+                    if settings_view && i == 0 {
+                        let a = A::Option(30);
+                        let value = self.options()[30].1.clone();
+                        c.hit(row, a);
+                        c.fill(row, 10, if self.hover == a { surf } else { field });
+                        c.text(
+                            R(74, y, 125 + extra, 39),
+                            "Потоки загрузки",
+                            13,
+                            ink,
+                            500,
+                            false,
+                        );
+                        c.text(R(199 + extra, y, 90, 39), &value, 12, accent, 600, true);
+                        continue;
+                    }
+                    let download_index = i - usize::from(settings_view);
+                    let d = &self.downloads[download_index];
                     c.fill(row, 9, field);
                     let len = if d.running || d.resumable || d.completed {
                         144

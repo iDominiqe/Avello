@@ -15,6 +15,19 @@ pub enum Page {
 }
 
 impl Page {
+    pub fn settings_category_page(category: usize) -> Self {
+        match category {
+            5 => Self::Shield,
+            6 => Self::Passwords,
+            7 => Self::Downloads,
+            8 => Self::Extensions,
+            9 => Self::Profiles,
+            10 => Self::Updates,
+            11 => Self::About,
+            _ => Self::Settings,
+        }
+    }
+
     pub fn url(self) -> &'static str {
         match self {
             Self::Settings => "avello://settings",
@@ -135,5 +148,18 @@ mod tests {
                 "setting index {index}"
             );
         }
+    }
+
+    #[test]
+    fn settings_categories_stay_inside_the_settings_route() {
+        assert_eq!(Page::settings_category_page(0), Page::Settings);
+        assert_eq!(Page::settings_category_page(4), Page::Settings);
+        assert_eq!(Page::settings_category_page(5), Page::Shield);
+        assert_eq!(Page::settings_category_page(6), Page::Passwords);
+        assert_eq!(Page::settings_category_page(7), Page::Downloads);
+        assert_eq!(Page::settings_category_page(8), Page::Extensions);
+        assert_eq!(Page::settings_category_page(9), Page::Profiles);
+        assert_eq!(Page::settings_category_page(10), Page::Updates);
+        assert_eq!(Page::settings_category_page(11), Page::About);
     }
 }

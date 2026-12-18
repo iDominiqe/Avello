@@ -412,11 +412,20 @@ impl Browser {
             .map_or(A::None, |v| v.1)
     }
     fn items(&self) -> &Links {
-        if self.page == Some(pages::Page::Bookmarks) {
+        if self.content_page() == Some(pages::Page::Bookmarks) {
             &self.marks
         } else {
             &self.history
         }
+    }
+    fn content_page(&self) -> Option<pages::Page> {
+        self.page.map(|page| {
+            if page == pages::Page::Settings {
+                pages::Page::settings_category_page(self.settings_category)
+            } else {
+                page
+            }
+        })
     }
     fn notify(&mut self, s: &str) {
         self.message = s.into();
@@ -506,10 +515,9 @@ impl Browser {
                 self.px((fw - 178).max(40)),
                 self.px(18),
             );
-            let search_shown = matches!(
-                self.page,
-                Some(pages::Page::Passwords | pages::Page::Settings)
-            );
+            let settings_search = self.page == Some(pages::Page::Settings)
+                && (self.settings_category <= 4 || self.settings_category == 6);
+            let search_shown = self.page == Some(pages::Page::Passwords) || settings_search;
             let find_shown = self.has_find_bar();
             let place_child = |slot: &mut Option<(bool, R)>, hwnd: HWND, shown: bool, rect: R| {
                 if hwnd.is_null() {
@@ -599,7 +607,7 @@ impl Browser {
         }
         self.motion
             .sync_loading(self.h, self.prefs.motion, self.tabs[i].busy);
-        if self.page == Some(pages::Page::Tabs) && self.drag.is_none() {
+        if self.content_page() == Some(pages::Page::Tabs) && self.drag.is_none() {
             let rows = ((self.geometry().content.3 - 50) / 44).max(1) as usize;
             self.offset = self.offset.min(i).max((i + 1).saturating_sub(rows));
         }
@@ -1179,29 +1187,42 @@ impl Browser {
                 }
             }
             Event::Scroll(lines) => {
-                let len = match self.page {
+                let len = match self.content_page() {
                     None => return,
                     Some(pages::Page::Tabs) => self.tabs.len(),
-                    Some(pages::Page::Downloads) => self.downloads.len(),
+                    Some(pages::Page::Downloads) => {
+                        self.downloads.len()
+                            + usize::from(
+                                self.page == Some(pages::Page::Settings)
+                                    && self.settings_category == 7,
+                            )
+                    }
                     Some(pages::Page::Settings) => self.visible_options().len(),
                     Some(pages::Page::Performance) => self.tabs.len() + 4,
                     Some(pages::Page::Shield) => self.shield_rows().len(),
                     Some(pages::Page::Passwords) => self.password_panel_rows().len(),
                     Some(pages::Page::Extensions) => self.extension_rows().len(),
                     Some(pages::Page::Profiles) => self.profile_rows().len(),
-                    Some(pages::Page::Updates) => self.update_rows().len(),
+                    Some(pages::Page::Updates) => {
+                        self.update_rows().len()
+                            + usize::from(
+                                self.page == Some(pages::Page::Settings)
+                                    && self.settings_category == 10,
+                            )
+                    }
                     _ => self.items().len(),
                 };
-                let header = if matches!(
-                    self.page,
+                let top = if matches!(
+                    self.content_page(),
                     Some(pages::Page::Passwords | pages::Page::Settings)
                 ) {
-                    114
+                    190
                 } else {
-                    50
+                    150
                 };
-                let limit =
-                    len.saturating_sub(((self.geometry().content.3 - header) / 44).max(1) as usize);
+                let height = self.geometry().content.3 + 108;
+                let visible_rows = ((height - (top + 8)) / 44).max(1) as usize;
+                let limit = len.saturating_sub(visible_rows);
                 self.offset = self.offset.saturating_add_signed(lines as isize).min(limit);
             }
             Event::Hover(x, y) => {
@@ -1228,7 +1249,7 @@ impl Browser {
             Event::Resize => self.layout(false),
             Event::Tick => {
                 self.shield.poll();
-                if self.page == Some(pages::Page::Shield) {
+                if self.content_page() == Some(pages::Page::Shield) {
                     self.redraw()
                 }
                 self.manage();
@@ -1244,7 +1265,7 @@ impl Browser {
                         changed |= was != d.status;
                     }
                 }
-                if changed && self.page == Some(pages::Page::Downloads) {
+                if changed && self.content_page() == Some(pages::Page::Downloads) {
                     self.redraw()
                 }
                 let mut st = SYSTEMTIME::default();
@@ -1538,13 +1559,19 @@ impl Browser {
                 }
                 if page == pages::Page::Settings {
                     self.settings_filter.clear();
+                    self.passwords.query.clear();
                     unsafe {
                         SetWindowTextW(self.passwords.search_edit, wide("").as_ptr());
+                        let placeholder = if self.settings_category == 6 {
+                            "Поиск паролей..."
+                        } else {
+                            "Поиск по настройкам..."
+                        };
                         SendMessageW(
                             self.passwords.search_edit,
                             EM_SETCUEBANNER,
                             1,
-                            wide("Поиск по настройкам...").as_ptr() as isize,
+                            wide(placeholder).as_ptr() as isize,
                         );
                     }
                 } else if page == pages::Page::Passwords {
@@ -1561,25 +1588,29 @@ impl Browser {
                 self.open_page(page);
             }
             A::SettingsCategory(index) => {
-                if index == 5 {
-                    self.act(A::OpenPage(pages::Page::Shield));
-                } else if index == 6 {
-                    self.act(A::OpenPage(pages::Page::Passwords));
-                } else if index == 7 {
-                    self.act(A::OpenPage(pages::Page::Downloads));
-                } else if index == 8 {
-                    self.act(A::OpenPage(pages::Page::Extensions));
-                } else if index == 9 {
-                    self.act(A::OpenPage(pages::Page::Profiles));
-                } else if index == 10 {
-                    self.act(A::OpenPage(pages::Page::Updates));
-                } else if index == 11 {
-                    self.act(A::OpenPage(pages::Page::About));
-                } else {
-                    self.settings_category = index;
-                    self.offset = 0;
-                    self.redraw();
+                if index >= pages::SETTINGS_CATEGORIES.len() {
+                    return;
                 }
+                self.settings_category = index;
+                self.settings_filter.clear();
+                self.passwords.query.clear();
+                self.offset = 0;
+                unsafe {
+                    SetWindowTextW(self.passwords.search_edit, wide("").as_ptr());
+                    let placeholder = if index == 6 {
+                        "Поиск паролей..."
+                    } else {
+                        "Поиск по настройкам..."
+                    };
+                    SendMessageW(
+                        self.passwords.search_edit,
+                        EM_SETCUEBANNER,
+                        1,
+                        wide(placeholder).as_ptr() as isize,
+                    );
+                }
+                self.layout(true);
+                self.redraw();
             }
             A::Mark => {
                 let u = self.current().url.clone();
@@ -1803,7 +1834,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             let ev = APP.with(|a| {
                 a.try_borrow().ok().and_then(|b| {
                     let b = b.as_ref()?;
-                    if target == b.passwords.search_edit && b.page == Some(pages::Page::Settings) {
+                    if target == b.passwords.search_edit
+                        && b.page == Some(pages::Page::Settings)
+                        && b.settings_category != 6
+                    {
                         Some(Event::SettingsSearch)
                     } else if target == b.edit && GetFocus() == target {
                         Some(Event::Edited)

@@ -3,8 +3,7 @@ use landscape::mix;
 use std::cell::Cell;
 
 pub const ACCENTS: usize = 6;
-pub const ACCENT_NAMES: [&str; ACCENTS] =
-    ["Мята", "Сирень", "Небо", "Персик", "Изумруд", "Роза"];
+pub const ACCENT_NAMES: [&str; ACCENTS] = ["Мята", "Сирень", "Небо", "Персик", "Изумруд", "Роза"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Colors {
@@ -249,7 +248,6 @@ pub fn frame_interval_ms(hz: u32) -> u32 {
 
 #[derive(Default)]
 pub struct Motion {
-    pub panel: Option<Instant>,
     pub tab: Option<Instant>,
     pub tab_from: i32,
     pub tab_to: i32,
@@ -297,8 +295,7 @@ pub fn progress_ms(t: Option<Instant>, ms: f32) -> f32 {
 }
 impl Motion {
     pub fn has_interactive(&self) -> bool {
-        self.panel.is_some()
-            || self.tab.is_some()
+        self.tab.is_some()
             || self.hover.is_some()
             || self.focus.is_some()
             || self.toast.is_some()
@@ -352,19 +349,6 @@ impl Motion {
             }
         }
     }
-    pub fn start(&mut self, h: HWND, enabled: bool, panel: bool) {
-        let slot = if panel {
-            &mut self.panel
-        } else {
-            &mut self.tab
-        };
-        *slot = enabled.then(Instant::now);
-        if !panel {
-            self.tab_from = 0;
-            self.tab_to = 0;
-        }
-        self.ensure_timer(h, enabled);
-    }
     pub fn start_tab_glide(&mut self, h: HWND, enabled: bool, from_x: i32, to_x: i32) {
         if !enabled {
             self.tab = None;
@@ -405,7 +389,11 @@ impl Motion {
     pub fn focus_level(&self, focused: bool) -> f32 {
         let p = progress_ms(self.focus, 160.);
         if self.focus.is_none() {
-            if focused { 1. } else { 0. }
+            if focused {
+                1.
+            } else {
+                0.
+            }
         } else if self.focus_in {
             p
         } else {
@@ -420,7 +408,6 @@ impl Motion {
             .map(|start| (start.elapsed().as_secs_f32() / 1.1) % 1.0)
     }
     fn clear_all(&mut self) {
-        self.panel = None;
         self.tab = None;
         self.hover = None;
         self.focus = None;
@@ -468,12 +455,6 @@ impl Browser {
             }
             InvalidateRect(self.h, null(), 0);
         }
-        if self.motion.panel.is_some() {
-            if progress_ms(self.motion.panel, 220.) >= 1. {
-                self.motion.panel = None;
-            }
-            invalidate_rect(0, self.area.1, full_w, self.area.1 + self.area.3);
-        }
         if self.motion.tab.is_some() {
             if progress_ms(self.motion.tab, 220.) >= 1. {
                 self.motion.tab = None;
@@ -515,10 +496,7 @@ impl Browser {
                 (48. * self.scale).ceil() as i32,
             );
         }
-        if !self.motion.has_interactive()
-            && self.motion.loading.is_none()
-            && !toast_exit
-        {
+        if !self.motion.has_interactive() && self.motion.loading.is_none() && !toast_exit {
             self.motion.stop_timer(self.h);
         } else if !self.motion.has_interactive() && self.motion.loading.is_some() {
             self.motion.ensure_timer(self.h, true);

@@ -159,10 +159,6 @@ fn sleep_and_resume() {
             480,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
-        web::thumbnail(&tab, h);
-        pump(|| {
-            QUEUE.with(|q|matches!(q.borrow_mut().pop_front(),Some(Event::Thumbnail(1,_,web::Thumb(_,w,h))) if w>0 && h>0 && w<=264 && h<=112))
-        });
         passwords::verify(tab.web.as_ref().unwrap(), h, |kind| {
             pump(|| {
                 QUEUE.with(|q| match q.borrow_mut().pop_front() {

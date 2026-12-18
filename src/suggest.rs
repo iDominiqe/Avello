@@ -93,7 +93,6 @@ impl Browser {
         }
     }
     pub fn suggest(&mut self) {
-        self.clear_preview();
         self.hide_popup();
         unsafe {
             if GetFocus() != self.edit || GetWindowTextLengthW(self.edit) > 2048 {
@@ -294,11 +293,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             APP.with(|a| {
                 if let Ok(state) = a.try_borrow() {
                     if let Some(b) = state.as_ref() {
-                        if h == b.dock.window {
-                            b.draw_preview(dc)
-                        } else {
-                            b.draw_tips(dc)
-                        }
+                        b.draw_tips(dc)
                     }
                 }
             });
@@ -309,9 +304,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             APP.with(|a| {
                 if let Ok(mut state) = a.try_borrow_mut() {
                     if let Some(b) = state.as_mut() {
-                        if h == b.dock.window {
-                            return;
-                        }
                         let y = ((l >> 16) as i16 as f32 / b.scale) as i32 - 6;
                         let i = (y >= 0)
                             .then_some((y / 46) as usize)

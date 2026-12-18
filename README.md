@@ -16,9 +16,9 @@ Inspired by [Floorp](https://docs.floorp.app/docs/features/split-view/), [Zen](h
 
 ---
 
-## Sidebar and start page
+## Native pages and start page
 
-New profiles start with the sidebar hidden. Press Ctrl+Shift+B to toggle it. Existing profiles keep their choice. Drag shortcuts to reorder them. Icons are cached locally after visiting matching sites. The wallpaper menu includes dimming and blur. Enable the CPU and RAM widget or automatic game mode in Settings. Game mode applies a shorter idle timeout to eligible background tabs while Avello is minimized or Windows reports a full-screen Direct3D game.
+Settings opens in its own tab with search across setting names and values (`Ctrl+,`). Native internal pages do not create a WebView2: `avello://settings`, `history`, `downloads`, `bookmarks`, `extensions`, `passwords`, `performance`, `shield`, `profiles`, `updates`, `tabs`, and `about` are available in the address bar. Legacy sidebar preferences are ignored and dropped when the profile is next saved; other preferences and saved tabs remain intact. Drag shortcuts on the start page to reorder them. Icons are cached locally after visiting matching sites. The wallpaper menu includes dimming and blur. Enable the CPU and RAM widget or automatic game mode in Settings.
 
 ## Start page and resource limits
 
@@ -31,8 +31,8 @@ The final two settings control logical processors and committed memory for the A
 ### Dark Theme & Procedural Home Screen (`Аврора` Wallpaper)
 ![Avello Native Dark Home Screen](docs/screenshots/home-dark.png)
 
-### Light Theme & Settings Drawer (`Лагуна` Wallpaper)
-![Avello Native Light Theme with Settings Drawer](docs/screenshots/home-light-panel.png)
+### Light Theme (`Лагуна` Wallpaper)
+![Avello Native Light Theme](docs/screenshots/home-light-panel.png)
 
 ### Live Web Browsing & Avello Shield
 ![Avello Native Web Browsing](docs/screenshots/browsing-web.png)
@@ -48,7 +48,7 @@ The final two settings control logical processors and committed memory for the A
   - Local credential storage (`vault.dat`) encrypted per Windows user via **Windows DPAPI** (`CryptProtectData` / `CryptUnprotectData`).
   - Non-blocking save/update offer banner, exact `origin` (`scheme://host[:port]`) autofill and multi-account picker, 18-character `BCryptGenRandom` password generator, clipboard copy with 30-second auto-clear, WebView2 general form autofill toggle (`Ctrl+Shift+P`), and RFC 4180 CSV credential import/export (Chrome/Firefox/Bitwarden compatible).
 - **🔖 Bookmarks Import & Export**
-  - One-click import from **Chrome, Edge, Brave, Vivaldi, and Yandex Browser**, plus Netscape HTML bookmark file import and export directly from the Bookmarks panel.
+  - One-click import from **Chrome, Edge, Brave, Vivaldi, and Yandex Browser**, plus Netscape HTML bookmark file import and export directly from the Bookmarks page.
 - **🧩 Chromium Extensions Support**
   - Real-time extension management powered by native WebView2 APIs (`ICoreWebView2Profile7` / `ICoreWebView2BrowserExtension`).
   - Install from the **Chrome Web Store** (by URL or 32-character extension ID), unpacked directories (`manifest.json` MV2/MV3 + `_locales`), or `.crx` / `.zip` packages with pre-extraction ZIP path validation.
@@ -58,15 +58,15 @@ The final two settings control logical processors and committed memory for the A
   - High-refresh `Motion` engine auto-detecting monitor Hz (`60` / `120` / `144` / `240 Hz`) backed by cached GDI fonts, stock brushes, and a persistent `BackBuffer` — halting timers completely when idle or minimized for 0% idle CPU usage.
 - **👤 User Profiles & Guest Mode**
   - Complete per-profile data isolation under `%LOCALAPPDATA%\AvelloNative\Profiles\<id>` (WebView2 storage, tabs, preferences, bookmarks, DPAPI vault, extensions).
-  - Run multiple profiles simultaneously in separate windows (`instance.lock` per profile), switch profiles from the avatar panel (`Ctrl+Shift+U`), launch directly with `--profile <id>`, or start a temporary auto-cleaned session via `--guest`.
+  - Run multiple profiles simultaneously in separate windows (`instance.lock` per profile), switch profiles from the Profiles page (`Ctrl+Shift+U`), launch directly with `--profile <id>`, or start a temporary auto-cleaned session via `--guest`.
 - **🔄 Automatic Browser Updates**
-  - Background GitHub Releases check (`native-vX.Y.Z`, 24-hour cooldown) with non-blocking update banner and dedicated Updates panel (`… → Обновление браузера`).
+  - Background GitHub Releases check (`native-vX.Y.Z`, 24-hour cooldown) with non-blocking update banner and dedicated Updates page (`… → Обновление браузера`).
   - Strict FIPS 180-4 SHA-256 checksum verification against GitHub asset digests, ZIP validation, transactional replacement with `.bak` rollback, and automatic relaunch into the active profile.
 - **⚡ Memory Management, Multi-Threaded Downloads & Task Manager**
   - Segmented HTTP/HTTPS multi-threaded downloader (`4`/`6`/`8` parallel WinHTTP range threads for files `>= 2 MiB` with automatic WebView2 fallback, Pause/Resume/Cancel, speed & progress bar).
   - Three sleep policies (**Balanced**, **Economy**, **Maximum**) with Windows low-memory adaptation (`85%+` memory load or `< 1 GiB` free), form/media/camera/mic protection, and one-click **Освободить RAM** working-set trim in **Task Manager** (`Shift+Esc`).
-- **🧭 Customizable Dock & Smart Address Bar**
-  - Move the dock to the left, right, top, or bottom edge; drag buttons to reorder; enable compact or auto-hide mode; switch between horizontal and vertical tabs (`Ctrl+Shift+Y`); and hover tabs for live in-memory previews.
+- **🧭 Native Pages & Smart Address Bar**
+  - Open native Settings, History, Downloads, Bookmarks, Extensions, Passwords, Performance, Shield, Profiles, Updates, Tabs, and About pages without creating a WebView2.
   - Search open tabs, bookmarks, and local history (`500` unique URLs) directly from `Ctrl+L`, with optional opt-in Google Search suggestions.
 
 ---
@@ -81,9 +81,9 @@ The final two settings control logical processors and committed memory for the A
 | `Ctrl+M` | Mute / unmute tab audio |
 | `Ctrl+Shift+T` | Reopen recently closed tab (up to 25) |
 | `Ctrl+Tab` / `Ctrl+1…9` | Switch tabs |
-| `Ctrl+Shift+Y` | Toggle horizontal / vertical tabs |
-| `Ctrl+Shift+B` | Toggle dock toolbar |
-| `Ctrl+D` / `Ctrl+H` / `Ctrl+J` | Toggle bookmark / History / Downloads |
+| `Ctrl+Shift+Y` | Open Tabs |
+| `Ctrl+Shift+B` | Open Bookmarks |
+| `Ctrl+D` / `Ctrl+H` / `Ctrl+J` | Toggle bookmark / Open History / Open Downloads |
 | `Ctrl+Shift+P` | Open Passwords & Forms |
 | `Ctrl+Shift+E` | Open Extensions |
 | `Ctrl+Shift+U` | Open User Profiles |

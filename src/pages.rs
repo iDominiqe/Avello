@@ -340,24 +340,55 @@ pub struct Scroll {
     pub start: Option<Instant>,
     from: f32,
     pub target: f32,
+    duration_ms: f32,
 }
 impl Scroll {
     pub fn position(&self) -> f32 {
-        let t = design::progress_ms(self.start, 165.);
+        if self.start.is_none() { return self.target; }
+        let t = design::progress_ms(self.start, self.duration_ms);
         self.from + (self.target - self.from) * t
     }
-    pub fn wheel(&mut self, delta: i32, limit: usize, animate: bool) {
-        let now = self.position().clamp(0., limit as f32);
-        let change = delta as f32 / 40.;
-        let base = if (self.target - now) * change < 0. {
-            now
-        } else {
-            self.target
-        };
-        self.target = (base + change).clamp(0., limit as f32);
-        self.from = now;
-        self.start = (animate && (now - self.target).abs() > 0.001).then(Instant::now);
+    pub fn finish_if_due(&mut self) {
+        if self.start.is_some_and(|t| t.elapsed().as_secs_f32() * 1000. >= self.duration_ms) {
+            self.start = None;
+        }
     }
+    pub fn wheel(&mut self, delta: i32, limit: usize, animate: bool) -> bool {
+        let max = limit as f32;
+        let now = self.position().clamp(0., max);
+        let change = delta as f32 / 40.;
+        let target = self.target.clamp(0., max);
+        // A reversal takes effect where the list is now, not at the end
+        // of the previous gesture. Extra input at an edge must not restart it.
+        let base = if (target - now) * change < 0. { now } else { target };
+        let next = (base + change).clamp(0., max);
+        if self.target == next && (animate || self.start.is_none()) { return false; }
+        self.target = next;
+        self.from = now;
+        self.duration_ms = if delta.unsigned_abs() < 120 { 72. } else { 150. };
+        self.start = (animate && (now - self.target).abs() > 0.001).then(Instant::now);
+        true
+    }
+}
+
+#[test]
+fn precision_wheel_stops_at_edges_and_reverses_without_jumping() {
+    let mut s = Scroll::default();
+    assert!(!s.wheel(-15, 10, true));
+    assert!(s.wheel(120, 3, true));
+    let initial = s.start;
+    assert!(!s.wheel(12, 3, true));
+    assert_eq!(s.start, initial);
+    s.start = Some(Instant::now() - std::time::Duration::from_millis(60));
+    assert!(s.wheel(-20, 3, true));
+    assert!((s.from - s.target - 0.5).abs() < 0.001);
+    assert!(s.duration_ms < 100.);
+    s.start = Some(Instant::now() - std::time::Duration::from_millis(100));
+    s.finish_if_due();
+    assert!(s.start.is_none());
+    assert_eq!(s.position(), s.target);
+    assert!(s.wheel(-20, 1, false));
+    assert_eq!(s.position(), 0.5);
 }
 #[test]
 fn precise_wheel_and_limits() {

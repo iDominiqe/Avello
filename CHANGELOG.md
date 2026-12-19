@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.0 · Scrolling and tab switching
+
+- The temporary cover before a WebView's first frame uses the window palette. Newly created views have a separate presentation state, including lazily restored tabs. The cover expires after at most 650 ms of scheduled waiting. Repeated selection does not reset the deadline.
+- Balanced mode briefly keeps the previous hidden tab at normal memory priority when memory pressure is low. This applies to one tab for about five seconds.
+- On changing pages, form detection groups updates and defers checks in hidden documents. Find checks text before asking for element geometry.
+- Reduced painting behind visible web content. Fine wheel movements have a shorter easing time in native lists, and scrolling against a boundary no longer restarts the animation.
+
 ## 1.7.0 · Avello Shield
 
 - Added an optional compatibility setting for individual hosts. It keeps network ad and automatic pop-up blocking while allowing trackers, banner elements and the IMA player bootstrap script.

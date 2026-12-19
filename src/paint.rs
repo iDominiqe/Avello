@@ -443,11 +443,22 @@ impl Browser {
         }
         // During the underline animation only the tab strip is invalid.
         // Keep the hit map from the full paint triggered by activation.
-        let strip_only = !fresh && (self.motion.tab.is_some() || self.current().web.is_some())
+        let strip_only = !fresh && self.message.is_empty()
+            && (self.motion.tab.is_some() || self.current().web.is_some())
             && dirty.bottom <= (38. * self.scale).ceil() as i32;
         let clip=SaveDC(dc);
         if !fresh {
             IntersectClipRect(dc,dirty.left,dirty.top,dirty.right,dirty.bottom);
+            // WS_CLIPCHILDREN clips the output DC, but not the memory DC.
+            // Skip the corresponding pixels only if Windows confirms that
+            // the live page covers them. Keep the split divider paintable.
+            if self.current().web.is_some() && self.split.is_none() && dirty.bottom > self.area.1 {
+                let R(x,y,w,h) = self.area;
+                let page = RECT { left:x, top:y, right:x+w, bottom:y+h };
+                if RectVisible(out, &page) == 0 {
+                    ExcludeClipRect(dc, x, y, x+w, y+h);
+                }
+            }
         }
         c.fill(R(0, 0, w + 2, if strip_only { 39 } else { h + 2 }), 0, base);
         if glass && self.prefs.wallpaper<landscape::WALLPAPERS {

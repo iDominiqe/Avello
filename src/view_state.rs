@@ -2,6 +2,81 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use std::time::Duration;
+
+// Only the last hidden WebView is eligible, for one short round trip.
+// It is hidden immediately and remains subject to all normal sleep rules.
+const RECENT_WINDOW: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy)]
+pub struct Recent {
+    pub id: u64,
+    at: Instant,
+}
+
+impl Recent {
+    fn allowed(mode: policy::Mode, pressure: policy::Pressure) -> bool {
+        mode == policy::Mode::Balanced && pressure == policy::Pressure::Normal
+    }
+    fn expired(self, now: Instant) -> bool {
+        now.saturating_duration_since(self.at) >= RECENT_WINDOW
+    }
+}
+
+fn replace_recent(slot: &mut Option<Recent>, next: Option<Recent>) -> Option<Recent> {
+    let previous = *slot;
+    *slot = next;
+    previous.filter(|previous| next.is_none_or(|next| next.id != previous.id))
+}
+
+impl Browser {
+    fn release_recent(&mut self, recent: Recent) {
+        if self.current().id == recent.id || self.split.is_some_and(|p| p.has(recent.id)) {
+            return;
+        }
+        let saves = self.effective_mode().saves_memory();
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == recent.id) {
+            tab.memory_target(saves && !self.prefs.protected(&tab.url));
+        }
+    }
+
+    pub fn update_recent(&mut self, switched: bool) {
+        if self.current().web.is_none() || self.split.is_some() || !self.can_defer_memory() {
+            if let Some(previous) = replace_recent(&mut self.recent_view, None) {
+                self.release_recent(previous);
+            }
+        } else if switched {
+            let next = self
+                .tabs
+                .iter()
+                .find(|t| t.id == self.shown_id && t.web.is_some() && !t.asleep && !t.pending)
+                .map(|t| Recent {
+                    id: t.id,
+                    at: Instant::now(),
+                });
+            if let Some(previous) = replace_recent(&mut self.recent_view, next) {
+                self.release_recent(previous);
+            }
+        }
+    }
+
+    fn can_defer_memory(&self) -> bool {
+        let mode = self.effective_mode();
+        mode == policy::Mode::Balanced
+            && unsafe { IsIconic(self.h) == 0 }
+            && Recent::allowed(mode, policy::pressure_level(self.budget.usage_ratio()))
+    }
+
+    pub fn expire_recent(&mut self) {
+        let Some(last) = self.recent_view else { return };
+        if !last.expired(Instant::now()) && self.can_defer_memory() {
+            return;
+        }
+        self.recent_view = None;
+        self.release_recent(last);
+    }
+}
+
 static SET_VISIBLE_CALLS: AtomicUsize = AtomicUsize::new(0);
 static SET_BOUNDS_CALLS: AtomicUsize = AtomicUsize::new(0);
 static SET_MEMORY_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -25,9 +100,10 @@ pub fn write_trace_if_requested() {
         return;
     };
     let [vis, bounds, mem, act] = trace_snapshot();
+    let (covers, fallbacks) = first_frame::trace_snapshot();
     let _ = std::fs::write(
         dest,
-        format!("set_visible={vis}\nset_bounds={bounds}\nset_memory={mem}\nactivates={act}\n"),
+        format!("set_visible={vis}\nset_bounds={bounds}\nset_memory={mem}\nactivates={act}\ncovers={covers}\ncover_timeouts={fallbacks}\n"),
     );
 }
 
@@ -112,6 +188,45 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_memory_window_is_bounded_and_respects_pressure() {
+        use policy::{Mode, Pressure};
+        assert!(Recent::allowed(Mode::Balanced, Pressure::Normal));
+        for mode in [Mode::Eco, Mode::Gaming, Mode::Fast] {
+            assert!(!Recent::allowed(mode, Pressure::Normal));
+        }
+        for pressure in [Pressure::Elevated, Pressure::Critical] {
+            assert!(!Recent::allowed(Mode::Balanced, pressure));
+        }
+        let now = Instant::now();
+        let last = Recent { id: 7, at: now };
+        assert!(!last.expired(now + Duration::from_millis(4999)));
+        assert!(last.expired(now + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn only_the_most_recent_hidden_tab_keeps_the_warm_window() {
+        let now = Instant::now();
+        let first = Recent { id: 1, at: now };
+        let second = Recent {
+            id: 2,
+            at: now + Duration::from_millis(10),
+        };
+        let mut slot = Some(first);
+
+        assert_eq!(
+            replace_recent(&mut slot, Some(second)).map(|recent| recent.id),
+            Some(1)
+        );
+        assert_eq!(slot.map(|recent| recent.id), Some(2));
+        assert!(replace_recent(&mut slot, Some(second)).is_none());
+        assert_eq!(
+            replace_recent(&mut slot, None).map(|recent| recent.id),
+            Some(2)
+        );
+        assert!(slot.is_none());
+    }
 
     #[test]
     fn changing_two_tabs_does_not_reapply_background_settings() {

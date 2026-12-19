@@ -49,19 +49,18 @@ pub fn build_search_script(query: &str, step: i32) -> String {
         while ((node = walker.nextNode()) && ranges.length < 2000) {{
             const el = node.parentElement;
             if (!el || skip.has(el.tagName)) continue;
-            if (!el.getClientRects().length) continue;
             const text = node.nodeValue;
             if (!text || text.length < needle.length) continue;
             const lower = text.toLowerCase();
-            let pos = 0;
-            while (ranges.length < 2000) {{
-                const hit = lower.indexOf(needle, pos);
-                if (hit === -1) break;
+            let hit = lower.indexOf(needle);
+            // Avoid forcing layout for the thousands of unrelated text nodes.
+            if (hit < 0 || !el.getClientRects().length) continue;
+            while (hit >= 0 && ranges.length < 2000) {{
                 const r = document.createRange();
                 r.setStart(node, hit);
                 r.setEnd(node, hit + q.length);
                 ranges.push(r);
-                pos = hit + Math.max(1, needle.length);
+                hit = lower.indexOf(needle, hit + needle.length);
             }}
         }}
         if (step < 0 && ranges.length > 0) idx = ranges.length - 1;

@@ -238,6 +238,7 @@ impl Browser {
     }
     pub fn manage(&mut self) {
         self.sync_game_mode();
+        self.expire_recent();
         let widget = self.internal_page == 0 && self.prefs.resource_widget
             && self.current().web.is_none()
             && unsafe { IsIconic(self.h) == 0 };
@@ -332,6 +333,7 @@ impl Browser {
         }
     }
     pub fn apply_policy(&mut self) {
+        self.recent_view = None;
         let saves = self.effective_mode().saves_memory();
         if self.is_gaming_throttled() {
             self.preview.images.clear();

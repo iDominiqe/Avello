@@ -1,4 +1,10 @@
-# Avello Native 1.7.0 · Windows x64
+# Avello Native 1.8.0 · Windows x64
+
+### Scrolling and tabs
+
+In Balanced mode, switching between sites hides the previous tab immediately. With enough memory, one recently hidden tab keeps its normal memory target for about five seconds. Memory pressure, including pressure against the configured budget, ends the grace period early.
+
+Avello uses the window palette while waiting for the first frame of a new WebView. Native lists respond faster to fine wheel movements. WebView2 continues to handle scrolling on websites.
 
 ### AV-06 cyberpunk skins
 

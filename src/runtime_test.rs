@@ -173,7 +173,18 @@ fn sleep_and_resume() {
         };
         assert_view(&tab, true, 300);
         let prefs = Prefs::default();
-        tab.hide(true, &prefs);
+        // A quick switch hides the view immediately without a memory
+        // downgrade. Expiry can then lower the target on the hidden view.
+        let before = view_state::trace_snapshot();
+        tab.hide(false, &prefs);
+        let after = view_state::trace_snapshot();
+        assert_eq!(after[0], before[0] + 1);
+        assert_eq!(after[2], before[2]);
+        tab.reveal();
+        assert_eq!(view_state::trace_snapshot()[2], before[2]);
+        assert_view(&tab, true, 300);
+        tab.hide(false, &prefs);
+        tab.memory_target(true);
         tab.hide(true, &prefs);
         assert_view(&tab, false, 300);
         tab.resize_view(R(0, 0, 600, 360));

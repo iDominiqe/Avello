@@ -1,15 +1,16 @@
 (() => {
     if (window.top !== window) return;
     const NONCE = __AVELLO_NONCE__;
-    // Only a new background document needs a first-paint signal.
-    if (document.hidden && location.protocol !== 'about:') {
+    // A newly created controller may already be visible at document start.
+    // Signal presentation for foreground and lazily restored tabs too.
+    if (location.protocol !== 'about:') {
         try {
             const observer = new PerformanceObserver((list) => {
                 if (!list.getEntries().some(e => e.name === 'first-paint')) return;
                 observer.disconnect();
                 // first-paint can precede presentation by the compositor.
                 requestAnimationFrame(() => requestAnimationFrame(() =>
-                    window.chrome.webview.postMessage(JSON.stringify({n: NONCE, t: 'firstFrame'}))));
+                    post({n: NONCE, t: 'firstFrame'})));
             });
             observer.observe({type: 'paint', buffered: true});
         } catch {}
@@ -18,6 +19,8 @@
     let lastSent = '';
     let timer = 0;
     const dirtyPasswords = new WeakSet();
+    let hasEdits = false;
+    let pendingDetect = false;
 
     function isVisible(el) {
         if (!el || !el.isConnected || el.disabled || el.type === 'hidden') return false;
@@ -71,31 +74,38 @@
     }
 
     function detectReady() {
-        const pass = findPasswordInput(document, false);
-        if (!pass) return;
+        timer = 0;
+        pendingDetect = document.hidden;
         const href = location.href;
-        if (href && href !== lastReadyUrl) {
+        if (pendingDetect || !href || href === lastReadyUrl) return;
+        if (findPasswordInput(document, false)) {
             lastReadyUrl = href;
             post({ t: 'ready', n: NONCE });
         }
     }
 
     function scheduleDetect() {
-        clearTimeout(timer);
+        if (timer || location.href === lastReadyUrl) return;
+        if (document.hidden) {
+            pendingDetect = true;
+            return;
+        }
+        // Keep the first deadline even on a continuously updating feed.
         timer = setTimeout(detectReady, 500);
     }
 
-    function hasPasswordNode(node) {
-        if (!node || node.nodeType !== 1) return false;
-        if (node.tagName === 'INPUT') return (node.type || '').toLowerCase() === 'password';
-        return !!node.querySelector?.('input[type="password"]');
-    }
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && pendingDetect) scheduleDetect();
+    });
 
     const observer = new MutationObserver(mutations => {
-        for (let i = 0; i < mutations.length; i++) {
-            const added = mutations[i].addedNodes;
-            for (let j = 0; j < added.length; j++) {
-                if (hasPasswordNode(added[j])) {
+        if (timer || pendingDetect || location.href === lastReadyUrl) return;
+        for (const change of mutations) {
+            for (const node of change.addedNodes) {
+                if (node.nodeType !== 1) continue;
+                // Only a container or a password input can introduce a form.
+                // Do not search each subtree while the renderer is scrolling.
+                if (node.firstElementChild || (node.tagName === 'INPUT' && node.type === 'password')) {
                     scheduleDetect();
                     return;
                 }
@@ -116,6 +126,7 @@
     }
 
     function hasDirtyPassword(container) {
+        if (!hasEdits) return false;
         const list = Array.from((container || document).querySelectorAll('input[type="password"]'));
         return list.some(el => isVisible(el) && el.value && el.value.length <= 512 && dirtyPasswords.has(el));
     }
@@ -123,6 +134,7 @@
     for (const ev of ['input', 'change']) {
         document.addEventListener(ev, e => {
             if (e.isTrusted && e.target instanceof HTMLInputElement && e.target.type === 'password') {
+                hasEdits = true;
                 dirtyPasswords.add(e.target);
             }
         }, true);

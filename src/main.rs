@@ -204,6 +204,7 @@ enum A {
 }
 enum Event {
     FirstFrame(u64),
+    Repaint,
     PaneFocus(u64),
     Cleared(passwords::Kind, bool),
     VaultMessage(u64, String, passwords::PageMsg),
@@ -261,10 +262,16 @@ fn send(h: HWND, e: Event) {
         match (queue.back_mut(),&e) {
             (Some(Event::Title(a,_)),Event::Title(b,_)) if a==b => { *queue.back_mut().unwrap()=e; return false; }
             (Some(Event::Source(a)),Event::Source(b)) if a==b => return false,
+            (Some(Event::Resize), Event::Resize) | (Some(Event::Repaint), Event::Repaint) => return false,
+            (Some(last @ Event::Hover(..)), Event::Hover(..)) => {
+                *last = e;
+                return false;
+            }
             _=>{}
         }
+        let empty = queue.is_empty();
         queue.push_back(e);
-        true
+        empty
     });
     if !wake {return;}
     unsafe {
@@ -328,6 +335,7 @@ struct Tab {
     busy: bool,
     idle: Instant,
     visited: bool,
+    presentation: first_frame::Presentation,
     capture: bool,
     probe: Option<Instant>,
     pending: bool,
@@ -353,6 +361,7 @@ impl Tab {
             busy: false,
             idle: Instant::now(),
             visited: false,
+            presentation: Default::default(),
             capture: false,
             probe: None,
             pending: false,
@@ -376,6 +385,7 @@ struct Browser {
     theme_job: Option<themes::Job>,
     child_state: [Option<(bool, R)>; 3],
     shown_id: u64,
+    recent_view: Option<view_state::Recent>,
     warm_env: Option<ICoreWebView2Environment>,
     warming_env: bool,
     popup: suggest::Popup,
@@ -466,6 +476,21 @@ impl Browser {
     fn redraw(&self) {
         unsafe {
             InvalidateRect(self.h, null(), 0);
+        }
+    }
+    fn redraw_list(&self) {
+        let R(x,y,w,h) = self.physical(self.geometry().content);
+        let rect = RECT { left:x, top:y, right:x+w, bottom:y+h };
+        unsafe { InvalidateRect(self.h, &rect, 0); }
+    }
+    fn redraw_hover(&self) {
+        if self.current().web.is_some() && self.split.is_none() {
+            // Include find/update bars. Nothing below the header has a native
+            // hover target in a single WebView.
+            let rect = RECT { left:0, top:0, right:self.px(self.w), bottom:self.area.1 };
+            unsafe { InvalidateRect(self.h, &rect, 0); }
+        } else {
+            self.redraw();
         }
     }
     fn address(&self) {
@@ -571,8 +596,12 @@ impl Browser {
                 find_shown,
                 find_rect,
             );
-            if area != self.area || self.split.is_some() {
+            if self.split.is_some() {
                 self.first_frame = None;
+            } else if area != self.area {
+                if let Some(cover) = &self.first_frame {
+                    cover.resize(area);
+                }
             }
             if area != self.area || force {
                 self.area = area;
@@ -631,8 +660,9 @@ impl Browser {
             self.offset = self.offset.min(i).max((i + 1).saturating_sub(rows));
             self.scroll.target=self.offset as f32;
         }
-        self.first_frame = None;
-        let first_show = !self.tabs[i].visited && self.tabs[i].web.is_some();
+        if switched || self.split.is_some() || self.tabs[i].web.is_none() {
+            self.first_frame = None;
+        }
         self.tabs[i].visited = true;
         if self.tabs[i].asleep || self.tabs[i].pending {
             self.tabs[i].wake();
@@ -656,8 +686,10 @@ impl Browser {
             self.layout(true);
         }
         self.address();
-        if first_show && self.split.is_none() {
-            self.first_frame = first_frame::Cover::show(self.h, self.tabs[i].id, self.area);
+        if self.tabs[i].web.is_some() && self.split.is_none() && self.first_frame.is_none() {
+            if let Some(wait) = self.tabs[i].presentation.remaining(Instant::now()) {
+                self.first_frame = first_frame::Cover::show(self.h, self.tabs[i].id, self.area, wait);
+            }
         }
         self.tabs[i].reveal();
         if let Some(v) = &self.current().web {
@@ -665,6 +697,7 @@ impl Browser {
         } else {
             self.redraw();
         }
+        self.update_recent(switched);
         let saves = self.effective_mode().saves_memory();
         for (idx, t) in self.tabs.iter_mut().enumerate() {
             if idx == i {
@@ -673,7 +706,8 @@ impl Browser {
             if self.split.is_some_and(|p| p.has(t.id)) {
                 t.reveal();
             } else {
-                t.hide(saves, &self.prefs);
+                let recent = self.recent_view.is_some_and(|last| last.id == t.id);
+                t.hide(saves && !recent, &self.prefs);
             }
         }
         self.shown_id = self.tabs[i].id;
@@ -882,6 +916,7 @@ impl Browser {
         t.source_id=None;
         t.web = Some(view);
         t.view_state = view_state::ViewState::hidden(self.area);
+        t.presentation = first_frame::Presentation::New;
         if index != self.active
             && saves
             && !self.prefs.protected(&t.url)
@@ -960,6 +995,9 @@ impl Browser {
                 return;
             }
             Event::FirstFrame(id) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.presentation = first_frame::Presentation::Ready;
+                }
                 if self.first_frame.as_ref().is_some_and(|cover| cover.id == id) {
                     self.first_frame = None;
                 }
@@ -1195,8 +1233,13 @@ impl Browser {
                 let header = if matches!(self.internal_page,5|8) { 98 } else { 58 };
                 let limit =
                     len.saturating_sub(((self.geometry().content.3 - header) / self.row_height()).max(1) as usize);
-                self.scroll.wheel(lines,limit,self.prefs.motion);
-                if self.scroll.start.is_some(){self.motion.ensure_timer(self.h,true);}
+                if self.scroll.wheel(lines, limit, self.prefs.motion) {
+                    if self.scroll.start.is_some() {
+                        self.motion.ensure_timer(self.h, true);
+                    }
+                    self.redraw_list();
+                }
+                return;
             }
             Event::PreviewTimer => {
                 self.show_preview();
@@ -1233,8 +1276,11 @@ impl Browser {
                 }
                 self.hover = a;
                 self.motion.start_hover(self.h, self.prefs.motion);
+                self.redraw_hover();
+                return;
             }
             Event::Resize => self.layout(false),
+            Event::Repaint => {}
             Event::Tick => {
                 self.shield.poll();
                 if self.internal_page == 7 {
@@ -1641,6 +1687,7 @@ impl Browser {
         }
     }
     fn trim_memory(&mut self, manual: bool) {
+        self.recent_view = None;
         unsafe {
             self.paint_buf.release();
         }
@@ -1873,14 +1920,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(h, &mut ps);
-            APP.with(|a| {
-                if let Ok(mut a) = a.try_borrow_mut() {
-                    if let Some(b) = a.as_mut() {
-                        b.paint(dc, ps.rcPaint);
-                    }
+            let deferred = APP.with(|a| {
+                let Ok(mut state) = a.try_borrow_mut() else { return true };
+                if let Some(b) = state.as_mut() {
+                    b.paint(dc, ps.rcPaint);
                 }
+                false
             });
             EndPaint(h, &ps);
+            // WebView creation can pump a nested window loop. BeginPaint
+            // already validated the damage, so retry outside the borrow.
+            if deferred { send(h, Event::Repaint); }
             return 0;
         }
         WM_CTLCOLORSTATIC if l != 0 && GetDlgCtrlID(l as HWND) == first_frame::CONTROL => {
@@ -2243,6 +2293,7 @@ fn main() {
             theme_job:None,
             child_state: [None; 3],
             shown_id: 0,
+            recent_view: None,
             warm_env: None,
             warming_env: false,
             popup: suggest::Popup {
@@ -2411,6 +2462,24 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn queued_pointer_updates_preserve_input_barriers() {
+        // Null HWND posts only to this test thread, never to another app.
+        let h = null_mut();
+        send(h, Event::Hover(1, 2));
+        send(h, Event::Hover(3, 4));
+        send(h, Event::Act(A::New));
+        send(h, Event::Hover(5, 6));
+        send(h, Event::Resize);
+        send(h, Event::Resize);
+        send(h, Event::Repaint);
+        send(h, Event::Repaint);
+        QUEUE.with(|q| {
+            let events = q.take().into_iter().collect::<Vec<_>>();
+            assert!(matches!(&events[..], [Event::Hover(3,4), Event::Act(A::New),
+                Event::Hover(5,6), Event::Resize, Event::Repaint]));
+        });
+    }
     #[test]
     fn addresses() {
         assert_eq!(resolve("example.org", 0), "https://example.org");

@@ -79,7 +79,9 @@ pub fn set_theme(p: &Prefs) {
     PALETTE.with(|v| v.set(colors(p)))
 }
 pub unsafe fn page_brush(dc: HDC) -> isize {
-    let base = rgb(0xffffff);
+    // Only used by the temporary first-frame child. The WebView keeps
+    // its own opaque white default for pages without a background.
+    let base = rgb(PALETTE.with(Cell::get).base);
     SetBkColor(dc, base);
     SetDCBrushColor(dc, base);
     GetStockObject(DC_BRUSH) as isize
@@ -471,10 +473,8 @@ impl Browser {
             return;
         }
         if self.scroll.start.is_some(){
-            if progress_ms(self.scroll.start,165.)>=1. { self.scroll.start=None; }
-            let R(x,y,w,h)=self.geometry().content;
-            let r=RECT{left:self.px(x),top:self.px(y),right:self.px(x+w),bottom:self.px(y+h)};
-            InvalidateRect(self.h,&r,0);
+            self.scroll.finish_if_due();
+            self.redraw_list();
         }
         let full_w = (self.w as f32 * self.scale).ceil() as i32;
         let invalidate_rect = |l: i32, t: i32, r: i32, b: i32| {
@@ -503,7 +503,7 @@ impl Browser {
             if progress_ms(self.motion.hover, 120.) >= 1. {
                 self.motion.hover = None;
             }
-            InvalidateRect(self.h, null(), 0);
+            self.redraw_hover();
         }
         if self.motion.focus.is_some() || self.motion.loading.is_some() {
             if self.motion.focus.is_some() && progress_ms(self.motion.focus, 160.) >= 1. {

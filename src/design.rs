@@ -2,8 +2,25 @@ use super::*;
 use landscape::mix;
 use std::cell::Cell;
 
-pub const ACCENTS: usize = 6;
-pub const ACCENT_NAMES: [&str; ACCENTS] = ["Мята", "Сирень", "Небо", "Персик", "Изумруд", "Роза"];
+// Name, window, raised field, text, secondary text, hover, light mode.
+pub const THEMES:[(&str,u32,u32,u32,u32,u32,bool);8]=[
+    ("Полночь",0x121725,0x242c40,0xf1f5ff,0xb3bfd7,0x333e55,false),
+    ("Облако",0xeaf0f8,0xffffff,0x15203b,0x485a74,0xd6e1ef,true),
+    ("Графит",0x141416,0x252528,0xf6f5f8,0xbdbcc5,0x37373b,false),
+    ("Океан",0x081d29,0x113346,0xe9fbff,0xa1c8d7,0x1c465a,false),
+    ("Шалфей",0xe3ede7,0xf8fcf9,0x152f27,0x415e53,0xcddfd5,true),
+    ("Песок",0xf2e9da,0xfffaf2,0x362b23,0x685848,0xe6d8c5,true),
+    ("Арктика",0xe6e7e9,0xffffff,0x111216,0x474c55,0xd2d6da,true),
+    ("Вольт",0x08090b,0x18191c,0xf6f6f4,0xb3b6bb,0x2d3034,false),
+];
+pub fn cyber(p:&Prefs)->bool{matches!(p.palette,6|7)}
+pub fn theme_index(p:&Prefs)->usize{
+    if p.palette<2 || p.palette>=THEMES.len(){usize::from(p.light)}else{p.palette}
+}
+
+pub const ACCENTS: usize = 7;
+pub const ACCENT_NAMES: [&str; ACCENTS] =
+    ["Мята", "Сирень", "Небо", "Персик", "Изумруд", "Роза", "Сигнал"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Colors {
@@ -27,24 +44,11 @@ impl Colors {
     }
 }
 pub fn colors(p: &Prefs) -> Colors {
-    let (base, field, ink, dim, surface, accents) = if p.light {
-        (
-            0xeaf0f8,
-            0xffffff,
-            0x15203b,
-            0x485a74,
-            0xd6e1ef,
-            [0x006862, 0x6741ac, 0x185faa, 0xa54023, 0x0f7a4b, 0xb32d64],
-        )
-    } else {
-        (
-            0x121725,
-            0x242c40,
-            0xf1f5ff,
-            0xb3bfd7,
-            0x333e55,
-            [0x78ead5, 0xc6a7ff, 0x80caff, 0xffb493, 0x5eeea0, 0xff9bc2],
-        )
+    let (_,base,field,ink,dim,surface,light)=THEMES[theme_index(p)];
+    let accents=if light {
+        [0x00645e, 0x633caa, 0x155796, 0x933818, 0x0a693f, 0xa52759, 0xc43809]
+    }else{
+        [0x78ead5, 0xc6a7ff, 0x80caff, 0xffb493, 0x5eeea0, 0xff9bc2, 0xf4fa24]
     };
     Colors {
         base,
@@ -67,13 +71,13 @@ pub unsafe fn apply_dwm(h: HWND, light: bool, border_rgb: u32) {
 // Never borrow APP here: it is already borrowed by the command dispatcher.
 thread_local! {
  static PALETTE:Cell<Colors>=Cell::new(colors(&Prefs::default()));
- static LABELS:RefCell<Vec<String>>=const{RefCell::new(Vec::new())};
+ static LABELS:RefCell<Vec<(String,char)>>=const{RefCell::new(Vec::new())};
 }
 pub fn set_theme(p: &Prefs) {
     PALETTE.with(|v| v.set(colors(p)))
 }
 pub unsafe fn page_brush(dc: HDC) -> isize {
-    let base = rgb(PALETTE.with(Cell::get).base);
+    let base = rgb(0xffffff);
     SetBkColor(dc, base);
     SetDCBrushColor(dc, base);
     GetStockObject(DC_BRUSH) as isize
@@ -87,10 +91,33 @@ pub unsafe fn edit_color(dc: HDC) -> isize {
     GetStockObject(DC_BRUSH) as isize
 }
 
+fn menu_glyph(a:A,title:&str)->char{
+    for (prefix,icon) in [("Киберпанк · Арктика",'\u{f2dc}'),("Киберпанк · Вольт",'\u{f0e7}'),("Аниме · Поезд",'\u{f238}'),("Аниме · Летняя",'\u{f6fc}'),("Офис",'\u{f0b1}'),("Игры",'\u{f11b}'),
+        ("С GitHub",'\u{f0c2}'),("Из файла",'\u{f56f}'),("Галерея",'\u{f53f}'),("Выбрать изображение",'\u{f03e}'),
+        ("Вернуть закрытую",'\u{f0e2}'),("Не усыплять",'\u{f3ed}'),("Копировать",'\u{f0c1}'),("Поменять",'\u{f362}')]{
+        if title.starts_with(prefix){return icon}
+    }
+    match a{
+        A::New=>'\u{f067}', A::Undo=>'\u{f0e2}',A::Page(n)=>match n{
+            1=>'\u{f02e}',2=>'\u{f1da}',3=>'\u{f24d}',4=>'\u{f019}',5=>'\u{f013}',6=>'\u{f201}',
+            7=>'\u{f3ed}',8=>'\u{f084}',9=>'\u{f12e}',10=>'\u{f007}',_=>'\u{f021}'},
+        A::MoreTools=>'\u{f7d9}',A::Find(_)=>'\u{f002}',A::Quit=>'\u{f011}',A::Split(_)=>'\u{f0db}',
+        A::AdjustPair(_)=>'\u{f362}',A::CopyClean(_)=>'\u{f0c1}',A::Zoom(1)=>'\u{f00e}',A::Zoom(0)=>'\u{f010}',
+        A::Zoom(_)=>'\u{f068}',A::DevTools=>'\u{f188}',A::ViewSource=>'\u{f121}',A::Pin(_)=>'\u{f08d}',
+        A::Close(_)=>'\u{f00d}',A::Mute(_)=>'\u{f028}',A::Duplicate(_)=>'\u{f0c5}',A::Release(..)=>'\u{f186}',
+        A::Extension(_)=>'\u{f12e}',A::Option(_)=>'\u{f1de}',A::Item(_)=>'\u{f111}',_=>'\u{f105}'
+    }
+}
 pub struct MenuStyle(HBRUSH);
 impl MenuStyle {
     pub unsafe fn install(menu: HMENU, items: &[(&str, A)]) -> Self {
-        LABELS.with(|list| *list.borrow_mut() = items.iter().map(|i| i.0.to_owned()).collect());
+        static INIT:std::sync::Once=std::sync::Once::new();
+        INIT.call_once(||{
+            let data=include_bytes!("../assets/fa-solid-900.ttf");
+            let mut count=0;
+            AddFontMemResourceEx(data.as_ptr() as _,data.len() as u32,null_mut(),&mut count);
+        });
+        LABELS.with(|list| *list.borrow_mut() = items.iter().map(|i| (i.0.to_owned(),menu_glyph(i.1,i.0))).collect());
         let brush = CreateSolidBrush(rgb(PALETTE.with(Cell::get).field));
         let info = MENUINFO {
             cbSize: std::mem::size_of::<MENUINFO>() as _,
@@ -133,12 +160,12 @@ pub unsafe fn menu_event(h: HWND, m: u32, l: isize) -> bool {
     if kind != ODT_MENU || key == 0 {
         return false;
     }
-    let Some(label) = LABELS.with(|list| list.borrow().get(key - 1).cloned()) else {
+    let Some((label,glyph)) = LABELS.with(|list| list.borrow().get(key - 1).cloned()) else {
         return false;
     };
     if m == WM_MEASUREITEM {
         let a = &mut *(l as *mut MEASUREITEMSTRUCT);
-        a.itemWidth = px(268) as u32;
+        a.itemWidth = px(308) as u32;
         a.itemHeight = px(if label.is_empty() { 9 } else { 34 }) as u32;
         return true;
     }
@@ -191,7 +218,13 @@ pub unsafe fn menu_event(h: HWND, m: u32, l: isize) -> bool {
             }),
         );
         let flags = DT_NOPREFIX | DT_VCENTER | DT_SINGLELINE;
-        DrawTextW(dc, wide(title).as_ptr(), -1, &mut r, flags);
+        let icon=paint::font(px(13),900,"Font Awesome 6 Free Solid");
+        SelectObject(dc,icon);
+        DrawTextW(dc,wide(&glyph.to_string()).as_ptr(),-1,&mut r,flags);
+        SelectObject(dc,f);
+        DeleteObject(icon);
+        r.left+=px(26);
+        DrawTextW(dc, wide(title).as_ptr(), -1, &mut r, flags|DT_END_ELLIPSIS);
         SetTextColor(dc, rgb(c.dim));
         DrawTextW(dc, wide(hint).as_ptr(), -1, &mut r, flags | DT_RIGHT);
         SelectObject(dc, old);
@@ -389,11 +422,7 @@ impl Motion {
     pub fn focus_level(&self, focused: bool) -> f32 {
         let p = progress_ms(self.focus, 160.);
         if self.focus.is_none() {
-            if focused {
-                1.
-            } else {
-                0.
-            }
+            if focused { 1. } else { 0. }
         } else if self.focus_in {
             p
         } else {
@@ -434,9 +463,16 @@ impl Browser {
     }
     pub unsafe fn animate_frame(&mut self) {
         if IsIconic(self.h) != 0 || !self.prefs.motion {
+            self.scroll.start=None;
             self.motion.clear_all();
             self.motion.stop_timer(self.h);
             return;
+        }
+        if self.scroll.start.is_some(){
+            if progress_ms(self.scroll.start,165.)>=1. { self.scroll.start=None; }
+            let R(x,y,w,h)=self.geometry().content;
+            let r=RECT{left:self.px(x),top:self.px(y),right:self.px(x+w),bottom:self.px(y+h)};
+            InvalidateRect(self.h,&r,0);
         }
         let full_w = (self.w as f32 * self.scale).ceil() as i32;
         let invalidate_rect = |l: i32, t: i32, r: i32, b: i32| {
@@ -496,7 +532,11 @@ impl Browser {
                 (48. * self.scale).ceil() as i32,
             );
         }
-        if !self.motion.has_interactive() && self.motion.loading.is_none() && !toast_exit {
+        if !self.motion.has_interactive()
+            && self.motion.loading.is_none()
+            && self.scroll.start.is_none()
+            && !toast_exit
+        {
             self.motion.stop_timer(self.h);
         } else if !self.motion.has_interactive() && self.motion.loading.is_some() {
             self.motion.ensure_timer(self.h, true);
@@ -525,6 +565,16 @@ mod tests {
         assert_eq!(ease(0.), 0.);
         assert_eq!(ease(2.), 1.);
         assert!(ease(0.5) > 0.5);
+    }
+    #[test]
+    fn palette_roundtrip_and_legacy_light() {
+        for (palette,t) in THEMES.iter().enumerate() {
+            let p=Prefs{palette,light:t.6,..Default::default()};
+            let restored:Prefs=serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+            assert_eq!(colors(&restored).base,t.1);
+            assert_eq!(theme_index(&restored),palette);
+        }
+        assert_eq!(theme_index(&serde_json::from_str(r#"{"light":true}"#).unwrap()),1);
     }
     #[test]
     fn theme_blend_endpoints() {

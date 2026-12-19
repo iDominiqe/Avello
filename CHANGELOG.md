@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.6.6 · Embedded video
+
+Shield blocks third-party popunder scripts from goatsbat.com that intercept play clicks. Media requests keep their normal handling.
+
+## 1.6.5 · GitHub theme gallery
+
+On-demand previews, cached catalog, offline installed themes and verified wallpaper downloads. Optional themes are excluded from the browser ZIP.
+
+## [1.6.4] — Local build
+
+- Added AV-06 Arctic and Volt with matching light and dark window palettes, beveled controls, a segmented local clock, and a responsive new tab layout.
+
+## [1.6.3] — Local build
+
+- Adjusted strict filtering for challenge scripts, third-party APIs and streaming. Left video controls to the player.
+- Restored white page backing and editable search on the new tab.
+- Shortened the main menu and added Font Awesome icons.
+- Added data-only theme previews, local and GitHub imports and four bundled themes.
+
+## [1.6.2] — Local build
+
+- Added six window palettes and a compact palette picker.
+- Reuse a single utility tab for settings and related pages.
+- Preserve precision wheel input, animate native lists and enable Chromium smooth scrolling.
+- Limit repeated title updates and clip desktop painting to the damaged area.
+
+## [1.6.1] — Local build
+
+- Enabled DevTools and searchable source viewing with a labeled DOM fallback.
+- Added Microsoft Edge Add-ons links, store page menu installation and multi-profile import.
+- Omit reserved store metadata when staging unpacked extensions.
+
+## [1.6.0] — Local build
+
+- Replaced the dock with native utility tabs and grouped settings with local search.
+- Ctrl+Shift+B opens bookmarks. Ctrl+Shift+Y opens the tab list.
+- Preserved the previous tab preview preference and made previews opt-in for new profiles.
+
 ## [1.5.0] — 2026-12-18
 
 - Improved first-view rendering and reduced redundant tab activation, layout, bounds and memory-level calls.

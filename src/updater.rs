@@ -297,7 +297,7 @@ impl Drop for WinHttpHandle {
     }
 }
 
-fn winhttp_get(
+pub(super) fn winhttp_get(
     host: &str,
     path: &str,
     accept: Option<&str>,

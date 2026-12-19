@@ -55,6 +55,7 @@ pub fn tile(title: &str, input: &str) -> Option<Tile> {
 }
 pub fn name(n: usize) -> &'static str {
     match n {
+        themes::IMPORTED => "Тема",
         CUSTOM => "Мой фон",
         PLAIN => "Без фона",
         _ => WALLPAPER_NAMES[n % WALLPAPERS],
@@ -85,7 +86,10 @@ fn crop(w: u32, h: u32) -> (i32, i32, i32, i32) {
         sh as i32,
     )
 }
-fn decode(file: &std::path::Path) -> Option<Vec<u32>> {
+pub(super) fn decode(file: &std::path::Path) -> Option<Vec<u32>> {
+    decode_size(file, W, H)
+}
+pub(super) fn decode_size(file: &std::path::Path, width: usize, height: usize) -> Option<Vec<u32>> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Graphics::GdiPlus::*;
     if fs::metadata(file).ok()?.len() > 48 * 1024 * 1024 {
@@ -104,7 +108,7 @@ fn decode(file: &std::path::Path) -> Option<Vec<u32>> {
         let mut image = null_mut();
         let mut bitmap = null_mut();
         let mut graphics = null_mut();
-        let mut pixels = vec![0x172138u32; W * H];
+        let mut pixels = vec![0x172138u32; width * height];
         let mut w = 0;
         let mut h = 0;
         let mut ok = GdipLoadImageFromFile(filename.as_ptr(), &mut image) == 0
@@ -116,9 +120,9 @@ fn decode(file: &std::path::Path) -> Option<Vec<u32>> {
             && h <= 16384
             && w * h <= 64_000_000
             && GdipCreateBitmapFromScan0(
-                W as i32,
-                H as i32,
-                (W * 4) as i32,
+                width as i32,
+                height as i32,
+                (width * 4) as i32,
                 0x22009,
                 pixels.as_mut_ptr().cast(),
                 &mut bitmap,
@@ -132,8 +136,8 @@ fn decode(file: &std::path::Path) -> Option<Vec<u32>> {
                 image,
                 0,
                 0,
-                W as i32,
-                H as i32,
+                width as i32,
+                height as i32,
                 x,
                 y,
                 sw,
@@ -170,6 +174,7 @@ impl Browser {
         if exists {
             items.push((name(CUSTOM), A::Item(CUSTOM)))
         }
+        items.insert(0,("Галерея тем…",A::Option(40)));
         items.push(("Выбрать изображение…", A::Item(CUSTOM + 1)));
         items.push(("", A::None));
         if self.prefs.wallpaper != PLAIN {
@@ -220,8 +225,8 @@ impl Browser {
             return;
         }
         let initial = idx.and_then(|i| self.prefs.tiles.get(i));
-        let active = if self.current().web.is_some() {
-            Some(self.current().url.as_str())
+        let active = if self.site_tab().web.is_some() {
+            Some(self.site_tab().url.as_str())
         } else {
             None
         };
@@ -245,7 +250,7 @@ impl Browser {
     }
     pub fn tile_capacity(&self) -> usize {
         let R(_, _, w, h) = self.geometry().page;
-        let cols = ((w - 32) / 86).clamp(2, 6);
+        let cols = if self.cyber_home_enabled(){self.cyber_cols()}else{((w - 32) / 86).clamp(2, 6)};
         let rows = if h >= 550 { 2 } else { 1 };
         (cols * rows - 1) as usize
     }

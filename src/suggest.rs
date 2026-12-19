@@ -93,6 +93,7 @@ impl Browser {
         }
     }
     pub fn suggest(&mut self) {
+        self.clear_preview();
         self.hide_popup();
         unsafe {
             if GetFocus() != self.edit || GetWindowTextLengthW(self.edit) > 2048 {
@@ -110,8 +111,10 @@ impl Browser {
         self.position_popup();
     }
     pub fn position_popup(&mut self) {
-        let room = ((self.hgt - 90) / 46).clamp(0, 7) as usize;
-        let width = self.w - 208;
+        let (left,top,width)=if self.home_input {
+            let R(x,y,w,h)=self.search_box();(x,y+h+6,w)
+        }else{(132,75,self.w-208)};
+        let room = ((self.hgt - top - 15) / 46).clamp(0,7) as usize;
         let p = &mut self.popup;
         p.width = width;
         p.list.truncate(room);
@@ -132,8 +135,8 @@ impl Browser {
                 DeleteObject(clip);
             }
             let mut origin = POINT {
-                x: self.px(132),
-                y: self.px(75),
+                x: self.px(left),
+                y: self.px(top),
             };
             ClientToScreen(self.h, &mut origin);
             SetWindowPos(
@@ -293,7 +296,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             APP.with(|a| {
                 if let Ok(state) = a.try_borrow() {
                     if let Some(b) = state.as_ref() {
-                        b.draw_tips(dc)
+                        if h == b.preview.window {
+                            b.draw_preview(dc)
+                        } else {
+                            b.draw_tips(dc)
+                        }
                     }
                 }
             });
@@ -304,6 +311,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             APP.with(|a| {
                 if let Ok(mut state) = a.try_borrow_mut() {
                     if let Some(b) = state.as_mut() {
+                        if h == b.preview.window {
+                            return;
+                        }
                         let y = ((l >> 16) as i16 as f32 / b.scale) as i32 - 6;
                         let i = (y >= 0)
                             .then_some((y / 46) as usize)

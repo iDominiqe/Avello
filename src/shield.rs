@@ -218,35 +218,6 @@ fn host_is(host: &str, domain: &str) -> bool {
 fn any_host(host: &str, domains: &[&str]) -> bool {
     domains.iter().any(|&d| host_is(host, d))
 }
-fn same_party_cdn(site: &str, target: &str) -> bool {
-    const GROUPS: [(&[&str], &[&str]); 13] = [
-        (
-            &["github.com", "github.io"],
-            &["githubassets.com", "githubusercontent.com", "githubstatus.com"],
-        ),
-        (
-            &["youtube.com", "youtu.be", "youtube-nocookie.com"],
-            &["ytimg.com", "ggpht.com", "gstatic.com", "googleusercontent.com"],
-        ),
-        (
-            &["google.com"],
-            &["gstatic.com", "googleusercontent.com", "ggpht.com", "googleapis.com"],
-        ),
-        (&["wikipedia.org"], &["wikimedia.org"]),
-        (&["reddit.com"], &["redditstatic.com", "redditmedia.com"]),
-        (&["x.com", "twitter.com"], &["twimg.com"]),
-        (&["twitch.tv"], &["ttvnw.net", "jtvnw.net"]),
-        (&["discord.com"], &["discordapp.com", "discordapp.net", "discord.gg"]),
-        (&["vk.com"], &["userapi.com", "vk-cdn.net", "vk-portal.net"]),
-        (&["stackoverflow.com", "stackexchange.com"], &["sstatic.net"]),
-        (&["steampowered.com", "steamcommunity.com"], &["steamstatic.com"]),
-        (&["microsoft.com", "live.com"], &["msecnd.net", "msftauth.net", "msauth.net"]),
-        (&["telegram.org"], &["cdn-telegram.org", "t.me"]),
-    ];
-    GROUPS
-        .iter()
-        .any(|(sites, cdns)| any_host(site, sites) && any_host(target, cdns))
-}
 impl Rules {
     fn yt(&self, site: &str) -> bool {
         youtube(site) && self.enabled(site) && !self.cfg.youtube_off
@@ -261,9 +232,6 @@ impl Rules {
                     path,
                     "/api/stats/ads"
                         | "/api/stats/atr"
-                        | "/youtubei/v1/player/ad_break"
-                        | "/youtubei/v1/ad_break"
-                        | "/get_midroll_info"
                 ))
     }
     #[cfg(test)]
@@ -285,7 +253,10 @@ impl Rules {
         }
     }
     fn evaluate_host_tiers(&self, site: &str, site_root: &str, target: &str) -> [bool; 3] {
-        if site == target || site_root == root_domain(target) {
+        if site == target || site_root == root_domain(target)
+            || target=="challenges.cloudflare.com"
+            || (youtube(site) && (any_host(target,&["googlevideo.com","ytimg.com","ggpht.com","youtube-nocookie.com"])
+                || matches!(target,"youtubei.googleapis.com"|"youtube.googleapis.com"|"accounts.google.com"|"consent.google.com"))) {
             return [false, false, false];
         }
         let mut suffix = target;
@@ -339,7 +310,9 @@ impl Rules {
             suffix = rest;
         }
         if self.cfg.mode == Mode::Strict {
-            [false, !same_party_cdn(site, target), true]
+            // Restrict tracking beacons without breaking third-party scripts or API calls.
+            let tracking=any_host(target,&["fullstory.com","mouseflow.com","smartlook.com","logrocket.io","sessioncam.com"]);
+            [tracking, tracking, true]
         } else {
             [false, false, false]
         }
@@ -356,14 +329,22 @@ impl Rules {
             return false;
         }
         pg.ensure_site_meta();
+        // This popunder consumes the play click and dereferences a denied popup.
+        // The script rotates paths. Match before the host cache to leave media alone.
+        if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT
+            && target == "goatsbat.com"
+            && pg.site_root != target
+        {
+            return true;
+        }
         if self.ad_path_known(pg.is_youtube && !self.cfg.youtube_off, target, path) {
             return true;
         }
-        if pg.host == target {
+        if pg.host == target || target=="challenges.cloudflare.com" {
             return false;
         }
         if pg.is_youtube
-            && target.ends_with(".googlevideo.com")
+            && host_is(target,"googlevideo.com")
             && path == "/videoplayback"
             && matches!(
                 ctx,
@@ -700,7 +681,7 @@ unsafe fn is_frame_dest(req: &ICoreWebView2WebResourceRequest) -> bool {
 
 impl Browser {
     pub fn shield_rows(&self) -> Vec<(String, bool)> {
-        let p = self.current().page.borrow();
+        let p = self.site_tab().page.borrow();
         let cfg = &self.prefs.shield;
         let mode = match cfg.mode {
             Mode::Basic => "Базовый",
@@ -766,7 +747,7 @@ impl Browser {
         rows
     }
     pub fn shield_action(&mut self, i: usize) {
-        let host = self.current().page.borrow().host.clone();
+        let host = self.site_tab().page.borrow().host.clone();
         let cfg = &mut self.prefs.shield;
         match i {
             1 if !host.is_empty() => {
@@ -791,7 +772,7 @@ impl Browser {
             }
             5 => cfg.youtube_off = !cfg.youtube_off,
             4 => {
-                if let Some(v) = &self.current().web {
+                if let Some(v) = &self.site_tab().web {
                     let _ = v.reload();
                 }
                 return;
@@ -819,6 +800,19 @@ fn live_lists() {
 }
 
 #[test]
+fn challenge_and_video_compatibility() {
+    let mut r=Rules::default();
+    r.cfg.mode=Mode::Strict;
+    let script=COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT;
+    r.lists.tracking.insert("cloudflare.com".into());
+    r.lists.ads.insert("googlevideo.com".into());
+    assert!(!r.block("example.org","challenges.cloudflare.com",script));
+    assert!(!r.block("www.youtube.com","rr2.googlevideo.com",COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH));
+    assert!(r.block("example.org","cdn.fullstory.com",script));
+    assert!(r.block("example.org","doubleclick.net",script));
+    assert!(!r.block("example.org","cdn.shopify.com",script));
+}
+#[test]
 fn decisions() {
     let mut r = Rules::default();
     let script = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT;
@@ -829,7 +823,7 @@ fn decisions() {
     assert!(!r.block("example.com", "google-analytics.com", script));
     r.cfg.mode = Mode::Strict;
     assert!(!r.block("shop.example.co.uk", "cdn.example.co.uk", script));
-    assert!(r.block("shop.example.co.uk", "cdn.other.co.uk", script));
+    assert!(!r.block("shop.example.co.uk", "cdn.other.co.uk", script));
     assert!(!r.block(
         "shop.example.co.uk",
         "cdn.other.co.uk",
@@ -855,7 +849,7 @@ fn basic_mode_blocks_youtube_ads() {
 
     assert!(r.ad_path("www.youtube.com", "www.youtube.com", "/pagead/interaction"));
     assert!(r.ad_path("www.youtube.com", "www.youtube.com", "/ptracking"));
-    assert!(r.ad_path(
+    assert!(!r.ad_path(
         "www.youtube.com",
         "www.youtube.com",
         "/youtubei/v1/player/ad_break"
@@ -877,7 +871,7 @@ fn strict_mode_allows_github_companion_assets() {
     assert!(r.block("github.com", "metrics.other.org", ping));
     assert!(r.block("github.com", "www.google-analytics.com", script));
     assert!(r.block("github.com", "ad.doubleclick.net", script));
-    assert!(r.block("github.com", "cdn.other.co.uk", script));
+    assert!(!r.block("github.com", "cdn.other.co.uk", script));
 }
 
 #[test]
@@ -939,7 +933,8 @@ pub fn verify_runtime(
                 } else {
                     ("text/html",format!("<!doctype html><title>fixture</title><script src='http://localhost:{port}/ad.js'></script>"))
                 };
-                let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len());
+                let cache = if req.starts_with("GET /1 ") { "private, max-age=60" } else { "no-store" };
+                let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nCache-Control: {cache}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len());
             });
         }
     });
@@ -951,6 +946,7 @@ pub fn verify_runtime(
     let ready = Arc::new(AtomicBool::new(false));
     let flag = ready.clone();
     let view = WebViewBuilder::new_with_web_context(context)
+        .with_additional_browser_args(WEB_ARGS)
         .with_visible(false)
         .with_browser_extensions_enabled(true)
         .with_navigation_handler(move |s| navigate(&p, &s))
@@ -972,6 +968,9 @@ pub fn verify_runtime(
         view.load_url(&format!("http://127.0.0.1:{port}/{n}"))
             .unwrap();
         wait(&ready);
+        if n <= 1 {
+            runtime_test::verify_source(&view, h, n == 0);
+        }
         println!(
             "exempt={exempt} {:?} blocked={} hits={} cookie_error={}",
             start.elapsed(),
@@ -1002,9 +1001,9 @@ pub fn verify_runtime(
     eval(&YOUTUBE.replace("location.hostname", "'www.youtube.com'"));
     assert_eq!(eval("getComputedStyle(document.querySelector('ytd-ad-slot-renderer')).display==='none' && clicks===0"),"true");
     eval("document.getElementById('movie_player').classList.add('ad-showing')");
-    assert_eq!(eval("clicks"), "1");
+    assert_eq!(eval("clicks"), "0");
     eval("document.getElementById('movie_player').remove();document.body.insertAdjacentHTML('beforeend','<div id=movie_player class=ad-showing><button class=ytp-skip-ad-button>Skip</button></div>');document.querySelector('button').onclick=()=>window.clicks++;document.dispatchEvent(new Event('yt-navigate-finish'))");
-    assert_eq!(eval("clicks"), "2");
+    assert_eq!(eval("clicks"), "0");
     eval(STOP);
     assert_eq!(
         eval("getComputedStyle(document.querySelector('ytd-ad-slot-renderer')).display!=='none'"),
@@ -1019,6 +1018,7 @@ pub fn verify_runtime(
                 .SetIsMuted(true)
                 .unwrap();
         }
+        rules.borrow_mut().cfg.mode=Mode::Strict;
         rules.borrow_mut().lists = download().unwrap();
         ready.store(false, SeqCst);
         view.load_url("https://www.youtube.com/watch?v=aqz-KE-bpKQ")
@@ -1051,13 +1051,13 @@ fn youtube_scope() {
     let site = "www.youtube.com";
     for path in [
         "/api/stats/ads",
-        "/youtubei/v1/player/ad_break",
         "/pagead/interaction",
     ] {
         assert!(r.ad_path(site, "youtube.com", path))
     }
     for path in [
         "/watch",
+        "/youtubei/v1/player/ad_break",
         "/youtubei/v1/player",
         "/videoplayback",
         "/api/stats/watchtime",
@@ -1095,9 +1095,11 @@ fn cached_decisions() {
         r.cfg.mode = Mode::Strict;
         r.generation += 1;
         assert!(!r.request(&mut p, "example.org", "/", image));
-        assert!(r.request(&mut p, "example.org", "/", xhr));
+        assert!(!r.request(&mut p, "example.org", "/", xhr));
         assert!(!r.request(&mut p, "a.googlevideo.com", "/videoplayback", xhr));
-        assert!(r.request(&mut p, "a.googlevideo.com", "/other", xhr));
+        assert!(!r.request(&mut p, "a.googlevideo.com", "/other", xhr));
+        r.lists.ads.insert("example.org".into());
+        r.generation+=1;
         assert!(r.request(
             &mut p,
             "a.googlevideo.com.example.org",
@@ -1193,7 +1195,23 @@ fn decision_cost() {
                 blocked += usize::from(deny);
             }
         }
-        assert_eq!(blocked, 60000);
+        // Two known ad/tracking hosts per iteration. Unknown CDN scripts are allowed.
+        assert_eq!(blocked, 40000);
         println!("100k strict decisions cached={cached} {:?}", start.elapsed());
     }
+}
+
+#[test]
+fn player_popunder_is_not_a_media_rule() {
+    let mut r = Rules::default();
+    let mut pg = Page::from_host("movie.example".into(), false);
+    let script = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT;
+    let (host, path) = fast_host_path("https://goatsbat.com/strong/strong.js?v=1").unwrap();
+    assert!(!r.request(&mut pg, host, "/film.mp4", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA));
+    assert!(r.request(&mut pg, host, "/surface/money.js", script));
+    assert!(r.request(&mut pg, host, path, script));
+    assert!(!r.request(&mut pg, host, path, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA));
+    assert!(!r.request(&mut pg, "cdn.example", path, script));
+    r.cfg.exceptions.insert(pg.host.clone());
+    assert!(!r.request(&mut pg, host, path, script));
 }

@@ -11,5 +11,5 @@ try {
     if (!$loader) { throw 'Missing x64 loader' }
     Copy-Item -LiteralPath $loader.FullName -Destination . -Force
     Copy-Item -LiteralPath target/release/AvelloNative.exe -Destination . -Force
-    Compress-Archive -LiteralPath AvelloNative.exe,WebView2Loader.dll,README.md,README.ru.md,CHANGELOG.md,PERFORMANCE.md -DestinationPath Avello-Native-x64.zip -Force
+    Compress-Archive -LiteralPath AvelloNative.exe,WebView2Loader.dll,README.md,README.ru.md,CHANGELOG.md,PERFORMANCE.md,assets/FontAwesome-LICENSE.txt -DestinationPath Avello-Native-x64.zip -Force
 } finally { Pop-Location }

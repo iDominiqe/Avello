@@ -72,7 +72,7 @@ pub struct LiveExt {
 
 #[derive(Clone, Debug)]
 pub struct DiscoveredExt {
-    pub browser: &'static str,
+    pub browser: String,
     pub external_id: String,
     pub name: String,
     pub version: String,
@@ -131,28 +131,29 @@ pub fn is_extension_id(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| (b'a'..=b'p').contains(&b))
 }
 
-/// Parses a Chrome Web Store URL or bare 32-character extension ID.
-pub fn parse_store_id(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
+#[derive(Debug, PartialEq)]
+pub struct StoreItem {
+    id: String,
+    edge: bool,
+}
+
+pub fn store_item(input: &str) -> Option<StoreItem> {
+    let input = input.trim().to_ascii_lowercase();
+    if is_extension_id(&input) {
+        return Some(StoreItem { id: input, edge: false });
+    }
+    let url = url::Url::parse(&input).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
         return None;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if is_extension_id(&lower) {
-        return Some(lower);
-    }
-    let url = url::Url::parse(trimmed).ok()?;
-    let host = url.host_str()?.to_ascii_lowercase();
-    if host != "chromewebstore.google.com" && host != "chrome.google.com" {
-        return None;
-    }
-    for seg in url.path_segments()?.rev() {
-        let seg_lower = seg.to_ascii_lowercase();
-        if is_extension_id(&seg_lower) {
-            return Some(seg_lower);
-        }
-    }
-    None
+    let edge = match url.host_str()? {
+        "chromewebstore.google.com" if url.path().starts_with("/detail/") => false,
+        "chrome.google.com" if url.path().starts_with("/webstore/detail/") => false,
+        "microsoftedge.microsoft.com" if url.path().starts_with("/addons/detail/") => true,
+        _ => return None,
+    };
+    let id = url.path().trim_end_matches('/').rsplit('/').next()?;
+    is_extension_id(id).then(|| StoreItem { id: id.to_owned(), edge })
 }
 
 /// Returns true only for well-formed `chrome-extension://<32-char-id>/...` URLs without credentials.
@@ -412,6 +413,7 @@ pub fn validate_zip_entries(zip: &[u8]) -> Result<(), &'static str> {
 fn copy_dir_safe_inner(
     src: &Path,
     dst: &Path,
+    root: bool,
     files: &mut usize,
     bytes: &mut u64,
 ) -> Result<(), String> {
@@ -419,6 +421,8 @@ fn copy_dir_safe_inner(
     let rd = fs::read_dir(src).map_err(|e| format!("Ошибка чтения папки: {e}"))?;
     for entry in rd {
         let entry = entry.map_err(|e| format!("Ошибка чтения записи: {e}"))?;
+        // Chromium reserves this directory for store verification data.
+        if root && entry.file_name().eq_ignore_ascii_case("_metadata") { continue; }
         let sp = entry.path();
         let meta = fs::symlink_metadata(&sp)
             .map_err(|e| format!("Ошибка чтения метаданных: {e}"))?;
@@ -427,7 +431,7 @@ fn copy_dir_safe_inner(
         }
         let dp = dst.join(entry.file_name());
         if meta.is_dir() {
-            copy_dir_safe_inner(&sp, &dp, files, bytes)?;
+            copy_dir_safe_inner(&sp, &dp, false, files, bytes)?;
         } else if meta.is_file() {
             *files += 1;
             if *files > MAX_FILES {
@@ -443,10 +447,10 @@ fn copy_dir_safe_inner(
     Ok(())
 }
 
-fn copy_dir_safe(src: &Path, dst: &Path) -> Result<(), String> {
+pub(super) fn copy_dir_safe(src: &Path, dst: &Path) -> Result<(), String> {
     let mut files = 0usize;
     let mut bytes = 0u64;
-    copy_dir_safe_inner(src, dst, &mut files, &mut bytes)
+    copy_dir_safe_inner(src, dst, true, &mut files, &mut bytes)
 }
 
 fn locate_manifest_root(dir: &Path) -> Result<PathBuf, String> {
@@ -563,11 +567,18 @@ impl Drop for WinHttpHandle {
     }
 }
 
-fn download_crx(ext_id: &str) -> Result<Vec<u8>, String> {
-    let path_str = format!(
-        "/service/update2/crx?response=redirect&prodversion=130.0.0.0&acceptformat=crx2,crx3&x=id%3D{ext_id}%26uc"
-    );
-    let path_w = wide(&path_str);
+fn download_crx(item: &StoreItem) -> Result<Vec<u8>, String> {
+    let id = &item.id;
+    let (host, path_str) = if item.edge {
+        ("edge.microsoft.com", format!("/extensionwebstorebase/v1/crx?response=redirect&x=id%3D{id}%26installsource%3Dondemand%26uc"))
+    } else {
+        ("clients2.google.com", format!("/service/update2/crx?response=redirect&prodversion=140.0.0.0&acceptformat=crx3&x=id%3D{id}%26installsource%3Dondemand%26uc"))
+    };
+    fetch_package(host, &path_str)
+}
+
+fn fetch_package(host: &str, path_str: &str) -> Result<Vec<u8>,String> {
+    let path_w = wide(path_str);
     unsafe {
         let session = WinHttpHandle::new(WinHttpOpen(
             wide(concat!("Avello/", env!("CARGO_PKG_VERSION"))).as_ptr(),
@@ -580,11 +591,11 @@ fn download_crx(ext_id: &str) -> Result<Vec<u8>, String> {
         WinHttpSetTimeouts(session.0, 5000, 10000, 10000, 20000);
         let server = WinHttpHandle::new(WinHttpConnect(
             session.0,
-            wide("clients2.google.com").as_ptr(),
+            wide(host).as_ptr(),
             443,
             0,
         ))
-        .ok_or_else(|| "Не удалось подключиться к Chrome Web Store".to_string())?;
+        .ok_or_else(|| "Не удалось подключиться к магазину".to_string())?;
         let req = WinHttpHandle::new(WinHttpOpenRequest(
             server.0,
             null(),
@@ -594,7 +605,7 @@ fn download_crx(ext_id: &str) -> Result<Vec<u8>, String> {
             null(),
             WINHTTP_FLAG_SECURE,
         ))
-        .ok_or_else(|| "Не удалось создать запрос к Chrome Web Store".to_string())?;
+        .ok_or_else(|| "Не удалось создать запрос к магазину".to_string())?;
         let flags = WINHTTP_DISABLE_COOKIES;
         WinHttpSetOption(
             req.0,
@@ -605,7 +616,7 @@ fn download_crx(ext_id: &str) -> Result<Vec<u8>, String> {
         if WinHttpSendRequest(req.0, null(), 0, null(), 0, 0, 0) == 0
             || WinHttpReceiveResponse(req.0, null_mut()) == 0
         {
-            return Err("Ошибка соединения с Chrome Web Store".into());
+            return Err("Ошибка соединения с магазином".into());
         }
         let mut status = 0u32;
         let mut size = 4u32;
@@ -620,11 +631,25 @@ fn download_crx(ext_id: &str) -> Result<Vec<u8>, String> {
         {
             return Err("Не удалось получить статус ответа сервера".into());
         }
+        // Edge sometimes responds with a legacy HTTP delivery URL. Only
+        // use its path on the matching TLS endpoint, never follow HTTP.
+        if host == "edge.microsoft.com" && status == 302 {
+            let mut location = [0u16; 8192];
+            let mut size = std::mem::size_of_val(&location) as u32;
+            if WinHttpQueryHeaders(req.0, WINHTTP_QUERY_LOCATION, null(),
+                location.as_mut_ptr().cast(), &mut size, null_mut()) != 0 {
+                let target=String::from_utf16_lossy(&location[..size as usize/2]);
+                if let Some(path)=target.strip_prefix("http://msedgeextensions.f.tlu.dl.delivery.mp.microsoft.com/filestreamingservice/files/") {
+                    return fetch_package("msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com",
+                        &format!("/filestreamingservice/files/{path}"));
+                }
+            }
+        }
         if status == 204 {
-            return Err("Расширение не найдено в Chrome Web Store".into());
+            return Err("Расширение не найдено в магазине".into());
         }
         if status != 200 {
-            return Err(format!("Chrome Web Store вернул код {status}"));
+            return Err(format!("Магазин вернул код {status}"));
         }
         let mut body = Vec::new();
         let mut part = [0u8; 16_384];
@@ -673,6 +698,10 @@ pub fn save_meta(dir: &Path, items: &[ExtensionMeta]) -> std::io::Result<()> {
     fs::rename(temp, dest)
 }
 
+fn version_parts(value: &str) -> Vec<u32> {
+    value.split(['.', '_']).map(|v| v.parse().unwrap_or(0)).collect()
+}
+
 pub fn discover_external() -> Vec<DiscoveredExt> {
     let Some(local) = std::env::var_os("LOCALAPPDATA") else {
         return Vec::new();
@@ -691,47 +720,40 @@ pub fn discover_external() -> Vec<DiscoveredExt> {
         for p in parts {
             user_data.push(p);
         }
-        let ext_dir = user_data.join("Default").join("Extensions");
-        let Ok(ids) = fs::read_dir(&ext_dir) else {
-            continue;
-        };
-        for id_entry in ids.flatten() {
-            let ext_id = id_entry.file_name().to_string_lossy().into_owned();
-            if !is_extension_id(&ext_id) || !id_entry.file_type().is_ok_and(|t| t.is_dir()) {
-                continue;
-            }
-            let Ok(vers) = fs::read_dir(id_entry.path()) else {
+        let Ok(profiles) = fs::read_dir(user_data) else { continue };
+        for profile in profiles.flatten() {
+            let name = profile.file_name().to_string_lossy().into_owned();
+            if !(name == "Default" || name.strip_prefix("Profile ").is_some_and(|n| n.parse::<u32>().is_ok()))
+                || !profile.file_type().is_ok_and(|t| t.is_dir()) { continue; }
+            let ext_dir = profile.path().join("Extensions");
+            let Ok(ids) = fs::read_dir(&ext_dir) else {
                 continue;
             };
-            let mut best_ver: Option<PathBuf> = None;
-            let mut best_name = String::new();
-            for v in vers.flatten() {
-                if v.file_type().is_ok_and(|t| t.is_dir()) {
-                    let vn = v.file_name().to_string_lossy().into_owned();
-                    if best_ver.is_none() || vn > best_name {
-                        best_name = vn;
-                        best_ver = Some(v.path());
-                    }
+            for id_entry in ids.flatten() {
+                let ext_id = id_entry.file_name().to_string_lossy().into_owned();
+                if !is_extension_id(&ext_id) || !id_entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
                 }
-            }
-            let Some(ver_path) = best_ver else {
-                continue;
-            };
-            if let Ok(info) = parse_manifest(&ver_path) {
-                found.push(DiscoveredExt {
-                    browser,
-                    external_id: ext_id,
-                    name: info.name,
-                    version: info.version,
-                    path: ver_path,
-                });
-            }
-            if found.len() >= 30 {
-                break;
+                let Ok(vers) = fs::read_dir(id_entry.path()) else {
+                    continue;
+                };
+                let Some(ver_path) = vers.flatten()
+                    .filter(|v| v.file_type().is_ok_and(|t| t.is_dir()) && v.path().join("manifest.json").is_file())
+                    .max_by_key(|v| version_parts(&v.file_name().to_string_lossy()))
+                    .map(|v| v.path()) else { continue };
+                if let Ok(info) = parse_manifest(&ver_path) {
+                    found.push(DiscoveredExt {
+                        browser: format!("{browser} · {name}"),
+                        external_id: ext_id,
+                        name: info.name,
+                        version: info.version,
+                        path: ver_path,
+                    });
+                }
             }
         }
     }
-    found.sort_by(|a, b| a.browser.cmp(b.browser).then(a.name.cmp(&b.name)));
+    found.sort_by(|a, b| a.browser.cmp(&b.browser).then(a.name.cmp(&b.name)));
     found
 }
 
@@ -781,6 +803,7 @@ fn pick_archive(parent: HWND) -> Option<PathBuf> {
 }
 
 struct StoreDlgState {
+    theme: bool,
     title_edit:HWND,
     tile:Option<start::Tile>,
     bg: HBRUSH,
@@ -840,13 +863,13 @@ unsafe extern "system" fn store_dlg_proc(h: HWND, m: u32, w: usize, l: isize) ->
                       MessageBoxW(h,wide("Введите адрес сайта HTTP или HTTPS без логина и пароля.").as_ptr(),wide("Ярлык").as_ptr(),MB_OK|MB_ICONWARNING);
                       SetFocus(st.edit);
                     }
-                }else if let Some(id) = parse_store_id(&text) {
-                    st.result = Some(id);
+                }else if st.theme || store_item(&text).is_some() {
+                    st.result = Some(text.to_owned());
                     st.done = true;
                 } else {
                     MessageBoxW(
                         h,
-                        wide("Укажите ссылку Chrome Web Store или 32-символьный ID расширения.").as_ptr(),
+                        wide("Вставьте ссылку из Chrome Web Store или Edge Add-ons, либо ID из Chrome.").as_ptr(),
                         wide("Avello · Расширения").as_ptr(),
                         MB_OK | MB_ICONWARNING,
                     );
@@ -870,12 +893,15 @@ unsafe extern "system" fn store_dlg_proc(h: HWND, m: u32, w: usize, l: isize) ->
 }
 
 fn prompt_store_input(parent: HWND, prefs: &Prefs, initial: Option<&str>) -> Option<String> {
-    input_dialog(parent,prefs,initial,None)?.0
+    input_dialog(parent,prefs,initial,None,false)?.0
 }
 pub fn prompt_tile(parent:HWND,prefs:&Prefs,initial:Option<&start::Tile>,active:Option<&str>)->Option<start::Tile>{
- input_dialog(parent,prefs,initial.map(|t|t.url.as_str()).or(active),Some(initial.map_or("",|t|t.title.as_str())))?.1
+ input_dialog(parent,prefs,initial.map(|t|t.url.as_str()).or(active),Some(initial.map_or("",|t|t.title.as_str())),false)?.1
 }
-fn input_dialog(parent:HWND,prefs:&Prefs,initial:Option<&str>,title:Option<&str>)->Option<(Option<String>,Option<start::Tile>)>{
+pub fn theme_link(parent:HWND,prefs:&Prefs,initial:Option<&str>)->Option<String>{
+    input_dialog(parent,prefs,initial,None,true)?.0
+}
+fn input_dialog(parent:HWND,prefs:&Prefs,initial:Option<&str>,title:Option<&str>,theme:bool)->Option<(Option<String>,Option<start::Tile>)>{
     let shortcut=title.is_some();
     static CLASS_ONCE: Once = Once::new();
     let cls = wide("AvelloExtStoreDialog");
@@ -895,6 +921,7 @@ fn input_dialog(parent:HWND,prefs:&Prefs,initial:Option<&str>,title:Option<&str>
         let px = |v: i32| (v as f32 * dpi).round() as i32;
         let c = design::colors(prefs);
         let mut st = StoreDlgState {
+            theme,
             title_edit:null_mut(),tile:None,
             bg: CreateSolidBrush(rgb(c.base)),
             field_bg: CreateSolidBrush(rgb(c.field)),
@@ -915,7 +942,7 @@ fn input_dialog(parent:HWND,prefs:&Prefs,initial:Option<&str>,title:Option<&str>
         let dlg = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             cls.as_ptr(),
-            wide(if shortcut{"Avello · Ярлык"}else{"Установить из Chrome Web Store"}).as_ptr(),
+            wide(if theme{"Avello · Тема с GitHub"}else if shortcut{"Avello · Ярлык"}else{"Avello · Установка расширения"}).as_ptr(),
             WS_POPUP | WS_CAPTION | WS_SYSMENU,
             x,
             y,
@@ -961,7 +988,7 @@ fn input_dialog(parent:HWND,prefs:&Prefs,initial:Option<&str>,title:Option<&str>
 
         add_ctrl(
             "STATIC",
-            if shortcut{"Адрес сайта"}else{"Ссылка Chrome Web Store или ID расширения"},
+            if theme{"Ссылка GitHub на файл темы .json"}else if shortcut{"Адрес сайта"}else{"Ссылка Chrome / Edge или ID Chrome"},
             0,
             20,
             14,
@@ -987,7 +1014,7 @@ fn input_dialog(parent:HWND,prefs:&Prefs,initial:Option<&str>,title:Option<&str>
         }
         add_ctrl(
             "BUTTON",
-            if shortcut{"Сохранить"}else{"Установить"},
+            if theme{"Просмотр"}else if shortcut{"Сохранить"}else{"Установить"},
             WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
             208,
             if shortcut{143}else{84},
@@ -1178,6 +1205,7 @@ impl Browser {
         }
         let env = self.webview_env();
         let mut builder = WebViewBuilder::new_with_web_context(&mut self.context)
+            .with_additional_browser_args(WEB_ARGS)
             .with_visible(false)
             .with_browser_extensions_enabled(true)
             .with_general_autofill_enabled(self.prefs.forms);
@@ -1261,16 +1289,16 @@ impl Browser {
         }
         match op {
             0 => {
-                let initial = parse_store_id(&self.current().url).map(|_| self.current().url.clone());
-                let Some(ext_id) = prompt_store_input(self.h, &self.prefs, initial.as_deref()) else {
+                let initial = store_item(&self.site_tab().url).map(|_| self.site_tab().url.clone());
+                let Some(item) = prompt_store_input(self.h, &self.prefs, initial.as_deref()).and_then(|s| store_item(&s)) else {
                     return;
                 };
-                self.extensions.busy = Some("Загрузка из Chrome Web Store…".into());
+                self.extensions.busy = Some(if item.edge { "Загрузка из Edge Add-ons…" } else { "Загрузка из Chrome Web Store…" }.into());
                 let hwnd = self.h as usize;
                 let inbox = self.extensions.inbox.clone();
                 std::thread::spawn(move || {
-                    let res = download_crx(&ext_id)
-                        .and_then(|bytes| extract_archive_and_stage(&bytes, "webstore", Some(&ext_id)));
+                    let res = download_crx(&item)
+                        .and_then(|bytes| extract_archive_and_stage(&bytes, if item.edge { "edge" } else { "webstore" }, Some(&item.id)));
                     *inbox.lock().unwrap() = Some(res);
                     unsafe {
                         PostMessageW(hwnd as HWND, WM_APP + 6, 0, 0);
@@ -1691,17 +1719,33 @@ mod tests {
     #[test]
     fn parse_store_ids() {
         let id = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
-        assert_eq!(parse_store_id(id), Some(id.into()));
+        assert_eq!(store_item(id), Some(StoreItem { id: id.into(), edge: false }));
         assert_eq!(
-            parse_store_id("https://chromewebstore.google.com/detail/ublock-origin/cjpalhdlnbpafiamejdnhcphjbkeiagm"),
-            Some(id.into())
+            store_item("https://chromewebstore.google.com/detail/ublock-origin/cjpalhdlnbpafiamejdnhcphjbkeiagm"),
+            Some(StoreItem { id: id.into(), edge: false })
         );
         assert_eq!(
-            parse_store_id("https://chrome.google.com/webstore/detail/ublock-origin/CJPALHDLNBPAFIAMEJDNHCPHJBKEIAGM?hl=ru"),
-            Some(id.into())
+            store_item("https://chrome.google.com/webstore/detail/ublock-origin/CJPALHDLNBPAFIAMEJDNHCPHJBKEIAGM?hl=ru"),
+            Some(StoreItem { id: id.into(), edge: false })
         );
-        assert!(parse_store_id("https://example.com/cjpalhdlnbpafiamejdnhcphjbkeiagm").is_none());
-        assert!(parse_store_id("not-an-extension-id").is_none());
+        assert!(store_item("https://example.com/cjpalhdlnbpafiamejdnhcphjbkeiagm").is_none());
+        assert!(store_item("not-an-extension-id").is_none());
+        assert_eq!(store_item(&format!("https://microsoftedge.microsoft.com/addons/detail/test/{id}/?hl=ru")), Some(StoreItem { id: id.into(), edge: true }));
+        assert!(store_item(&format!("https://microsoftedge.microsoft.com.example/addons/detail/{id}")).is_none());
+        assert!(store_item(&format!("http://chromewebstore.google.com/detail/{id}")).is_none());
+        assert!(version_parts("10.0_0") > version_parts("9.2_0"));
+    }
+
+    #[test]
+    fn official_packages_when_requested() {
+        if std::env::var_os("AVELLO_STORE_TEST").is_none() {return;}
+        for (edge, id) in [(false, "aapbdbdomjkkjkaonfhkkikfgjllcleb"),(true,"odfafepnkmbhccpbejgmiehpchacaeak")] {
+            let bytes = download_crx(&StoreItem { id: id.into(), edge }).unwrap();
+            let meta = extract_archive_and_stage(&bytes, "test", Some(id)).unwrap();
+            println!("{} {}",meta.name,meta.version);
+            assert!(!Path::new(&meta.folder).join("_metadata").exists());
+            remove_managed_dir(&meta.folder);
+        }
     }
 
     #[test]

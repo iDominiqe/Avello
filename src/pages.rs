@@ -1,165 +1,347 @@
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Page {
-    Settings,
-    History,
-    Downloads,
-    Bookmarks,
-    Extensions,
-    Passwords,
-    Performance,
-    Shield,
-    Profiles,
-    Updates,
-    Tabs,
-    About,
-}
+//! Internal pages are native tabs. No privileged URL is handed to WebView2.
+use super::*;
 
-impl Page {
-    pub fn settings_category_page(category: usize) -> Self {
-        match category {
-            5 => Self::Shield,
-            6 => Self::Passwords,
-            7 => Self::Downloads,
-            8 => Self::Extensions,
-            9 => Self::Profiles,
-            10 => Self::Updates,
-            11 => Self::About,
-            _ => Self::Settings,
-        }
-    }
-
-    pub fn url(self) -> &'static str {
-        match self {
-            Self::Settings => "avello://settings",
-            Self::History => "avello://history",
-            Self::Downloads => "avello://downloads",
-            Self::Bookmarks => "avello://bookmarks",
-            Self::Extensions => "avello://extensions",
-            Self::Passwords => "avello://passwords",
-            Self::Performance => "avello://performance",
-            Self::Shield => "avello://shield",
-            Self::Profiles => "avello://profiles",
-            Self::Updates => "avello://updates",
-            Self::Tabs => "avello://tabs",
-            Self::About => "avello://about",
-        }
-    }
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Settings => "Настройки",
-            Self::History => "История",
-            Self::Downloads => "Загрузки",
-            Self::Bookmarks => "Закладки",
-            Self::Extensions => "Расширения",
-            Self::Passwords => "Пароли",
-            Self::Performance => "Диспетчер ресурсов",
-            Self::Shield => "Блокировка рекламы",
-            Self::Profiles => "Профили",
-            Self::Updates => "Обновления",
-            Self::Tabs => "Вкладки",
-            Self::About => "О браузере",
-        }
-    }
-
-    pub fn parse(url: &str) -> Option<Self> {
-        Some(match url {
-            "avello://settings" => Self::Settings,
-            "avello://history" => Self::History,
-            "avello://downloads" => Self::Downloads,
-            "avello://bookmarks" => Self::Bookmarks,
-            "avello://extensions" => Self::Extensions,
-            "avello://passwords" => Self::Passwords,
-            "avello://performance" => Self::Performance,
-            "avello://shield" => Self::Shield,
-            "avello://profiles" => Self::Profiles,
-            "avello://updates" => Self::Updates,
-            "avello://tabs" => Self::Tabs,
-            "avello://about" => Self::About,
-            _ => return None,
-        })
-    }
-}
-
-pub const SETTINGS_CATEGORIES: [&str; 12] = [
-    "Основные",
-    "Внешний вид",
-    "Стартовая страница",
-    "Производительность",
-    "Конфиденциальность",
-    "Блокировка рекламы",
-    "Пароли",
-    "Загрузки",
-    "Расширения",
-    "Профили",
-    "Обновления",
-    "О браузере",
+pub const PAGES: [(&str, &str, &str); 13] = [
+    ("", "", ""),
+    ("avello://bookmarks", "Закладки", "\u{e734}"),
+    ("avello://history", "История", "\u{e81c}"),
+    ("avello://tabs", "Все вкладки", "\u{e8f1}"),
+    ("avello://downloads", "Загрузки", "\u{e896}"),
+    ("avello://settings", "Настройки", "\u{e713}"),
+    ("avello://performance", "Диспетчер задач", "\u{e9d9}"),
+    ("avello://shield", "Avello Shield", "\u{e72e}"),
+    ("avello://passwords", "Пароли и формы", "\u{e8d7}"),
+    ("avello://extensions", "Расширения", "\u{e74c}"),
+    ("avello://profiles", "Профили", "\u{e77b}"),
+    ("avello://updates", "Обновления", "\u{e895}"),
+    ("avello://about", "О браузере", "\u{e946}"),
 ];
-
-pub fn option_category(index: usize) -> Option<usize> {
-    Some(match index {
-        1 | 2 | 7 => 0,
-        0 | 3 | 5 | 9 | 10 | 11 | 12 | 29 | 36 | 37 => 1,
-        4 | 31 => 2,
-        6 | 13 | 14 | 32 | 33 | 34 | 35 => 3,
-        8 | 16 => 4,
-        15 => 5,
-        24 => 6,
-        30 => 7,
-        25 => 8,
-        26 => 9,
-        27 | 28 => 10,
-        _ => return None,
-    })
+pub const GROUPS: [(&str, &str, &[usize]); 5] = [
+    ("Основные", "\u{e80f}", &[1, 2, 3, 16, 30, 27, 28]),
+    (
+        "Внешний вид",
+        "\u{e790}",
+        &[40, 0, 41, 9, 10, 11, 5, 22, 29],
+    ),
+    ("Новая вкладка", "\u{e710}", &[12, 36, 37, 4, 31, 34]),
+    (
+        "Производительность",
+        "\u{e9d9}",
+        &[6, 13, 15, 32, 33, 35, 39, 14],
+    ),
+    ("Приватность", "\u{e72e}", &[7, 8, 38, 24, 25, 26]),
+];
+pub fn route(url: &str) -> u8 {
+    let input = url.trim().trim_end_matches('/');
+    PAGES
+        .iter()
+        .position(|p| p.0.eq_ignore_ascii_case(input))
+        .unwrap_or(0) as u8
+}
+// Reuse the active utility tab first, even for sessions restored from older versions.
+fn utility_index(tabs: &[Tab], active: usize) -> Option<usize> {
+    let native = |t: &Tab| t.web.is_none() && route(&t.url) != 0;
+    if tabs.get(active).is_some_and(native) {
+        Some(active)
+    } else {
+        tabs.iter().position(native)
+    }
 }
 
+pub struct Layout {
+    pub page: R,
+    pub content: R,
+}
+pub fn content(R(x, y, w, h): R) -> R {
+    let width = (w - 48).clamp(320, 1030);
+    let nav = if width < 800 { 200 } else { 236 };
+    R(
+        x + (w - width) / 2 + nav,
+        y + 24,
+        width - nav,
+        (h - 48).max(1),
+    )
+}
+impl Browser {
+    pub fn geometry(&self) -> Layout {
+        let mut page = R(6, 76, (self.w - 12).max(1), (self.hgt - 82).max(1));
+        if self.has_password_offer() || self.has_update_banner() {
+            page.1 += 44;
+            page.3 = (page.3 - 44).max(1);
+        }
+        if self.has_find_bar() {
+            page.1 += 38;
+            page.3 = (page.3 - 38).max(1);
+        }
+        Layout {
+            page,
+            content: content(page),
+        }
+    }
+    pub fn site_tab(&self) -> &Tab {
+        let current = self.current();
+        if current.web.is_some() {
+            return current;
+        }
+        current
+            .source_id
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id && t.web.is_some()))
+            .unwrap_or(current)
+    }
+    pub fn open_page(&mut self, page: u8) {
+        let Some(&(url, title, _)) = PAGES.get(page as usize).filter(|p| !p.0.is_empty()) else {
+            return;
+        };
+        let site = self.site_tab();
+        let source = site.web.is_some().then_some(site.id);
+        let index = if let Some(i) = utility_index(&self.tabs, self.active) {
+            let tab = &mut self.tabs[i];
+            tab.source_id = source;
+            tab.url = url.into();
+            tab.title = title.into();
+            i
+        } else {
+            self.next += 1;
+            self.tabs.push(Tab {
+                title: title.into(),
+                url: url.into(),
+                source_id: source,
+                ..Tab::blank(self.next)
+            });
+            self.tabs.len() - 1
+        };
+        self.dirty = true;
+        self.launching = false;
+        self.activate(index);
+        self.redraw();
+    }
+    pub fn enter_page(&mut self, page: u8) {
+        self.internal_page = page;
+        self.scroll = Default::default();
+        self.offset = 0;
+        self.passwords.revealed = None;
+        if matches!(page, 5 | 8) {
+            let text = if page == 5 {
+                &self.settings_query
+            } else {
+                &self.passwords.query
+            };
+            unsafe {
+                let h = self.passwords.search_edit;
+                let cue = if page == 5 {
+                    "Поиск по всем настройкам"
+                } else {
+                    "Поиск паролей"
+                };
+                SendMessageW(h, EM_SETCUEBANNER, 1, wide(cue).as_ptr() as isize);
+                SetWindowTextW(h, wide(text).as_ptr());
+            }
+        }
+        match page {
+            4 => {
+                for d in &mut self.downloads {
+                    d.refresh();
+                }
+            }
+            6 => self.monitor.update(&self.tabs),
+            9 if !self.extensions.synced => self.sync_extensions(),
+            10 => self.refresh_profiles(),
+            _ => {}
+        }
+    }
+    pub fn row_height(&self) -> i32 {
+        if self.internal_page == 5 && self.geometry().content.3 >= 550 {
+            64
+        } else {
+            44
+        }
+    }
+    pub fn settings_rows(&self) -> Vec<(usize, &'static str, String)> {
+        let items = self.options();
+        let query = self.settings_query.trim().to_lowercase();
+        let mut rows = Vec::new();
+        for (group, (section, _, keys)) in GROUPS.iter().enumerate() {
+            if query.is_empty() && group != self.settings_group {
+                continue;
+            }
+            for &key in *keys {
+                let Some((_, label, value)) = items.iter().find(|entry| entry.0 == key) else {
+                    continue;
+                };
+                let alias = match key {
+                    0 => "тема темы палитра графит океан шалфей песок полночь облако",
+                    38 => "блокировка рекламы трекеры cookies ютуб youtube",
+                    32 => "cpu ядра",
+                    33 => "ram озу оперативная память",
+                    12 => "обои",
+                    29 => "fps герц",
+                    6 => "турбо игровой экономия баланс",
+                    30 => "скачивание",
+                    _ => "",
+                };
+                if query.is_empty()
+                    || format!("{section} {label} {value} {alias} {}", hint(key))
+                        .to_lowercase()
+                        .contains(&query)
+                {
+                    rows.push((key, *label, value.clone()));
+                }
+            }
+        }
+        rows
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn internal_routes_round_trip_without_web_urls() {
-        for page in [
-            Page::Settings,
-            Page::History,
-            Page::Downloads,
-            Page::Bookmarks,
-            Page::Extensions,
-            Page::Passwords,
-            Page::Performance,
-            Page::Shield,
-            Page::Profiles,
-            Page::Updates,
-            Page::Tabs,
-            Page::About,
-        ] {
-            assert_eq!(Page::parse(page.url()), Some(page));
-            assert!(!page.url().starts_with("http"));
+    fn shared_utility_tab_preserves_web_tabs() {
+        let mut tabs = vec![Tab::blank(1), Tab::blank(2), Tab::blank(3)];
+        tabs[0].url = "https://example.org/".into();
+        assert_eq!(utility_index(&tabs, 0), None);
+        tabs[1].url = PAGES[5].0.into();
+        for p in &PAGES[1..] {
+            assert_eq!(utility_index(&tabs, 0), Some(1));
+            tabs[1].url = p.0.into();
         }
-        assert_eq!(Page::parse("avello://settings/unknown"), None);
+        tabs[2].url = PAGES[8].0.into();
+        assert_eq!(utility_index(&tabs, 2), Some(2));
     }
-
     #[test]
-    fn every_visible_setting_has_a_category_and_sidebar_options_are_hidden() {
-        for index in 0..38 {
-            assert_eq!(
-                option_category(index).is_some(),
-                !(17..=23).contains(&index),
-                "setting index {index}"
-            );
+    fn only_internal_addresses() {
+        for (i, (url, _, _)) in PAGES.iter().enumerate().skip(1) {
+            assert_eq!(route(url), i as u8);
+            assert!(!navigable(url));
+            assert_eq!(resolve(url, 0), *url);
+        }
+        assert_eq!(route("avello://settings.evil"), 0);
+        assert_eq!(route("https://example.com/avello://settings"), 0);
+    }
+    #[test]
+    fn categories_cover_all_retained_settings_once() {
+        let mut ids = GROUPS
+            .iter()
+            .flat_map(|g| g.2.iter().copied())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            (0..42)
+                .filter(|i| !matches!(i, 17..=21 | 23))
+                .collect::<Vec<_>>()
+        );
+    }
+    #[test]
+    fn native_tabs_round_trip_without_webview() {
+        for &(url, title, _) in PAGES.iter().skip(1) {
+            let mut t = Tab::blank(1);
+            t.url = url.into();
+            t.source_id = Some(55);
+            let restored = Saved::of(&t).tab(2);
+            assert_eq!(restored.title, title);
+            assert_eq!(restored.url, url);
+            assert!(restored.web.is_none() && restored.source_id.is_none());
         }
     }
-
     #[test]
-    fn settings_categories_stay_inside_the_settings_route() {
-        assert_eq!(Page::settings_category_page(0), Page::Settings);
-        assert_eq!(Page::settings_category_page(4), Page::Settings);
-        assert_eq!(Page::settings_category_page(5), Page::Shield);
-        assert_eq!(Page::settings_category_page(6), Page::Passwords);
-        assert_eq!(Page::settings_category_page(7), Page::Downloads);
-        assert_eq!(Page::settings_category_page(8), Page::Extensions);
-        assert_eq!(Page::settings_category_page(9), Page::Profiles);
-        assert_eq!(Page::settings_category_page(10), Page::Updates);
-        assert_eq!(Page::settings_category_page(11), Page::About);
+    fn old_sidebar_preferences_only_keep_previews() {
+        let prefs: Prefs = serde_json::from_str(
+            r#"{"dock":{"hidden":false,"vertical":true,"preview":true},"engine":1}"#,
+        )
+        .unwrap();
+        assert!(prefs.preview);
+        assert_eq!(prefs.engine, 1);
+        let saved = serde_json::to_value(&prefs).unwrap();
+        assert!(saved.get("dock").is_none());
+        assert_eq!(saved["preview"], true);
+        assert!(!Prefs::default().preview);
     }
+    #[test]
+    fn layout_inside_page() {
+        for w in [778, 1024, 1920, 3840] {
+            let r = content(R(6, 76, w, 458));
+            assert!(r.0 >= 206 && r.2 >= 500 && r.0 + r.2 <= 6 + w && r.1 + r.3 <= 534);
+        }
+    }
+}
+
+pub fn hint(key: usize) -> &'static str {
+    match key {
+        41 => "Предпочтение для сайтов с поддержкой смены темы",
+        40 => "Пейзажи, готовые стили и импорт с GitHub",
+        0 => "Выберите палитру окна и вкладок",
+        1 => "Открывать вкладки предыдущего сеанса при запуске",
+        2 => "Используется для запросов из адресной строки",
+        3 => "Начальный размер текста и изображений на сайтах",
+        4 => "Показывать быстрые ссылки на стартовой странице",
+        5 => "Значки сайтов во вкладках и на стартовой странице",
+        6 => "Экономия, баланс, турбо или игровой режим",
+        7 => "Сохранять посещённые страницы в этом профиле",
+        8 => "Удалить список посещений, сохранив закладки",
+        9 => "Цвет активной вкладки, кнопок и переключателей",
+        10 => "Плавные переходы при наведении и смене вкладок",
+        11 => "Оттенки обоев в оформлении окна",
+        12 => "Выбрать изображение или однотонный фон",
+        13 => "Время ожидания перед приостановкой фоновых страниц",
+        14 => "Вернуть стандартные параметры производительности",
+        15 => "Сайты, которые всегда остаются активными",
+        16 => "Отправлять запросы Google во время набора текста",
+        22 => "Показывать миниатюры при наведении на вкладку",
+        24 => "Автозаполнение и сохранённые учётные записи",
+        25 => "Установка и управление дополнениями",
+        26 => "Отдельные сеансы и данные браузера",
+        27 => "Автоматически проверять новые версии Avello",
+        28 => "Текущая версия и проверка обновлений",
+        29 => "Частота обновления анимаций интерфейса",
+        30 => "Параллельные части файла на совместимых серверах",
+        31 => "Изменить адреса и порядок быстрых ссылок",
+        32 => "Количество доступных браузеру логических процессоров",
+        33 => "Ограничение памяти для процессов браузера",
+        34 => "Показывать нагрузку на стартовой странице",
+        35 => "Снижать фоновую активность во время игры",
+        36 => "Насколько затемнить изображение фона",
+        37 => "Мягкость фонового изображения",
+        38 => "Блокировка рекламы, трекеров и уведомлений о cookies",
+        39 => "Состояние вкладок и использование ресурсов",
+        _ => "",
+    }
+}
+
+#[derive(Default)]
+pub struct Scroll {
+    pub start: Option<Instant>,
+    from: f32,
+    pub target: f32,
+}
+impl Scroll {
+    pub fn position(&self) -> f32 {
+        let t = design::progress_ms(self.start, 165.);
+        self.from + (self.target - self.from) * t
+    }
+    pub fn wheel(&mut self, delta: i32, limit: usize, animate: bool) {
+        let now = self.position().clamp(0., limit as f32);
+        let change = delta as f32 / 40.;
+        let base = if (self.target - now) * change < 0. {
+            now
+        } else {
+            self.target
+        };
+        self.target = (base + change).clamp(0., limit as f32);
+        self.from = now;
+        self.start = (animate && (now - self.target).abs() > 0.001).then(Instant::now);
+    }
+}
+#[test]
+fn precise_wheel_and_limits() {
+    let mut s = Scroll::default();
+    s.wheel(10, 9, false);
+    assert_eq!(s.position(), 0.25);
+    s.wheel(120, 9, false);
+    assert_eq!(s.position(), 3.25);
+    s.wheel(1000, 9, false);
+    assert_eq!(s.position(), 9.);
+    s.wheel(-120, 9, true);
+    assert_eq!(s.target, 6.);
+    s.wheel(-120, 0, true);
+    assert_eq!(s.position(), 0.);
 }

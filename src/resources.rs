@@ -178,6 +178,8 @@ impl Tab {
             "Активна"
         } else if self.url.is_empty() {
             "Стартовая"
+        } else if pages::route(&self.url)!=0 {
+            "Внутренняя страница"
         } else if self.web.is_none() {
             "Выгружена"
         } else if self.busy {
@@ -207,6 +209,9 @@ impl Browser {
             self.prefs.mode
         }
     }
+    pub fn is_gaming_throttled(&self) -> bool {
+        self.effective_mode() == policy::Mode::Gaming
+    }
     pub fn sync_game_mode(&mut self) {
         use windows_sys::Win32::UI::Shell::{
             SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -223,16 +228,18 @@ impl Browser {
             self.game_active = active;
             self.apply_policy();
             if active {
+                self.preview.images.clear();
+                self.preview.capture = None;
                 resources::trim_working_set();
             }
         }
     }
     pub fn manage(&mut self) {
         self.sync_game_mode();
-        let widget = self.prefs.resource_widget
+        let widget = self.internal_page == 0 && self.prefs.resource_widget
             && self.current().web.is_none()
             && unsafe { IsIconic(self.h) == 0 };
-        if widget || self.page == Some(pages::Page::Performance) {
+        if widget || self.internal_page == 6 {
             self.monitor.update(&self.tabs);
         }
         if widget {
@@ -247,7 +254,7 @@ impl Browser {
                 InvalidateRect(self.h, &rect, 0);
             }
         }
-        if self.page == Some(pages::Page::Performance) {
+        if self.internal_page == 6 {
             unsafe {
                 let rect = RECT {
                     left: self.px(self.geometry().content.0),
@@ -298,7 +305,7 @@ impl Browser {
                     t.web = None;
                     t.asleep = false;
                     discarded += 1;
-                } else if self.page == Some(pages::Page::Performance) {
+                } else if self.internal_page == 6 {
                     t.asleep = t.sleeping()
                 }
             } else if t.idle.elapsed().as_secs() >= sleep {
@@ -320,6 +327,10 @@ impl Browser {
     }
     pub fn apply_policy(&mut self) {
         let saves = self.effective_mode().saves_memory();
+        if self.is_gaming_throttled() {
+            self.preview.images.clear();
+            self.preview.capture = None;
+        }
         for (i, t) in self.tabs.iter_mut().enumerate() {
             if i == self.active || self.split.is_some_and(|p| p.has(t.id)) {
                 continue;
@@ -335,8 +346,7 @@ impl Browser {
         let Some(t) = self.tabs.get_mut(j) else {
             return;
         };
-        if j == self.active
-            || self.split.is_some_and(|p| p.has(t.id))
+        if j == self.active || self.split.is_some_and(|p|p.has(t.id))
             || t.capture
             || t.pinned
             || t.busy

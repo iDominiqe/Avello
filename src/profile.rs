@@ -10,13 +10,12 @@ pub struct Saved {
     pub zoom: i32,
 }
 fn safe_url(s: &str) -> bool {
-    pages::Page::parse(s).is_some()
-        || (allowed(s)
-            && url::Url::parse(s).is_ok_and(|u| u.username().is_empty() && u.password().is_none()))
+    allowed(s)
+        && url::Url::parse(s).is_ok_and(|u| u.username().is_empty() && u.password().is_none())
 }
 impl Saved {
     pub fn of(t: &Tab) -> Self {
-        if !safe_url(&t.url) {
+        if !safe_url(&t.url) && pages::route(&t.url)==0 {
             return Self {
                 pinned: t.pinned,
                 ..Default::default()
@@ -32,9 +31,9 @@ impl Saved {
     pub fn tab(self, id: u64) -> Tab {
         let mut tab = Tab::blank(id);
         tab.pinned = self.pinned;
-        if let Some(page) = pages::Page::parse(&self.url) {
-            tab.title = page.title().into();
-            tab.url = page.url().into();
+        if pages::route(&self.url)!=0 {
+            let (url,title,_)=pages::PAGES[pages::route(&self.url) as usize];
+            tab.title=title.into();tab.url=url.into();
         } else if safe_url(&self.url) {
             tab.title = if self.title.is_empty() {
                 self.url.clone()
@@ -56,6 +55,10 @@ pub struct Prefs {
     pub passwords: bool,
     pub forms: bool,
     pub light: bool,
+    pub palette: usize,
+    pub site_scheme:u8,
+    #[serde(alias="dock",deserialize_with="read_preview")]
+    pub preview: bool,
     pub restore: bool,
     pub history: bool,
     pub engine: usize,
@@ -78,6 +81,7 @@ pub struct Prefs {
     pub motion: bool,
     pub glass: bool,
     pub wallpaper: usize,
+    pub theme_id:String,
     pub auto_update: bool,
     pub target_hz: u32,
     pub download_threads: usize,
@@ -121,6 +125,9 @@ impl Default for Prefs {
             passwords: true,
             forms: true,
             light: false,
+            palette: 0,
+            site_scheme:0,
+            preview: false,
             restore: true,
             history: true,
             engine: 0,
@@ -143,11 +150,18 @@ impl Default for Prefs {
             motion: true,
             glass: true,
             wallpaper: 0,
+            theme_id:String::new(),
             auto_update: true,
             target_hz: 0,
             download_threads: 6,
         }
     }
+}
+fn read_preview<'de, D:serde::Deserializer<'de>>(d:D)->Result<bool,D::Error>{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Value { Current(bool), Legacy{ #[serde(default)] preview:bool } }
+    Ok(match Value::deserialize(d)? {Value::Current(v)=>v,Value::Legacy{preview}=>preview})
 }
 pub const ENGINES: [(&str, &str); 3] = [
     ("Google", "https://www.google.com/search?"),
@@ -174,8 +188,11 @@ impl Profile {
                 }
                 Self::default()
             });
+        data.prefs.site_scheme%=3;
+        data.prefs.palette=design::theme_index(&data.prefs);
+        data.prefs.light=design::THEMES[data.prefs.palette].6;
         data.prefs.accent %= design::ACCENTS;
-        if data.prefs.wallpaper > start::CUSTOM {
+        if data.prefs.wallpaper > themes::IMPORTED || (data.prefs.wallpaper==themes::IMPORTED && !themes::valid_id(&data.prefs.theme_id)) {
             data.prefs.wallpaper = 0
         }
         data.prefs.dim_percent = data.prefs.dim_percent.min(75);
@@ -272,36 +289,6 @@ pub fn reorder(tabs: &mut Vec<Tab>, active: &mut usize, from: usize, to: usize) 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn legacy_sidebar_preferences_are_ignored_but_other_preferences_remain() {
-        let prefs: Prefs = serde_json::from_str(
-            r#"{"dock":{"hidden":false,"vertical":true,"width":420},"glass":false}"#,
-        )
-        .unwrap();
-        assert!(!prefs.glass);
-        assert!(serde_json::to_value(&prefs).unwrap().get("dock").is_none());
-    }
-
-    #[test]
-    fn native_page_tabs_restore_without_webview_urls() {
-        let mut source = Tab::blank(7);
-        source.url = "avello://settings".into();
-        source.title = "Не доверять сохранённому заголовку".into();
-        let saved = Saved::of(&source);
-        let restored = saved.tab(7);
-
-        assert_eq!(restored.url, "avello://settings");
-        assert_eq!(restored.title, "Настройки");
-        assert!(restored.web.is_none());
-        assert!(Saved::of(&restored).url == "avello://settings");
-        assert!(Saved::of(&Tab {
-            url: "avello://settings?external=true".into(),
-            ..Tab::blank(8)
-        })
-        .url
-        .is_empty());
-    }
     #[test]
     fn lazy_restore() {
         let mut p = Profile::default();

@@ -1,4 +1,27 @@
-# Avello Native 1.5.0 · Windows x64
+# Avello Native 1.6.6 · Windows x64
+
+### AV-06 cyberpunk skins
+
+Open Settings → Appearance → Theme gallery and choose Arctic or Volt. Apply and press Ctrl+T. The bottom right opens the gallery. Choose a regular theme to return to the standard layout.
+
+
+Site appearance defaults to light independently of the window palette. Settings → Appearance also offers system and dark preferences.
+
+### Theme gallery
+
+Use Settings → Appearance or the new tab wallpaper menu to preview and apply a theme. The GitHub gallery loads thumbnails on demand and caches them for six hours. Only the selected wallpaper is downloaded. My themes and import provides offline access to installed themes. Open a local manifest or paste a public GitHub blob or raw URL for the JSON. The optional sibling JPG or PNG is limited to 8 MiB. Themes contain data only. See Themes for examples. Menu icons use Font Awesome Free 6.7.2 (FontAwesome-LICENSE.txt).
+
+
+### Appearance and navigation
+
+Press Ctrl+, and select Appearance to choose one of six palettes. Accent color and wallpaper are independent. Utility pages reuse one tab. Previously opened tabs are preserved. Turn off animations to disable easing in native lists.
+
+### Developer tools and extensions
+
+- Press F12 or Ctrl+Shift+I for DevTools. Select Network → Img and reload to inspect images.
+- Ctrl+U opens the original page HTML or a labeled DOM snapshot if unavailable. Ctrl+F searches the code. Enter or F3 advances.
+- Use the Avello menu on a Chrome Web Store or Microsoft Edge Add-ons listing or paste its link under Ctrl+Shift+E. Bare IDs target Chrome. Import supports Default and Profile N directories.
+- Only install trusted extensions. Packages are unpacked for WebView2. Avello does not independently verify CRX signatures. API support and automatic updates are not guaranteed.
 
 ## What's new in 1.5.0
 
@@ -24,23 +47,22 @@ Inspired by [Floorp](https://docs.floorp.app/docs/features/split-view/), [Zen](h
 
 ---
 
-## Native pages and start page
+## Native settings and start page
 
-Settings opens as a full browser tab with search across setting names and values (`Ctrl+,`); its category navigation exists only inside that page. History, downloads, bookmarks, and other native pages also use the full content area rather than a side panel. These pages do not create a WebView2: `avello://settings`, `history`, `downloads`, `bookmarks`, `extensions`, `passwords`, `performance`, `shield`, `profiles`, `updates`, `tabs`, and `about` are available in the address bar. Legacy sidebar preferences are ignored and dropped when the profile is next saved; other preferences and saved tabs remain intact. Drag shortcuts on the start page to reorder them. Icons are cached locally after visiting matching sites. The wallpaper menu includes dimming and blur. Enable the CPU and RAM widget or automatic game mode in Settings.
+Open `avello://settings` with Ctrl+, and press Ctrl+F to search across categories. The sidebar has been removed. Internal pages open as native tabs. GitHub download links refer to the published release.
+
+Drag shortcuts to reorder them. Icons are cached locally after visiting matching sites. The wallpaper menu includes dimming and blur. Enable the CPU and RAM widget or automatic game mode in Settings. Game mode applies a shorter idle timeout to eligible background tabs while Avello is minimized or Windows reports a full-screen Direct3D game.
 
 ## Start page and resource limits
 
 Select the wallpaper button at the bottom right to import a JPEG, PNG or BMP, restore the last custom image or use a plain theme background. Use Add to create shortcuts. Right-click to edit, move or delete them. Each profile stores up to 48 shortcuts.
 
-The final two settings control logical processors and committed memory for the Avello process tree after restart. Both limits are optional. Child processes may inherit them. A low memory cap can cause allocation failures and data loss. Start AvelloNative.exe with `--no-limits` to recover and reset both settings. GitHub download links point to the latest published release.
+The CPU and RAM options in Performance control logical processors and committed memory for the Avello process tree after restart. Both limits are optional. Child processes may inherit them. A low memory cap can cause allocation failures and data loss. Start AvelloNative.exe with `--no-limits` to recover and reset both settings. GitHub download links point to the latest published release.
 
 ## Screenshots
 
 ### Dark Theme & Procedural Home Screen (`Аврора` Wallpaper)
 ![Avello Native Dark Home Screen](docs/screenshots/home-dark.png)
-
-### Light Theme (`Лагуна` Wallpaper)
-![Avello Native Light Theme](docs/screenshots/home-light-panel.png)
 
 ### Live Web Browsing & Avello Shield
 ![Avello Native Web Browsing](docs/screenshots/browsing-web.png)
@@ -50,7 +72,7 @@ The final two settings control logical processors and committed memory for the A
 ## Key Features
 
 - **🛡️ Avello Shield & YouTube Optimization**
-  - Built-in ad & tracker blocker with **Basic** (blocks ads including YouTube ad networks & endpoints), **Balanced** (default, caching EasyList & EasyPrivacy rules locally in `shield-v1.json`), and **Strict** (blocks third-party scripts/XHR/pings while preserving first-party companion CDNs on GitHub and major platforms).
+  - Built-in ad & tracker blocker with **Basic** (blocks ads including YouTube ad networks & endpoints), **Balanced** (default, caching EasyList & EasyPrivacy rules locally in `shield-v1.json`), and **Strict** (filters cross-site pings and additional session trackers while allowing unlisted scripts and APIs).
   - Per-host exceptions, third-party cookie controls (`Network.setCookieControls`), 256-entry domain decision cache per page, and YouTube ad-blocking / `/videoplayback` fast-path on `googlevideo.com`.
 - **🔐 Password Manager & Autofill**
   - Local credential storage (`vault.dat`) encrypted per Windows user via **Windows DPAPI** (`CryptProtectData` / `CryptUnprotectData`).
@@ -73,8 +95,8 @@ The final two settings control logical processors and committed memory for the A
 - **⚡ Memory Management, Multi-Threaded Downloads & Task Manager**
   - Segmented HTTP/HTTPS multi-threaded downloader (`4`/`6`/`8` parallel WinHTTP range threads for files `>= 2 MiB` with automatic WebView2 fallback, Pause/Resume/Cancel, speed & progress bar).
   - Three sleep policies (**Balanced**, **Economy**, **Maximum**) with Windows low-memory adaptation (`85%+` memory load or `< 1 GiB` free), form/media/camera/mic protection, and one-click **Освободить RAM** working-set trim in **Task Manager** (`Shift+Esc`).
-- **🧭 Native Pages & Smart Address Bar**
-  - Open native Settings, History, Downloads, Bookmarks, Extensions, Passwords, Performance, Shield, Profiles, Updates, Tabs, and About pages without creating a WebView2.
+- **Native settings and address bar**
+  - Enable tab previews in Appearance. New profiles start with previews off.
   - Search open tabs, bookmarks, and local history (`500` unique URLs) directly from `Ctrl+L`, with optional opt-in Google Search suggestions.
 
 ---
@@ -89,9 +111,9 @@ The final two settings control logical processors and committed memory for the A
 | `Ctrl+M` | Mute / unmute tab audio |
 | `Ctrl+Shift+T` | Reopen recently closed tab (up to 25) |
 | `Ctrl+Tab` / `Ctrl+1…9` | Switch tabs |
-| `Ctrl+Shift+Y` | Open Tabs |
-| `Ctrl+Shift+B` | Open Bookmarks |
-| `Ctrl+D` / `Ctrl+H` / `Ctrl+J` | Toggle bookmark / Open History / Open Downloads |
+| `Ctrl+Shift+Y` | Open all tabs |
+| `Ctrl+Shift+B` | Open bookmarks |
+| `Ctrl+D` / `Ctrl+H` / `Ctrl+J` | Toggle bookmark / History / Downloads |
 | `Ctrl+Shift+P` | Open Passwords & Forms |
 | `Ctrl+Shift+E` | Open Extensions |
 | `Ctrl+Shift+U` | Open User Profiles |

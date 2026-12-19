@@ -130,10 +130,11 @@ fn spawn_probe(id: u64, url: String, cookies: String, threads: usize, h: HWND) {
     let hwnd = h as usize;
     std::thread::spawn(move || {
         let probe = downloads::probe_download(&url, &cookies);
-        probe_inbox()
-            .lock()
-            .unwrap()
-            .push_back(ProbeResult { id, probe, threads });
+        probe_inbox().lock().unwrap().push_back(ProbeResult {
+            id,
+            probe,
+            threads,
+        });
         unsafe {
             PostMessageW(hwnd as HWND, WM_APP + 8, 0, 0);
         }
@@ -564,5 +565,90 @@ fn explorer_select_formatting() {
     assert_eq!(
         explorer_select_arg(std::path::Path::new("bad\"name\n.zip")),
         r#"/select,"badname.zip""#
+    );
+}
+
+pub struct Thumb(pub Icon, pub i32, pub i32);
+pub unsafe fn thumbnail(tab: &Tab, h: HWND) {
+    use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
+    let Some(v) = tab.web.as_ref() else { return };
+    let raw = windows_sys::Win32::UI::Shell::SHCreateMemStream(null(), 0);
+    if raw.is_null() {
+        return;
+    }
+    let stream = IStream::from_raw(raw);
+    let src = stream.clone();
+    let id = tab.id;
+    let url = tab.url.clone();
+    let _ = v.webview().CapturePreview(
+        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+        &stream,
+        &webview2_com::CapturePreviewCompletedHandler::create(Box::new(move |status| {
+            if status.is_err() {
+                return Ok(());
+            }
+            let mut n = 0;
+            src.Seek(
+                0,
+                windows::Win32::System::Com::STREAM_SEEK_END,
+                Some(&mut n),
+            )?;
+            if !(24..=12_000_000).contains(&n) {
+                return Ok(());
+            }
+            src.Seek(0, STREAM_SEEK_SET, None)?;
+            use windows_sys::Win32::Graphics::GdiPlus::{
+                GdipCreateHICONFromBitmap, GdipDisposeImage, GdipGetImageHeight,
+                GdipGetImageThumbnail, GdipGetImageWidth, GdipLoadImageFromStream, GdiplusShutdown,
+                GdiplusStartup, GdiplusStartupInput,
+            };
+            let mut token = 0;
+            let settings = GdiplusStartupInput {
+                GdiplusVersion: 1,
+                DebugEventCallback: 0,
+                SuppressBackgroundThread: 0,
+                SuppressExternalCodecs: 1,
+            };
+            if GdiplusStartup(&mut token, &settings, null_mut()) != 0 {
+                return Ok(());
+            }
+            let mut image = null_mut();
+            if GdipLoadImageFromStream(src.as_raw(), &mut image) == 0 {
+                let mut thumb = null_mut();
+                let (mut w, mut height) = (0, 0);
+                GdipGetImageWidth(image, &mut w);
+                GdipGetImageHeight(image, &mut height);
+                let f = (396.0 / w.max(1) as f32).min(168.0 / height.max(1) as f32);
+                if GdipGetImageThumbnail(
+                    image,
+                    (w as f32 * f) as u32,
+                    (height as f32 * f) as u32,
+                    &mut thumb,
+                    0,
+                    null_mut(),
+                ) == 0
+                {
+                    let mut ico = null_mut();
+                    if GdipCreateHICONFromBitmap(thumb.cast(), &mut ico) == 0 && !ico.is_null() {
+                        send(
+                            h,
+                            Event::Thumbnail(
+                                id,
+                                url.clone(),
+                                Thumb(
+                                    Icon(ico, false),
+                                    (w as f32 * f / 1.5).round() as i32,
+                                    (height as f32 * f / 1.5).round() as i32,
+                                ),
+                            ),
+                        );
+                    }
+                    GdipDisposeImage(thumb);
+                }
+                GdipDisposeImage(image);
+            }
+            GdiplusShutdown(token);
+            Ok(())
+        })),
     );
 }

@@ -1027,7 +1027,7 @@ impl Browser {
     pub fn password_panel_rows(&self) -> Vec<PanelRow> {
         let mut rows = vec![PanelRow::AddButton, PanelRow::GenerateButton];
         let q = self.passwords.query.trim().to_lowercase();
-        let cur_origin = origin_of(&self.current().url).map(|(o, _)| o);
+        let cur_origin = origin_of(&self.site_tab().url).map(|(o, _)| o);
 
         let mut matches: Vec<&Credential> = Vec::new();
         let mut others: Vec<&Credential> = Vec::new();
@@ -1115,7 +1115,7 @@ impl Browser {
     pub fn password_action(&mut self, action: u8) {
         match action {
             0 => {
-                let default_origin = origin_of(&self.current().url).map(|(o, _)| o);
+                let default_origin = origin_of(&self.site_tab().url).map(|(o, _)| o);
                 let Some((origin, host, user, pass)) =
                     prompt_entry(self.h, &self.prefs, None, default_origin.as_deref())
                 else {
@@ -1221,6 +1221,7 @@ impl Browser {
                 } else {
                     let env = self.webview_env();
                     let mut builder = WebViewBuilder::new_with_web_context(&mut self.context)
+            .with_additional_browser_args(WEB_ARGS)
                         .with_visible(false)
                         .with_browser_extensions_enabled(true)
                         .with_general_autofill_enabled(self.prefs.forms);
@@ -1325,11 +1326,11 @@ impl Browser {
         let Some(entry) = self.passwords.entry(id).cloned() else {
             return;
         };
-        let matching = origin_of(&self.current().url).is_some_and(|(o, _)| o == entry.origin);
+        let matching = origin_of(&self.site_tab().url).is_some_and(|(o, _)| o == entry.origin);
         match op {
             0 => {
                 if matching {
-                    if let Some(view) = &self.current().web {
+                    if let Some(view) = &self.site_tab().web {
                         if fill_tab(view, &entry.username, &entry.password) {
                             self.notify("Данные подставлены");
                         } else {
@@ -1360,7 +1361,7 @@ impl Browser {
             }
             3 => {
                 let is_revealed = self.passwords.revealed == Some(id);
-                let fill_act = if matching && self.current().web.is_some() {
+                let fill_act = if matching && self.site_tab().web.is_some() {
                     A::PasswordEntry(id, 0)
                 } else {
                     A::None

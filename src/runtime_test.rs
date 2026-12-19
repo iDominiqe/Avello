@@ -49,6 +49,7 @@ fn sleep_and_resume() {
         let ready = Arc::new(AtomicBool::new(false));
         let flag = ready.clone();
         let view = WebViewBuilder::new_with_web_context(&mut context)
+            .with_additional_browser_args(WEB_ARGS)
             .with_visible(false)
             .with_browser_extensions_enabled(true)
             .with_initialization_script(include_str!("guard.js"))
@@ -62,6 +63,35 @@ fn sleep_and_resume() {
             .build_as_child(&Host(h))
             .unwrap();
         pump(|| ready.load(Ordering::SeqCst));
+        tools::enable(&view);
+        website_scheme(&view, 0).unwrap();
+        let light = Arc::new(AtomicBool::new(false));
+        let got = light.clone();
+        view.evaluate_script_with_callback(
+            "matchMedia('(prefers-color-scheme: light)').matches",
+            move |s| got.store(s == "true", Ordering::SeqCst),
+        )
+        .unwrap();
+        pump(|| light.load(Ordering::SeqCst));
+        let mut enabled = windows::core::BOOL::default();
+        view.webview()
+            .Settings()
+            .unwrap()
+            .AreDevToolsEnabled(&mut enabled)
+            .unwrap();
+        assert!(enabled.as_bool());
+        tools::request(&view, h);
+        pump(|| {
+            QUEUE.with(|q| match q.borrow_mut().pop_front() {
+                Some(Event::PageCode(data)) => {
+                    let (html, dom) = data.unwrap();
+                    assert!(dom && html.contains("draft"));
+                    tools::verify_search(h, &html);
+                    true
+                }
+                _ => false,
+            })
+        });
         let done = ready.clone();
         ready.store(false, Ordering::SeqCst);
         view.evaluate_script_with_callback(
@@ -159,6 +189,10 @@ fn sleep_and_resume() {
             480,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
+        web::thumbnail(&tab, h);
+        pump(|| {
+            QUEUE.with(|q|matches!(q.borrow_mut().pop_front(),Some(Event::Thumbnail(1,_,web::Thumb(_,w,h))) if w>0 && h>0 && w<=264 && h<=112))
+        });
         passwords::verify(tab.web.as_ref().unwrap(), h, |kind| {
             pump(|| {
                 QUEUE.with(|q| match q.borrow_mut().pop_front() {
@@ -196,13 +230,50 @@ fn sleep_and_resume() {
             r#"{"manifest_version":3,"name":"Avello Test Ext","version":"1.0.0"}"#,
         )
         .unwrap();
-        extensions::verify_runtime(view, h, &ext_dir, |pred| pump(pred));
+        let metadata = ext_dir.join("_metadata");
+        std::fs::create_dir_all(&metadata).unwrap();
+        std::fs::write(metadata.join("test.txt"), "fixture").unwrap();
+        let imported = dir.join("imported-extension");
+        extensions::copy_dir_safe(&ext_dir, &imported).unwrap();
+        assert!(metadata.exists() && !imported.join("_metadata").exists());
+        extensions::verify_runtime(view, h, &imported, |pred| pump(pred));
         assert!(!web::is_muted(view));
         assert!(web::set_muted(view, true));
         assert!(web::is_muted(view));
         assert!(web::set_muted(view, false));
         assert!(!web::is_muted(view));
         find::verify_runtime(view, |flag| pump(|| flag.load(Ordering::SeqCst)));
+        let loaded = ready.clone();
+        ready.store(false, Ordering::SeqCst);
+        view.evaluate_script_with_callback(
+            r#"(()=>{document.body.innerHTML='<main><article style="height:64px"><b>Avello</b><span>Test</span></article></main>'.repeat(10000);
+                document.title='Long feed';window.scrollTo(0,120000);
+                return document.getElementsByTagName('article').length===10000 && scrollY===120000})()"#,
+            move |s|loaded.store(s=="true",Ordering::SeqCst)).unwrap();
+        pump(|| ready.load(Ordering::SeqCst));
+        let scrolled = ready.clone();
+        ready.store(false, Ordering::SeqCst);
+        view.evaluate_script_with_callback(
+            "window.scrollBy({top:2400,behavior:'smooth'});true",
+            move |_| {},
+        )
+        .unwrap();
+        let pending = Arc::new(AtomicBool::new(false));
+        pump(|| {
+            if ready.load(Ordering::SeqCst) {
+                return true;
+            }
+            if !pending.swap(true, Ordering::SeqCst) {
+                let flag = scrolled.clone();
+                let done = pending.clone();
+                view.evaluate_script_with_callback("scrollY >= 122399", move |s| {
+                    flag.store(s == "true", Ordering::SeqCst);
+                    done.store(false, Ordering::SeqCst);
+                })
+                .unwrap();
+            }
+            false
+        });
         drop(tab);
         shield::verify_runtime(&mut context, h, |flag| pump(|| flag.load(Ordering::SeqCst)));
         drop(context);
@@ -210,4 +281,24 @@ fn sleep_and_resume() {
         CoUninitialize();
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+pub fn verify_source(view: &WebView, h: HWND, no_store: bool) {
+    tools::request(view, h);
+    pump(|| {
+        QUEUE.with(|q| match q.borrow_mut().pop_front() {
+            Some(Event::PageCode(data)) => {
+                let (html, dom) = data.unwrap();
+                assert!(html.contains("<title>fixture</title>"));
+                if !no_store || !dom {
+                    assert!(
+                        !dom && html.starts_with("<!doctype html>"),
+                        "dom={dom} {html}"
+                    );
+                }
+                true
+            }
+            _ => false,
+        })
+    });
 }

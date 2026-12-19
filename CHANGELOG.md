@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.0 · Task manager sleep reasons
+
+- The performance manager now explains why each loaded background tab remains active, including visibility, profile mode, downloads, audio, screen capture, pinned tabs, site exceptions and pending sleep checks.
+- Reasons use state already maintained by Avello and do not add WebView2 polling during painting.
+
 ## 1.8.0 · Scrolling and tab switching
 
 - The temporary cover before a WebView's first frame uses the window palette. Newly created views have a separate presentation state, including lazily restored tabs. The cover expires after at most 650 ms of scheduled waiting. Repeated selection does not reset the deadline.

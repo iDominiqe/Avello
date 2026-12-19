@@ -703,6 +703,15 @@ impl Browser {
             } else {
                 vec![]
             };
+            let (task_saves, task_download) = if self.internal_page == 6 {
+                (
+                    self.effective_mode().saves_memory(),
+                    self.downloads.iter().any(|download| download.running)
+                        || web::has_pending_downloads(),
+                )
+            } else {
+                (true, false)
+            };
             let len = if self.internal_page == 12 { 3 } else if self.internal_page == 11 {
                 upd_rows.len()
             } else if self.internal_page == 10 {
@@ -1374,9 +1383,20 @@ impl Browser {
                             c.fill(row, 9, surf)
                         }
                         c.text(R(74, y, 170 + extra, 20), &tab.title, 13, ink, 500, false);
+                        let status = if tab.web.is_some() {
+                            tab.sleep_reason(
+                                j == self.active,
+                                self.split.is_some_and(|pane| pane.has(tab.id)),
+                                self.prefs.protected(&tab.url),
+                                task_saves,
+                                task_download,
+                            )
+                        } else {
+                            tab.state(j == self.active)
+                        };
                         c.text(
                             R(74, y + 19, 170 + extra, 18),
-                            tab.state(j == self.active),
+                            status,
                             12,
                             if tab.asleep { accent } else { dim },
                             400,

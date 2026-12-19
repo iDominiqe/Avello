@@ -1,4 +1,8 @@
-# Avello Native 1.8.0 · Windows x64
+# Avello Native 1.9.0 · Windows x64
+
+### Performance manager
+
+The performance manager now explains why each loaded background tab is staying awake, including audio, screen capture, pinned or protected tabs, active downloads and the selected performance mode. It does not poll WebView2 while drawing the explanation.
 
 ### Scrolling and tabs
 
@@ -29,7 +33,11 @@ Press Ctrl+, and select Appearance to choose one of six palettes. Accent color a
 - Use the Avello menu on a Chrome Web Store or Microsoft Edge Add-ons listing or paste its link under Ctrl+Shift+E. Bare IDs target Chrome. Import supports Default and Profile N directories.
 - Only install trusted extensions. Packages are unpacked for WebView2. Avello does not independently verify CRX signatures. API support and automatic updates are not guaranteed.
 
-## What's new in 1.5.0
+## What's new in 1.9.0
+
+- The performance manager explains why background tabs are staying awake without adding WebView2 calls during painting.
+
+## Earlier performance features
 
 - Switch between tabs with fewer calls to WebView2 and less repainting.
 - Choose Eco, Balanced, Turbo or Gaming mode and set CPU and memory limits.

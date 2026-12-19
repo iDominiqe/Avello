@@ -202,6 +202,43 @@ impl Tab {
             "В фоне"
         }
     }
+
+    pub fn sleep_reason(
+        &self,
+        active: bool,
+        visible_in_split: bool,
+        site_protected: bool,
+        saving_mode: bool,
+        download_running: bool,
+    ) -> &'static str {
+        if active {
+            "Выбрана · не усыпляется"
+        } else if visible_in_split {
+            "Отображается рядом"
+        } else if !saving_mode {
+            "Профиль не усыпляет вкладки"
+        } else if download_running {
+            "Загрузка приостанавливает сон"
+        } else if self.capture {
+            "Защищена · захват экрана"
+        } else if self.busy {
+            "Загружает страницу"
+        } else if self.pinned {
+            "Закреплена · сон отключён"
+        } else if self.pending {
+            "Переходит в сон"
+        } else if site_protected {
+            "Исключение для сайта"
+        } else if self.audible {
+            "Воспроизводит звук"
+        } else if self.asleep {
+            "Спит"
+        } else if self.probe.is_some() {
+            "Проверка активности"
+        } else {
+            "В фоне · ждёт таймер сна"
+        }
+    }
 }
 impl Browser {
     pub fn effective_mode(&self) -> policy::Mode {
@@ -388,6 +425,72 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn task_manager_explains_the_first_sleep_blocker() {
+        let mut tab = Tab::blank(1);
+        assert_eq!(
+            tab.sleep_reason(true, false, false, true, false),
+            "Выбрана · не усыпляется"
+        );
+        assert_eq!(
+            tab.sleep_reason(false, true, false, true, false),
+            "Отображается рядом"
+        );
+        assert_eq!(
+            tab.sleep_reason(false, false, false, false, true),
+            "Профиль не усыпляет вкладки"
+        );
+        assert_eq!(
+            tab.sleep_reason(false, false, false, true, true),
+            "Загрузка приостанавливает сон"
+        );
+
+        tab.capture = true;
+        assert_eq!(
+            tab.sleep_reason(false, false, true, true, false),
+            "Защищена · захват экрана"
+        );
+        tab.capture = false;
+        tab.busy = true;
+        assert_eq!(
+            tab.sleep_reason(false, false, false, true, false),
+            "Загружает страницу"
+        );
+        tab.busy = false;
+        tab.pinned = true;
+        assert_eq!(
+            tab.sleep_reason(false, false, true, true, false),
+            "Закреплена · сон отключён"
+        );
+        tab.pinned = false;
+        tab.pending = true;
+        assert_eq!(
+            tab.sleep_reason(false, false, true, true, false),
+            "Переходит в сон"
+        );
+        tab.pending = false;
+        assert_eq!(
+            tab.sleep_reason(false, false, true, true, false),
+            "Исключение для сайта"
+        );
+        tab.audible = true;
+        assert_eq!(
+            tab.sleep_reason(false, false, false, true, false),
+            "Воспроизводит звук"
+        );
+        tab.audible = false;
+        tab.probe = Some(Instant::now());
+        assert_eq!(
+            tab.sleep_reason(false, false, false, true, false),
+            "Проверка активности"
+        );
+        tab.probe = None;
+        assert_eq!(
+            tab.sleep_reason(false, false, false, true, false),
+            "В фоне · ждёт таймер сна"
+        );
+    }
+
     #[test]
     fn crash_loop_guard() {
         let mut tab = Tab::blank(1);

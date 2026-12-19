@@ -166,7 +166,7 @@ enum A {
     Theme,
     Palette(usize),
     Page(u8),
-    Shield(usize),
+    Shield(shield::Action),
     Password(u8),
     PasswordEntry(u64, u8),
     PasswordOffer(bool),
@@ -1348,7 +1348,6 @@ impl Browser {
                         }
                         t.url = url;
                         if matches!(e, Event::Busy(_, false)) {
-                            self.shield.cosmetic(&self.tabs[i]);
                             self.remember(i);
                             if self.prefs.icons {
                                 web::request_icon(&self.tabs[i], self.h)
@@ -1499,6 +1498,7 @@ impl Browser {
                     self.activate(j);
                 } else if i>0 {self.activate(i-1);}
             }
+            A::Reload if self.internal_page == 7 => self.shield_action(shield::Action::Reload),
             A::Back | A::Forward | A::Reload => {
                 if let Some(v) = &self.current().web {
                     let _ = match a {

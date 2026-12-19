@@ -1,4 +1,4 @@
-# Avello Native 1.6.9 · Windows x64
+# Avello Native 1.7.0 · Windows x64
 
 ### Focus
 
@@ -81,7 +81,8 @@ The CPU and RAM options in Performance control logical processors and committed 
 
 - **🛡️ Avello Shield & YouTube Optimization**
   - Built-in ad & tracker blocker with **Basic** (blocks ads including YouTube ad networks & endpoints), **Balanced** (default, caching EasyList & EasyPrivacy rules locally in `shield-v1.json`), and **Strict** (filters cross-site pings and additional session trackers while allowing unlisted scripts and APIs).
-  - Per-host exceptions, third-party cookie controls (`Network.setCookieControls`), 256-entry domain decision cache per page, and YouTube ad-blocking / `/videoplayback` fast-path on `googlevideo.com`.
+  - Click the shield on a website to see blocked ad requests, trackers and pop-ups. Use **Compatibility** for a broken site, then press F5 to reload the original tab. This setting persists for the exact host. It keeps ad network and automatic pop-up blocking, allows trackers and the IMA player bootstrap script, and disables cosmetic filtering.
+  - Per-host exceptions, third-party cookie controls (`Network.setCookieControls`), 256-entry domain decision cache per page, and scoped playback rules for embedded YouTube videos.
 - **🔐 Password Manager & Autofill**
   - Local credential storage (`vault.dat`) encrypted per Windows user via **Windows DPAPI** (`CryptProtectData` / `CryptUnprotectData`).
   - Non-blocking save/update offer banner, exact `origin` (`scheme://host[:port]`) autofill and multi-account picker, 18-character `BCryptGenRandom` password generator, clipboard copy with 30-second auto-clear, WebView2 general form autofill toggle (`Ctrl+Shift+P`), and RFC 4180 CSV credential import/export (Chrome/Firefox/Bitwarden compatible).

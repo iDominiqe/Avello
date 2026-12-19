@@ -3,6 +3,13 @@
 ## Unreleased
 
 - Added a native focus timer with a compact dial, a title bar countdown and a seven-day chart. Open it from the new tab page or with Ctrl+Shift+F.
+=======
+## 1.7.0 · Avello Shield
+
+- Added an optional compatibility setting for individual hosts. It keeps network ad and automatic pop-up blocking while allowing trackers, banner elements and the IMA player bootstrap script.
+- The shield panel shows separate counters for ads, trackers and pop-ups. F5 and the reload button now return to the originating tab and refresh the site.
+- Narrowed cosmetic rules that could hide content around a player. Added path-specific exceptions for embedded YouTube, media requests and reCAPTCHA.
+- Blocked dedicated ad servers on related publisher domains and additional pop-under scripts. Reduced repeated script injection and URL processing for media requests.
 
 ## 1.6.9 · Tab loading and background work
 

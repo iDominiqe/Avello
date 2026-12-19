@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.9 · Tab loading and background work
+
+- Opening multiple URLs at launch now gives the first tab priority. Avello reduces concurrent background loads when the system or the browser approaches its memory limit. Selecting a queued tab opens it immediately.
+- Sleeping tabs no longer trigger repeated working set trims. Avello checks audio before suspending a tab and before unloading it.
+- Settings reuse the list of options while scrolling and hovering. Palette names Arctic, Volt and Sakura are searchable in Russian.
+- WebView2 preparation can retry after an asynchronous initialization error.
+
 ## 1.6.8 · Anime Room
 
 Added the Sakura palette, pixel clock, pastel shortcut windows and a new optional wallpaper in the GitHub gallery.

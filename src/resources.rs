@@ -180,6 +180,8 @@ impl Tab {
             "Стартовая"
         } else if pages::route(&self.url)!=0 {
             "Внутренняя страница"
+        } else if matches!(self.batch,batch::State::Waiting) {
+            "В очереди"
         } else if self.web.is_none() {
             "Выгружена"
         } else if self.busy {
@@ -294,7 +296,9 @@ impl Browser {
             {
                 continue;
             }
-            if t.audible || !t.silent() {
+            // Audio events keep idle time current. A synchronous COM check is
+            // only required when a tab actually becomes eligible for sleep.
+            if t.audible {
                 t.idle = Instant::now();
                 continue;
             }
@@ -314,14 +318,16 @@ impl Browser {
                         t.probe = None;
                         t.idle = Instant::now();
                     }
-                } else {
+                } else if t.silent() {
                     t.check_sleep(self.h);
+                } else {
+                    t.idle = Instant::now();
                 }
             }
         }
-        if discarded > 0
-            || (pressure == policy::Pressure::Critical && self.tabs.iter().any(|t| t.asleep))
-        {
+        // Gaming mode already trims on entry. An unchanged sleeping tab
+        // must not evict the foreground working set every second.
+        if discarded > 0 {
             trim_working_set();
         }
     }

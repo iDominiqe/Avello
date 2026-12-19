@@ -16,6 +16,7 @@ pub const PAGES: [(&str, &str, &str); 13] = [
     ("avello://updates", "Обновления", "\u{e895}"),
     ("avello://about", "О браузере", "\u{e946}"),
 ];
+pub type Rows = Arc<[(usize, &'static str, String)]>;
 pub const DOWNLOADS: u8 = 4;
 pub const LIBRARY: [u8; 4] = [1, 2, DOWNLOADS, 3];
 pub const TOOLS: [u8; 7] = [6, 7, 8, 9, 10, 11, 12];
@@ -164,7 +165,13 @@ impl Browser {
             44
         }
     }
-    pub fn settings_rows(&self) -> Vec<(usize, &'static str, String)> {
+    pub fn settings_rows(&mut self) -> Rows {
+        if let Some(rows)=&self.settings_cache {return Arc::clone(rows);}
+        let rows:Rows=self.build_settings_rows().into();
+        self.settings_cache=Some(Arc::clone(&rows));
+        rows
+    }
+    fn build_settings_rows(&self) -> Vec<(usize, &'static str, String)> {
         let items = self.options();
         let query = self.settings_query.trim().to_lowercase();
         let mut rows = Vec::new();
@@ -177,7 +184,7 @@ impl Browser {
                     continue;
                 };
                 let alias = match key {
-                    0 => "тема темы палитра графит океан шалфей песок полночь облако",
+                    0 => "тема темы палитра графит океан шалфей песок полночь облако арктика вольт сакура",
                     38 => "блокировка рекламы трекеры cookies ютуб youtube",
                     32 => "cpu ядра",
                     33 => "ram озу оперативная память",

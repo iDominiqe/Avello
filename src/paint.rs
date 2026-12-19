@@ -650,7 +650,7 @@ impl Browser {
             let settings = if self.internal_page == 5 {
                 self.settings_rows()
             } else {
-                vec![]
+                Arc::default()
             };
             let shield = if self.internal_page == 7 {
                 self.shield_rows()

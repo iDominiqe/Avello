@@ -6,7 +6,7 @@ import psutil
 root=pathlib.Path(__file__).resolve().parent
 apps={'Chrome':pathlib.Path(os.environ['ProgramFiles'])/'Google/Chrome/Application/chrome.exe',
       'Edge':pathlib.Path(os.environ['ProgramFiles(x86)'])/'Microsoft/Edge/Application/msedge.exe',
-      'Previous':root/'target/release/v041.exe','Before':root/'target/release/baseline.exe','Avello':root/'target/release/AvelloNative.exe'}
+      'Previous':root/'target/release/v041.exe','Before':pathlib.Path(os.environ.get('AVELLO_BASELINE', root/'Avello-1.6.8-local/AvelloNative.exe')),'Avello':root/'target/release/AvelloNative.exe'}
 page=b"""<!doctype html><meta charset=utf-8><title>Avello benchmark</title>
 <style>body{background:#15223d;color:#fff;font:18px Segoe UI;margin:5%}article{background:#203554;margin:10px;padding:18px;border-radius:12px}</style>
 <h1>Avello / Browser benchmark</h1><div id=feed></div><script>
@@ -15,7 +15,7 @@ feed.innerHTML=Array.from({length:300},(_,i)=>'<article><b>Article '+i+'</b> &nb
 const report=(s)=>navigator.sendBeacon('/'+s+location.pathname);
 report('loaded');
 new PerformanceObserver(l=>{if(l.getEntries().some(e=>e.name==='first-contentful-paint'))report('paint')}).observe({type:'paint',buffered:true});
-document.onvisibilitychange=()=>{let t=Date.now();report(document.hidden?'hidden/'+t:'visible/'+t);if(!document.hidden)requestAnimationFrame(()=>report('frame/'+Date.now()))};
+document.onvisibilitychange=()=>{let t=Date.now();report(document.hidden?'hidden/'+t:'visible/'+t);if(!document.hidden){const start=performance.now();requestAnimationFrame(()=>{report('frame/'+Date.now());report('switch/'+(performance.now()-start).toFixed(2))})}};
 setInterval(()=>{feed.firstChild.dataset.tick=Date.now();report('tick')},2000);
 </script>"""
 events=[]
@@ -59,6 +59,7 @@ def measure(p):
     return dict(rss=ram[0],private=ram[1],cpu=round(cpu/seconds*100/psutil.cpu_count(),3),processes=len(samples[-1]))
 
 def trial(name,n,wait):
+    (root/'target').mkdir(exist_ok=True)
     events.clear()
     server=LabServer(('127.0.0.1',0),Handler)
     threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -76,20 +77,32 @@ def trial(name,n,wait):
         args+=[f'http://127.0.0.1:{server.server_port}/{i}' for i in range(n)]
         start=time.perf_counter()
         proc=psutil.Popen(args,env=env)
+        peak=0
         try:
             def count(key,after=0):
                 return len({path for at,path in events if path.startswith('/'+key+'/') and at>after})
             while time.perf_counter()-start<25 and (count('loaded')<n or not count('paint')):
-                time.sleep(.05)
-            paint=next((round((t-start)*1000) for t,s in events if s.startswith('/paint/')),None)
+                peak=max(peak,sum(v[1] for v in snapshot(proc).values()))
+                time.sleep(.08)
+            peak=max(peak,sum(v[1] for v in snapshot(proc).values()))
             time.sleep(4)
-            result=dict(browser=name,tabs=n,loaded=count('loaded'),paint_ms=paint,**measure(proc))
+            paint=next((round((t-start)*1000) for t,s in events if s.startswith('/paint/')),None)
+            last=max((round((t-start)*1000) for t,s in events if s.startswith('/loaded/')),default=None)
+            result=dict(browser=name,tabs=n,loaded=count('loaded'),paint_ms=paint,last_loaded_ms=last,load_peak_mib=round(peak/1048576,1),**measure(proc))
             print(json.dumps(result),flush=True)
+            if os.environ.get('AVELLO_GPU_SAMPLE'):
+                # Read only metrics attributable to this isolated browser tree.
+                ids=','.join(map(str,snapshot(proc)))
+                cmd=f"$ids=@({ids}); Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine | Where-Object {{$_.Name -match '^pid_(\\d+)_' -and $ids -contains [int]$Matches[1]}} | Measure-Object UtilizationPercentage -Maximum | Select-Object -ExpandProperty Maximum"
+                gpu=subprocess.run(['powershell.exe','-NoProfile','-Command',cmd],capture_output=True,timeout=15)
+                result['gpu_busiest_engine_pct']=int(gpu.stdout.strip()) if gpu.stdout.strip().isdigit() else None
+                print('GPU:',result['gpu_busiest_engine_pct'],flush=True)
             if wait:
                 time.sleep(wait)
                 result['later']=measure(proc)
                 result['later']['timer_tabs']=count('tick',time.perf_counter()-6)
                 print(json.dumps(result),flush=True)
+            result['switch_frame_ms']=[float(path.split('/')[2]) for _,path in events if path.startswith('/switch/')]
             with (root/'target/results.jsonl').open('a') as f: print(json.dumps(result),file=f)
             with (root/'target/events.jsonl').open('a') as f: print(json.dumps([name,n,events]),file=f)
         finally:

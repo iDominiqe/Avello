@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod actions;
+mod batch;
 mod design;
 mod pages;
 mod preview;
@@ -221,7 +222,8 @@ enum Event {
     UpdateResult,
     Act(A),
     Open(String),
-    Background(String),
+    Background(Vec<String>),
+    AdvanceBatch,
     Title(u64, String),
     Source(u64),
     Busy(u64, bool),
@@ -239,7 +241,7 @@ enum Event {
     Capture(u64),
     Checked(u64, Instant, bool),
     RendererExited(u64),
-    EnvReady(ICoreWebView2Environment),
+    EnvReady(Option<ICoreWebView2Environment>),
     Favicon(u64),
     Icon(u64, String, web::Icon,Vec<u8>),
     Audio(u64, bool, bool),
@@ -315,6 +317,7 @@ fn shortcut(key: u32) -> A {
     }
 }
 struct Tab {
+    batch: batch::State,
     source_id:Option<u64>,
     page: shield::State,
     id: u64,
@@ -339,6 +342,7 @@ struct Tab {
 impl Tab {
     fn blank(id: u64) -> Self {
         Self {
+            batch: batch::State::Idle,
             source_id:None,
             page: Default::default(),
             id,
@@ -381,6 +385,7 @@ struct Browser {
     preview: preview::State,
     settings_group:usize,
     settings_query:String,
+    settings_cache:Option<pages::Rows>,
     monitor: resources::Monitor,
     scale: f32,
     w: i32,
@@ -718,11 +723,7 @@ impl Browser {
                 &iopts,
                 &webview2_com::CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
                     move |status, env| {
-                        if status.is_ok() {
-                            if let Some(env) = env {
-                                send(h, Event::EnvReady(env));
-                            }
-                        }
+                        send(h, Event::EnvReady(if status.is_ok() { env } else { None }));
                         Ok(())
                     },
                 )),
@@ -757,6 +758,7 @@ impl Browser {
     }
     fn create_view(&mut self, index: usize, url: String) {
         let h = self.h;
+        self.tabs[index].batch = batch::State::Idle;
         let id = self.tabs[index].id;
         preconnect::warm_dns_on_commit(&url);
         let used_warm_env = self.warm_env.is_some()
@@ -886,7 +888,9 @@ impl Browser {
         {
             t.memory_target(true);
         }
-        if !self.extensions.synced {
+        // All views share one extension profile. Sync on foreground creation;
+        // background members of the same batch would repeat the same request.
+        if index == self.active && !self.extensions.synced {
             if let Some(v) = t.web.as_ref() {
                 let _ = extensions::sync_from_view(v, h);
             }
@@ -915,6 +919,11 @@ impl Browser {
         }
     }
     fn handle(&mut self, e: Event) {
+        // Hover, animation and scrolling only change presentation. All other
+        // events can update the query, preferences, history or device values.
+        if !matches!(e, Event::Hover(..) | Event::Scroll(_) | Event::PreviewTimer) {
+            self.settings_cache = None;
+        }
         if matches!(
             e,
             Event::Act(
@@ -943,6 +952,7 @@ impl Browser {
         match e {
             Event::EnvReady(env) => {
                 self.warming_env = false;
+                let Some(env) = env else { return };
                 if self.warm_env.is_none() {
                     self.warm_env = Some(env);
                     preconnect::record_warm_env(self.first.elapsed());
@@ -1002,18 +1012,8 @@ impl Browser {
             Event::ExtRemoved(id, ok) => self.on_ext_removed(id, ok),
             Event::AutoUpdateCheck => self.start_update_check(false),
             Event::UpdateResult => self.on_update_result(),
-            Event::Background(url) => {
-                self.next += 1;
-                self.tabs.push(Tab {
-                    zoom: self.prefs.zoom,
-                    url: url.clone(),
-                    ..Tab::blank(self.next)
-                });
-                self.create_view(self.tabs.len() - 1, url);
-                self.dirty = true;
-                self.redraw();
-                return;
-            }
+            Event::AdvanceBatch => {self.advance_batch(); return;}
+            Event::Background(urls) => {self.queue_background(urls); return;}
             Event::RendererExited(id) => {
                 let Some(i) = self.tabs.iter().position(|t| t.id == id) else {
                     return;
@@ -1317,6 +1317,7 @@ impl Browser {
                     if let Event::Busy(_, busy) = e {
                         preconnect::record_first_busy(self.first.elapsed(), busy);
                         t.busy = busy;
+                        if !busy { t.batch = batch::State::Idle; }
                         if busy {
                             self.preview.images.retain(|(key, _, _)| *key != id);
                             self.passwords.clear_autofilled(id);
@@ -1360,6 +1361,7 @@ impl Browser {
         self.redraw();
     }
     fn act(&mut self, a: A) {
+        self.settings_cache = None;
         self.clear_preview();
         if let A::Tip(key, index) = a {
             self.tip_key(key, index);
@@ -2056,6 +2058,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 SetCursor(LoadCursorW(null_mut(),if vertical{IDC_SIZENS}else{IDC_SIZEWE}));return 1;
             }
         }
+        WM_TIMER if w == batch::TIMER => {
+            KillTimer(h,w);
+            send(h,Event::AdvanceBatch);
+            return 0;
+        }
         WM_TIMER if w == 8 => {
             KillTimer(h, 8);
             send(h, Event::AutoUpdateCheck);
@@ -2245,7 +2252,7 @@ fn main() {
             font: null_mut(),
             paint_buf: Default::default(),
             motion: Default::default(),
-            settings_group:0,settings_query:String::new(),
+            settings_group:0,settings_query:String::new(),settings_cache:None,
             preview: Default::default(),
             monitor: Default::default(),
             scale: 1.,
@@ -2308,8 +2315,8 @@ fn main() {
         if let Some(first) = urls.next() {
             send(h, Event::Open(first));
         }
-        for url in urls {
-            send(h, Event::Background(url));
+        if urls.peek().is_some() {
+            send(h, Event::Background(urls.collect()));
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

@@ -54,6 +54,8 @@ pub fn write_trace_if_requested() {
 pub struct Config {
     mode: Mode,
     exceptions: HashSet<String>,
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    compatibility: HashSet<String>,
     cookies: bool,
     #[serde(default)]
     youtube_off: bool,
@@ -65,18 +67,34 @@ enum Mode {
     Balanced,
     Strict,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reason {
+    Ad,
+    Tracker,
+    Popup,
+}
+
+// Decisions are host-wide except for strict-mode beacons. Rules tied to a
+// particular path or resource type run before the cache and never populate it.
+type Tiers = [Option<Reason>; 2];
+const PASS: Tiers = [None; 2];
+const AD: Tiers = [Some(Reason::Ad); 2];
+const TRACKER: Tiers = [Some(Reason::Tracker); 2];
+
 #[derive(Default)]
 pub struct Page {
     host: String,
     site_root: String,
     is_youtube: bool,
-    count: u64,
+    ads: u64,
+    trackers: u64,
+    popups: u64,
     domains: HashMap<String, u64>,
     cookie_error: bool,
     generation: u64,
-    decisions: HashMap<Arc<str>, [bool; 3]>,
+    decisions: HashMap<Arc<str>, Tiers>,
     order: VecDeque<Arc<str>>,
-    last: Option<(Arc<str>, [bool; 3])>,
+    last: Option<(Arc<str>, Tiers)>,
 }
 pub type State = Rc<RefCell<Page>>;
 impl Page {
@@ -101,8 +119,15 @@ impl Page {
             self.site_root = root_domain(&self.host).to_owned();
         }
     }
-    fn record(&mut self, name: String) {
-        self.count += 1;
+    fn count(&self) -> u64 {
+        self.ads + self.trackers + self.popups
+    }
+    fn record(&mut self, name: String, reason: Reason) {
+        match reason {
+            Reason::Ad => self.ads += 1,
+            Reason::Tracker => self.trackers += 1,
+            Reason::Popup => self.popups += 1,
+        }
         if self.domains.len() < 100 || self.domains.contains_key(&name) {
             *self.domains.entry(name).or_default() += 1;
         }
@@ -196,9 +221,9 @@ pub struct Rules {
     lists: Lists,
     generation: u64,
 }
-const YOUTUBE: &str = include_str!("youtube.js");
-const STOP: &str =
-    "document.getElementById('avello-youtube-filter')?.dispatchEvent(new Event('avello-stop'))";
+const BANNERS: &str = include_str!("banners.js");
+const WITH_YOUTUBE: &str = concat!(include_str!("banners.js"), "\n", include_str!("youtube.js"));
+const CLEAR: &str = "document.querySelector('style#avello-shield-style')?.remove();document.querySelector('style#avello-youtube-filter')?.remove()";
 fn youtube(host: &str) -> bool {
     host == "youtube.com"
         || host.ends_with(".youtube.com")
@@ -226,13 +251,11 @@ impl Rules {
         yt_active
             && youtube(target)
             && (path.starts_with("/pagead/")
-                || path.starts_with("/ptracking")
-                || path.starts_with("/pcs/activeview")
-                || matches!(
-                    path,
-                    "/api/stats/ads"
-                        | "/api/stats/atr"
-                ))
+                || path == "/ptracking"
+                || path.starts_with("/ptracking/")
+                || path == "/pcs/activeview"
+                || path.starts_with("/pcs/activeview/")
+                || matches!(path, "/api/stats/ads" | "/api/stats/atr"))
     }
     #[cfg(test)]
     fn ad_path(&self, site: &str, target: &str, path: &str) -> bool {
@@ -241,24 +264,58 @@ impl Rules {
     fn enabled(&self, site: &str) -> bool {
         !site.is_empty() && !self.cfg.exceptions.contains(site)
     }
-    fn decision_slot(&self, ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> usize {
-        if self.cfg.mode != Mode::Strict {
-            return 0;
-        }
-        match ctx {
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT
-            | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST => 1,
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => 2,
-            _ => 0,
+    fn styles(&self, site: &str) -> Option<&'static str> {
+        if !self.enabled(site)
+            || self.cfg.compatibility.contains(site)
+            || site == "challenges.cloudflare.com"
+        {
+            None
+        } else if self.yt(site) {
+            Some(WITH_YOUTUBE)
+        } else {
+            Some(BANNERS)
         }
     }
-    fn evaluate_host_tiers(&self, site: &str, site_root: &str, target: &str) -> [bool; 3] {
-        if site == target || site_root == root_domain(target)
-            || target=="challenges.cloudflare.com"
-            || (youtube(site) && (any_host(target,&["googlevideo.com","ytimg.com","ggpht.com","youtube-nocookie.com"])
-                || matches!(target,"youtubei.googleapis.com"|"youtube.googleapis.com"|"accounts.google.com"|"consent.google.com"))) {
-            return [false, false, false];
+    fn evaluate_host_tiers(&self, site: &str, site_root: &str, target: &str) -> Tiers {
+        if site == target || target == "challenges.cloudflare.com" {
+            return PASS;
         }
+        // These specific ad servers can share a registrable domain with the
+        // publisher. Do not apply the downloaded lists to sibling hosts.
+        if site_root == root_domain(target) {
+            return if matches!(
+                target,
+                "an.yandex.ru" | "adservice.google.com" | "ads.yahoo.com"
+            ) {
+                AD
+            } else {
+                PASS
+            };
+        }
+        if youtube(site)
+            && (any_host(
+                target,
+                &[
+                    "googlevideo.com",
+                    "ytimg.com",
+                    "ggpht.com",
+                    "youtube-nocookie.com",
+                ],
+            ) || matches!(
+                target,
+                "youtubei.googleapis.com"
+                    | "youtube.googleapis.com"
+                    | "accounts.google.com"
+                    | "consent.google.com"
+            ))
+        {
+            return PASS;
+        }
+        let mode = if self.cfg.compatibility.contains(site) {
+            Mode::Basic
+        } else {
+            self.cfg.mode
+        };
         let mut suffix = target;
         loop {
             if matches!(
@@ -289,9 +346,9 @@ impl Rules {
                     | "an.yandex.ru"
             ) || self.lists.ads.contains(suffix)
             {
-                return [true, true, true];
+                return AD;
             }
-            if self.cfg.mode != Mode::Basic
+            if mode != Mode::Basic
                 && (matches!(
                     suffix,
                     "google-analytics.com"
@@ -302,50 +359,58 @@ impl Rules {
                         | "scorecardresearch.com"
                 ) || self.lists.tracking.contains(suffix))
             {
-                return [true, true, true];
+                return TRACKER;
             }
             let Some((_, rest)) = suffix.split_once('.') else {
                 break;
             };
             suffix = rest;
         }
-        if self.cfg.mode == Mode::Strict {
+        if mode == Mode::Strict {
             // Restrict tracking beacons without breaking third-party scripts or API calls.
-            let tracking=any_host(target,&["fullstory.com","mouseflow.com","smartlook.com","logrocket.io","sessioncam.com"]);
-            [tracking, tracking, true]
+            let tracking = any_host(
+                target,
+                &[
+                    "fullstory.com",
+                    "mouseflow.com",
+                    "smartlook.com",
+                    "logrocket.io",
+                    "sessioncam.com",
+                ],
+            );
+            [tracking.then_some(Reason::Tracker), Some(Reason::Tracker)]
         } else {
-            [false, false, false]
+            PASS
         }
     }
     // Cache host decisions per page & generation; path rules and exceptions stay live.
-    fn request(
+    fn classify(
         &self,
         pg: &mut Page,
         target: &str,
         path: &str,
         ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
-    ) -> bool {
+    ) -> Option<Reason> {
         if !self.enabled(&pg.host) {
-            return false;
+            return None;
         }
         pg.ensure_site_meta();
-        // This popunder consumes the play click and dereferences a denied popup.
-        // The script rotates paths. Match before the host cache to leave media alone.
         if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT
-            && target == "goatsbat.com"
-            && pg.site_root != target
+            && host_is(target, "goatsbat.com")
+            && pg.site_root != "goatsbat.com"
         {
-            return true;
+            return Some(Reason::Ad);
         }
         if self.ad_path_known(pg.is_youtube && !self.cfg.youtube_off, target, path) {
-            return true;
+            return Some(Reason::Ad);
         }
-        if pg.host == target || target=="challenges.cloudflare.com" {
-            return false;
+        if pg.host == target || target == "challenges.cloudflare.com" {
+            return None;
         }
-        if pg.is_youtube
-            && host_is(target,"googlevideo.com")
-            && path == "/videoplayback"
+        // This also covers players embedded on a different site. Never put a
+        // path exception in the host cache, even on a subsequent cache hit.
+        if path == "/videoplayback"
+            && host_is(target, "googlevideo.com")
             && matches!(
                 ctx,
                 COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA
@@ -353,7 +418,39 @@ impl Rules {
                     | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH
             )
         {
-            return false;
+            return None;
+        }
+        let player_resource = match ctx {
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT => {
+                path.starts_with("/embed/") && youtube(target)
+            }
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => {
+                path.starts_with("/s/player/") && youtube(target)
+            }
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
+            | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH => {
+                matches!(path, "/youtubei/v1/player" | "/api/timedtext") && youtube(target)
+            }
+            _ => false,
+        };
+        if player_resource
+            || (ctx != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING
+                && path.starts_with("/recaptcha/")
+                && matches!(
+                    target,
+                    "www.google.com" | "www.recaptcha.net" | "www.gstatic.com"
+                ))
+        {
+            return None;
+        }
+        // Some embedded players require this SDK to initialize. Only the
+        // bootstrap script is allowed, and only with explicit site opt-in.
+        if target == "imasdk.googleapis.com"
+            && ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT
+            && path == "/js/sdkloader/ima3.js"
+            && self.cfg.compatibility.contains(&pg.host)
+        {
+            return None;
         }
         if pg.generation != self.generation {
             pg.decisions.clear();
@@ -361,7 +458,7 @@ impl Rules {
             pg.last = None;
             pg.generation = self.generation;
         }
-        let slot = self.decision_slot(ctx);
+        let slot = usize::from(ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING);
         if let Some((last_host, hit)) = &pg.last {
             if &**last_host == target {
                 return hit[slot];
@@ -388,12 +485,22 @@ impl Rules {
         hit[slot]
     }
     #[cfg(test)]
+    fn request(
+        &self,
+        pg: &mut Page,
+        target: &str,
+        path: &str,
+        ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    ) -> bool {
+        self.classify(pg, target, path, ctx).is_some()
+    }
+    #[cfg(test)]
     fn block(&self, site: &str, target: &str, context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> bool {
         if !self.enabled(site) {
             return false;
         }
-        let slot = self.decision_slot(context);
-        self.evaluate_host_tiers(site, root_domain(site), target)[slot]
+        let slot = usize::from(context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING);
+        self.evaluate_host_tiers(site, root_domain(site), target)[slot].is_some()
     }
 }
 type Shared = Rc<RefCell<Rules>>;
@@ -437,7 +544,7 @@ impl Engine {
                 ..Default::default()
             })),
             rx,
-            status: "Встроенные + списки",
+            status: "Встроенные правила",
         }
     }
     pub fn poll(&mut self) {
@@ -451,17 +558,15 @@ impl Engine {
     pub fn enabled(&self, t: &Tab) -> bool {
         self.rules.borrow().enabled(&t.page.borrow().host)
     }
-    pub fn cosmetic(&self, t: &Tab) {
+    fn refresh_styles(&self, t: &Tab) {
         if let Some(v) = &t.web {
-            let site = t.page.borrow().host.clone();
-            if youtube(&site) {
-                let _ = v.evaluate_script(if self.rules.borrow().yt(&site) {
-                    YOUTUBE
-                } else {
-                    STOP
-                });
+            let site = t.page.borrow();
+            if site.host.is_empty() {
+                return;
             }
-            let _=v.evaluate_script(if self.enabled(t){r#"(()=>{if(document.head&&!document.getElementById('avello-shield-style')){const s=document.createElement('style');s.id='avello-shield-style';s.textContent='ins.adsbygoogle,[data-ad-slot],iframe[src*="doubleclick.net/"],div[id^="div-gpt-ad-"]{display:none!important}';document.head.appendChild(s)}})()"#}else{"document.querySelector('style#avello-shield-style')?.remove()"});
+            let styles = self.rules.borrow().styles(&site.host);
+            drop(site);
+            let _ = v.evaluate_script(styles.unwrap_or(CLEAR));
         }
     }
 }
@@ -499,13 +604,12 @@ pub fn attach(view: &WebView, h: HWND, page: State, rules: Shared) -> windows::c
         let config = rules.clone();
         wv.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(
             &webview2_com::DOMContentLoadedEventHandler::create(Box::new(move |sender, _| {
-                if config.borrow().yt(&current.borrow().host) {
-                    if let Some(view) = sender {
-                        view.ExecuteScript(
-                            &HSTRING::from(YOUTUBE),
-                            None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
-                        )?;
-                    }
+                let styles = config.borrow().styles(&current.borrow().host);
+                if let (Some(script), Some(view)) = (styles, sender) {
+                    view.ExecuteScript(
+                        &HSTRING::from(script),
+                        None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
+                    )?;
                 }
                 Ok(())
             })),
@@ -522,7 +626,10 @@ pub fn attach(view: &WebView, h: HWND, page: State, rules: Shared) -> windows::c
                     let url = take_pwstr(uri);
                     let mut pg = p.borrow_mut();
                     if !user.as_bool() && r.borrow().enabled(&pg.host) {
-                        pg.record(host(&url).unwrap_or_else(|| "Всплывающее окно".into()))
+                        pg.record(
+                            host(&url).unwrap_or_else(|| "Всплывающее окно".into()),
+                            Reason::Popup,
+                        )
                     } else if allowed(&url) || extensions::is_extension_url(&url) {
                         send(h, Event::Open(url))
                     }
@@ -577,11 +684,8 @@ pub fn attach(view: &WebView, h: HWND, page: State, rules: Shared) -> windows::c
                 }
                 let mut uri = PWSTR::null();
                 req.Uri(&mut uri)?;
-                let mut blocked_host: Option<String> = None;
-                let blocked = with_pwstr(uri, |raw| {
-                    let Some((host_raw, path)) = fast_host_path(raw) else {
-                        return false;
-                    };
+                let blocked = with_request_path(uri, |raw| {
+                    let (host_raw, path) = fast_host_path(raw)?;
                     let mut lower_buf = [0u8; 256];
                     let has_upper = host_raw.bytes().any(|b| b.is_ascii_uppercase());
                     let owned;
@@ -596,13 +700,10 @@ pub fn attach(view: &WebView, h: HWND, page: State, rules: Shared) -> windows::c
                         owned = host_raw.to_ascii_lowercase();
                         &owned
                     };
-                    let deny = r.request(&mut pg, target, path, context);
-                    if deny {
-                        blocked_host = Some(target.to_owned());
-                    }
-                    deny
+                    r.classify(&mut pg, target, path, context)
+                        .map(|reason| (target.to_owned(), reason))
                 });
-                if let Some(host_name) = blocked_host {
+                if let Some((host_name, reason)) = blocked {
                     let res = env.CreateWebResourceResponse(
                         None::<&windows::Win32::System::Com::IStream>,
                         403,
@@ -610,12 +711,11 @@ pub fn attach(view: &WebView, h: HWND, page: State, rules: Shared) -> windows::c
                         w!("Cache-Control: no-store"),
                     )?;
                     a.SetResponse(&res)?;
-                    pg.record(host_name);
+                    pg.record(host_name, reason);
                     if t0.is_some() {
                         TRACE_BLOCKED.fetch_add(1, Ordering::Relaxed);
                     }
                 }
-                let _ = blocked;
                 if let Some(t) = t0 {
                     TRACE_CALLS.fetch_add(1, Ordering::Relaxed);
                     TRACE_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -649,9 +749,18 @@ unsafe fn pwstr_slice<'a>(p: PWSTR) -> &'a [u16] {
     std::slice::from_raw_parts(p.0, len)
 }
 
-unsafe fn with_pwstr<R>(p: PWSTR, f: impl FnOnce(&str) -> R) -> R {
+// Shield never matches the query or fragment. Stop before long signed
+// media parameters instead of transcoding the entire URL for each segment.
+unsafe fn with_request_path<R>(p: PWSTR, f: impl FnOnce(&str) -> R) -> R {
     let _guard = CoTaskGuard(p);
-    let wide = pwstr_slice(p);
+    if p.is_null() {
+        return f("");
+    }
+    let mut len = 0;
+    while !matches!(*p.0.add(len), 0 | 0x3f | 0x23) {
+        len += 1;
+    }
+    let wide = std::slice::from_raw_parts(p.0, len);
     let mut ascii = [0u8; 512];
     if wide.len() <= ascii.len() && wide.iter().all(|&c| c < 0x80) {
         for (dst, &src) in ascii.iter_mut().zip(wide.iter()) {
@@ -675,123 +784,28 @@ unsafe fn is_frame_dest(req: &ICoreWebView2WebResourceRequest) -> bool {
     }
     let _guard = CoTaskGuard(dest);
     let wide = pwstr_slice(dest);
-    wide == [b'i' as u16, b'f' as u16, b'r' as u16, b'a' as u16, b'm' as u16, b'e' as u16]
-        || wide == [b'f' as u16, b'r' as u16, b'a' as u16, b'm' as u16, b'e' as u16]
+    wide == [
+        b'i' as u16,
+        b'f' as u16,
+        b'r' as u16,
+        b'a' as u16,
+        b'm' as u16,
+        b'e' as u16,
+    ] || wide
+        == [
+            b'f' as u16,
+            b'r' as u16,
+            b'a' as u16,
+            b'm' as u16,
+            b'e' as u16,
+        ]
 }
 
-impl Browser {
-    pub fn shield_rows(&self) -> Vec<(String, bool)> {
-        let p = self.site_tab().page.borrow();
-        let cfg = &self.prefs.shield;
-        let mode = match cfg.mode {
-            Mode::Basic => "Базовый",
-            Mode::Balanced => "Сбалансированный",
-            Mode::Strict => "Строгий",
-        };
-        let mut rows = vec![
-            (
-                if p.host.is_empty() {
-                    "Откройте сайт".into()
-                } else {
-                    p.host.clone()
-                },
-                false,
-            ),
-            (
-                if cfg.exceptions.contains(&p.host) {
-                    "Включить на сайте"
-                } else {
-                    "Отключить на сайте"
-                }
-                .into(),
-                !p.host.is_empty(),
-            ),
-            (format!("Режим · {mode}"), true),
-            (
-                if p.cookie_error {
-                    "Сбой настройки cookies"
-                } else if cfg.cookies {
-                    "Сторонние cookies · блок."
-                } else {
-                    "Сторонние cookies · по умолч."
-                }
-                .into(),
-                true,
-            ),
-            ("Обновить страницу".into(), !p.host.is_empty()),
-            (
-                if cfg.youtube_off {
-                    "Фильтр YouTube · выкл."
-                } else {
-                    "Фильтр YouTube · вкл."
-                }
-                .into(),
-                true,
-            ),
-            (
-                format!("{} · {}", self.shield.status, {
-                    let r = self.shield.rules.borrow();
-                    r.lists.ads.len() + r.lists.tracking.len()
-                }),
-                false,
-            ),
-            (format!("Заблокировано · {}", p.count), false),
-        ];
-        let mut hosts: Vec<_> = p.domains.iter().collect();
-        hosts.sort_by_key(|(name, n)| (std::cmp::Reverse(**n), *name));
-        rows.extend(
-            hosts
-                .into_iter()
-                .map(|(name, n)| (format!("{n}   {name}"), false)),
-        );
-        rows
-    }
-    pub fn shield_action(&mut self, i: usize) {
-        let host = self.site_tab().page.borrow().host.clone();
-        let cfg = &mut self.prefs.shield;
-        match i {
-            1 if !host.is_empty() => {
-                if !cfg.exceptions.remove(&host) {
-                    cfg.exceptions.insert(host);
-                }
-            }
-            2 => {
-                cfg.mode = match cfg.mode {
-                    Mode::Basic => Mode::Balanced,
-                    Mode::Balanced => Mode::Strict,
-                    Mode::Strict => Mode::Basic,
-                }
-            }
-            3 => {
-                cfg.cookies = !cfg.cookies;
-                for t in &self.tabs {
-                    if let Some(v) = &t.web {
-                        cookies(v, t.page.clone(), cfg.cookies)
-                    }
-                }
-            }
-            5 => cfg.youtube_off = !cfg.youtube_off,
-            4 => {
-                if let Some(v) = &self.site_tab().web {
-                    let _ = v.reload();
-                }
-                return;
-            }
-            _ => return,
-        }
-        {
-            let mut rules = self.shield.rules.borrow_mut();
-            rules.cfg = cfg.clone();
-            rules.generation += 1;
-        }
-        for t in &self.tabs {
-            self.shield.cosmetic(t)
-        }
-        self.dirty = true;
-        self.save();
-        self.notify("Обновите страницу для применения")
-    }
-}
+mod panel;
+#[cfg(test)]
+mod tests;
+pub use panel::{Action, Row};
+
 #[test]
 #[ignore = "Downloads both public lists"]
 fn live_lists() {
@@ -801,16 +815,20 @@ fn live_lists() {
 
 #[test]
 fn challenge_and_video_compatibility() {
-    let mut r=Rules::default();
-    r.cfg.mode=Mode::Strict;
-    let script=COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT;
+    let mut r = Rules::default();
+    r.cfg.mode = Mode::Strict;
+    let script = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT;
     r.lists.tracking.insert("cloudflare.com".into());
     r.lists.ads.insert("googlevideo.com".into());
-    assert!(!r.block("example.org","challenges.cloudflare.com",script));
-    assert!(!r.block("www.youtube.com","rr2.googlevideo.com",COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH));
-    assert!(r.block("example.org","cdn.fullstory.com",script));
-    assert!(r.block("example.org","doubleclick.net",script));
-    assert!(!r.block("example.org","cdn.shopify.com",script));
+    assert!(!r.block("example.org", "challenges.cloudflare.com", script));
+    assert!(!r.block(
+        "www.youtube.com",
+        "rr2.googlevideo.com",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH
+    ));
+    assert!(r.block("example.org", "cdn.fullstory.com", script));
+    assert!(r.block("example.org", "doubleclick.net", script));
+    assert!(!r.block("example.org", "cdn.shopify.com", script));
 }
 #[test]
 fn decisions() {
@@ -933,7 +951,11 @@ pub fn verify_runtime(
                 } else {
                     ("text/html",format!("<!doctype html><title>fixture</title><script src='http://localhost:{port}/ad.js'></script>"))
                 };
-                let cache = if req.starts_with("GET /1 ") { "private, max-age=60" } else { "no-store" };
+                let cache = if req.starts_with("GET /1 ") {
+                    "private, max-age=60"
+                } else {
+                    "no-store"
+                };
                 let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nCache-Control: {cache}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len());
             });
         }
@@ -974,11 +996,11 @@ pub fn verify_runtime(
         println!(
             "exempt={exempt} {:?} blocked={} hits={} cookie_error={}",
             start.elapsed(),
-            page.borrow().count,
+            page.borrow().count(),
             hits.load(SeqCst),
             page.borrow().cookie_error
         );
-        assert_eq!(page.borrow().count, u64::from(!exempt));
+        assert_eq!(page.borrow().ads, u64::from(!exempt));
         assert_eq!(hits.load(SeqCst), (n + 1) / 2);
     }
     let eval = |script: &str| {
@@ -995,18 +1017,45 @@ pub fn verify_runtime(
         let value = out.lock().unwrap().clone();
         value
     };
+    assert_eq!(
+        eval("!!document.querySelector('style#avello-shield-style')"),
+        "false"
+    );
+    eval(
+        r#"document.body.innerHTML='<div data-ad-slot="test" id="article"><video></video></div><div data-ad-slot="test" id="ad"></div><iframe id="embed" src="about:blank?url=doubleclick.net/"></iframe>'"#,
+    );
+    eval(BANNERS);
+    eval(BANNERS);
+    assert_eq!(
+        eval(
+            r#"document.querySelectorAll('style#avello-shield-style').length===1 &&
+        getComputedStyle(document.querySelector('#article')).display!=='none' &&
+        getComputedStyle(document.querySelector('#embed')).display!=='none' &&
+        getComputedStyle(document.querySelector('#ad')).display==='none'"#
+        ),
+        "true"
+    );
+    eval(CLEAR);
+    assert_eq!(
+        eval("getComputedStyle(document.querySelector('#ad')).display!=='none'"),
+        "true"
+    );
     eval(
         r#"document.body.innerHTML='<ytd-ad-slot-renderer>ad</ytd-ad-slot-renderer><div id="movie_player"><button class="ytp-skip-ad-button">Skip</button></div>';window.clicks=0;document.querySelector("button").onclick=()=>window.clicks++"#,
     );
-    eval(&YOUTUBE.replace("location.hostname", "'www.youtube.com'"));
+    eval(&WITH_YOUTUBE.replace("location.hostname", "'www.youtube.com'"));
     assert_eq!(eval("getComputedStyle(document.querySelector('ytd-ad-slot-renderer')).display==='none' && clicks===0"),"true");
     eval("document.getElementById('movie_player').classList.add('ad-showing')");
     assert_eq!(eval("clicks"), "0");
     eval("document.getElementById('movie_player').remove();document.body.insertAdjacentHTML('beforeend','<div id=movie_player class=ad-showing><button class=ytp-skip-ad-button>Skip</button></div>');document.querySelector('button').onclick=()=>window.clicks++;document.dispatchEvent(new Event('yt-navigate-finish'))");
     assert_eq!(eval("clicks"), "0");
-    eval(STOP);
+    eval(BANNERS);
     assert_eq!(
         eval("getComputedStyle(document.querySelector('ytd-ad-slot-renderer')).display!=='none'"),
+        "true"
+    );
+    assert_eq!(
+        eval("!!document.getElementById('avello-shield-style')"),
         "true"
     );
     if std::env::var_os("AVELLO_LIVE_YOUTUBE").is_some() {
@@ -1018,7 +1067,7 @@ pub fn verify_runtime(
                 .SetIsMuted(true)
                 .unwrap();
         }
-        rules.borrow_mut().cfg.mode=Mode::Strict;
+        rules.borrow_mut().cfg.mode = Mode::Strict;
         rules.borrow_mut().lists = download().unwrap();
         ready.store(false, SeqCst);
         view.load_url("https://www.youtube.com/watch?v=aqz-KE-bpKQ")
@@ -1039,7 +1088,7 @@ pub fn verify_runtime(
             if n % 3 == 0 {
                 println!("video {state} blocked={:?}", page.borrow().domains)
             }
-            if eval("!!document.querySelector('#movie_player:not(.ad-showing) video') && document.querySelector('#movie_player video').currentTime>2 && !!document.getElementById('avello-youtube-filter')")== "true"{assert_eq!(eval("!!document.getElementById('avello-youtube-filter')"),"true");println!("playing {state}");return}
+            if eval("!!document.querySelector('#movie_player:not(.ad-showing) video') && document.querySelector('#movie_player video').currentTime>2 && document.querySelector('#movie_player video').duration>600 && !!document.getElementById('avello-youtube-filter')")== "true"{assert_eq!(eval("!!document.getElementById('avello-youtube-filter')"),"true");println!("playing {state}");return}
         }
         panic!("Live video did not start")
     }
@@ -1049,10 +1098,7 @@ pub fn verify_runtime(
 fn youtube_scope() {
     let mut r = Rules::default();
     let site = "www.youtube.com";
-    for path in [
-        "/api/stats/ads",
-        "/pagead/interaction",
-    ] {
+    for path in ["/api/stats/ads", "/pagead/interaction"] {
         assert!(r.ad_path(site, "youtube.com", path))
     }
     for path in [
@@ -1099,17 +1145,14 @@ fn cached_decisions() {
         assert!(!r.request(&mut p, "a.googlevideo.com", "/videoplayback", xhr));
         assert!(!r.request(&mut p, "a.googlevideo.com", "/other", xhr));
         r.lists.ads.insert("example.org".into());
-        r.generation+=1;
+        r.generation += 1;
         assert!(r.request(
             &mut p,
             "a.googlevideo.com.example.org",
             "/videoplayback",
             xhr
         ));
-        assert_eq!(
-            r.request(&mut p, "www.youtube.com", "/watch", xhr),
-            false
-        );
+        assert_eq!(r.request(&mut p, "www.youtube.com", "/watch", xhr), false);
         assert!(r.request(&mut p, "www.youtube.com", "/pagead/a", xhr));
         // Strict mode must block PING even to same-party companion hosts, while allowing subdomains of the site.
         let ping = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING;
@@ -1168,8 +1211,14 @@ fn decision_cost() {
     let mut strict_rules = Rules::default();
     strict_rules.cfg.mode = Mode::Strict;
     for i in 0..1000 {
-        strict_rules.lists.ads.insert(format!("ad{i}.tracker.example"));
-        strict_rules.lists.tracking.insert(format!("trk{i}.metrics.example"));
+        strict_rules
+            .lists
+            .ads
+            .insert(format!("ad{i}.tracker.example"));
+        strict_rules
+            .lists
+            .tracking
+            .insert(format!("trk{i}.metrics.example"));
     }
     pg = Page::from_host("github.com".into(), false);
     for cached in [false, true] {
@@ -1197,7 +1246,10 @@ fn decision_cost() {
         }
         // Two known ad/tracking hosts per iteration. Unknown CDN scripts are allowed.
         assert_eq!(blocked, 40000);
-        println!("100k strict decisions cached={cached} {:?}", start.elapsed());
+        println!(
+            "100k strict decisions cached={cached} {:?}",
+            start.elapsed()
+        );
     }
 }
 
@@ -1207,7 +1259,12 @@ fn player_popunder_is_not_a_media_rule() {
     let mut pg = Page::from_host("movie.example".into(), false);
     let script = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT;
     let (host, path) = fast_host_path("https://goatsbat.com/strong/strong.js?v=1").unwrap();
-    assert!(!r.request(&mut pg, host, "/film.mp4", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA));
+    assert!(!r.request(
+        &mut pg,
+        host,
+        "/film.mp4",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA
+    ));
     assert!(r.request(&mut pg, host, "/surface/money.js", script));
     assert!(r.request(&mut pg, host, path, script));
     assert!(!r.request(&mut pg, host, path, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA));

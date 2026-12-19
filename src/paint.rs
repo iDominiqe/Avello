@@ -1267,20 +1267,47 @@ impl Browser {
                     continue;
                 }
                 if self.internal_page == 7 {
-                    let (label, click) = &shield[i];
-                    let a = A::Shield(i);
-                    if *click {
-                        c.hit(row, a);
-                        c.fill(row, 10, if self.hover == a { surf } else { field });
+                    use shield::Row;
+                    let width = row.2;
+                    match &shield[i] {
+                        Row::Site(host, count) => {
+                            c.fill(row, 10, mix(field, accent, 0.10));
+                            c.icon(R(70, y, 28, 39), "\u{e83d}", 16, accent);
+                            c.text(R(104, y, width-212, 39), host, 14, ink, 600, false);
+                            c.text(R(row.0+width-168, y, 160, 39), &format!("Заблокировано · {count}"), 12, accent, 600, true);
+                        }
+                        Row::Totals(totals) => {
+                            let col = (width-12)/3;
+                            for (j, label) in ["Реклама", "Трекеры", "Окна"].iter().enumerate() {
+                                let x = row.0 + (col+6)*j as i32;
+                                c.fill(R(x, y, col, 39), 10, field);
+                                c.text(R(x+12, y, col-76, 39), label, 12, dim, 500, false);
+                                c.text(R(x+col-66, y, 60, 39), &totals[j].to_string(), 15, ink, 600, true);
+                            }
+                        }
+                        Row::Control(action, glyph, label, hint, value) => {
+                            let a = A::Shield(*action);
+                            c.hit(row, a);
+                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.icon(R(70, y, 28, 39), glyph, 14, accent);
+                            let control_w = if value.len() > 10 { 160 } else { 66 };
+                            let text_w = width - 56 - control_w;
+                            c.text(R(104,y,text_w,if hint.is_empty(){39}else{21}),label,13,ink,500,false);
+                            if !hint.is_empty() {
+                                c.text(R(104,y+19,text_w,18),hint,11,dim,400,false);
+                            }
+                            let pill = R(row.0+width-control_w-8, y+6, control_w, 27);
+                            c.fill(pill, 8, mix(field, accent, 0.10));
+                            c.text(pill, value, 12, accent, 600, true);
+                        }
+                        Row::Section(label) => {
+                            c.text(R(74, y, width-18, 39),label,13,dim,600,false);
+                        }
+                        Row::Domain(name, count) => {
+                            c.text(R(74, y, width-90, 39),name,13,ink,500,false);
+                            c.text(R(row.0+width-76, y, 68, 39), &count.to_string(), 13, accent, 600,true);
+                        }
                     }
-                    c.text(
-                        R(74, y, 208 + extra, 39),
-                        label,
-                        13,
-                        if *click { accent } else { ink },
-                        500,
-                        false,
-                    );
                     continue;
                 }
                 if self.internal_page == 6 {

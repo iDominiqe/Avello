@@ -17,5 +17,4 @@
         '#masthead-ad', '#player-ads'
     ].join(',') + '{display:none!important}';
     (document.head || document.documentElement).appendChild(style);
-    style.addEventListener('avello-stop', () => style.remove(), {once:true});
 })();

@@ -123,6 +123,8 @@ mod cyber;
 mod anime;
 #[path="focus_paint.rs"]
 mod focus_paint;
+#[path="studio_paint.rs"]
+mod studio_paint;
 struct Canvas {
     cyber:bool,
     dc: HDC,
@@ -480,7 +482,7 @@ impl Browser {
         {
             let room = w - 266;
             let count = self.tabs.len() as i32;
-            let tw = (room / count).clamp(90, 210);
+            let tw = (room / count).clamp(80, 210);
             let slots = (room / tw).max(1) as usize;
             let start = (self.active + 1).saturating_sub(slots);
             let mut active_x = None;
@@ -544,7 +546,7 @@ impl Browser {
                 let has_audio = t.audible || t.muted;
                 c.text(
                     R(x + 28, 4, tw - if has_audio { 80 } else { 56 }, 28),
-                    if self.focus.tab == Some(t.id) && t.url.is_empty() { "Фокус" } else { &t.title },
+                    if self.studio.open==Some(t.id)&&t.url.is_empty(){"Студия"}else if self.focus.tab == Some(t.id) && t.url.is_empty() { "Фокус" } else { &t.title },
                     12,
                     if active { ink } else { dim },
                     if active { 600 } else { 400 },
@@ -1728,6 +1730,9 @@ impl Browser {
                 }else if self.prefs.wallpaper==start::CUSTOM{
                   if let Some(pixels)=start::read(){self.scene=pixels}
                   else{self.prefs.wallpaper=start::PLAIN;self.notify("Фон недоступен")}
+                }else if let Some((_,pic,_))=studio::ART.get(self.prefs.wallpaper.wrapping_sub(studio::FIRST)){
+                    if let Some(pixels)=start::embedded(pic,landscape::W,landscape::H){self.scene=pixels}
+                    else{self.prefs.wallpaper=start::PLAIN;self.notify("Фон недоступен")}
                 }else{self.scene=landscape::wallpaper(self.prefs.wallpaper)}
                 if !self.scene.is_empty(){
                     self.scene=start::effects(std::mem::take(&mut self.scene),&self.prefs);
@@ -1751,6 +1756,17 @@ impl Browser {
                 c.fill(grip,2,if hot{accent}else{dim});
                 let active=if self.current().id==p.ids[0]{a}else{b};
                 c.fill(R(active.0,active.1-1,active.2,1),0,accent);
+            }
+        }
+        if self.prefs.studio.rail {
+            if self.prefs.icons {self.studio.icons.load(&self.prefs.studio.pins);}
+            self.draw_rail(&mut c);
+            if self.message.is_empty() {
+                if let Some(label)=self.rail_hint(c.hover){
+                    let r=R(w/2-150,4,300,30);
+                    c.card(r,10,field,mix(surf,accent,0.4));
+                    c.text(R(r.0+8,4,284,30),label,13,ink,600,true);
+                }
             }
         }
         if !self.message.is_empty() {
@@ -1858,12 +1874,18 @@ impl Browser {
                 SRCCOPY,
             );
         }
+        if self.in_studio() {
+            self.studio_panel(c);
+            SelectClipRgn(c.dc,null_mut());
+            return;
+        }
         if self.in_focus() {
             self.focus_panel(c);
             SelectClipRgn(c.dc,null_mut());
             return;
         }
         self.focus_entry(c);
+        self.studio_entry(c);
         if cyber {
             self.cyber_home(c);
             SelectClipRgn(c.dc,null_mut());
@@ -1909,7 +1931,7 @@ impl Browser {
         let cols=((pw-32)/86).clamp(2,6);
         let R(_,cy,span,_)=self.search_box();
         let room=self.prefs.palette==design::ROOM;
-        if room {c.room_clock(mid,cy,&now,&date);}else{
+        if self.prefs.studio.clock!=0 {self.clock_widget(c,mid,cy,&now,&date)}else if room {c.room_clock(mid,cy,&now,&date);}else{
         c.text(
             R(mid - 200, cy - 165, 400, 108),
             &format!("{:02}:{:02}", now.wHour, now.wMinute),
@@ -1944,6 +1966,7 @@ impl Browser {
         );
         }
         let search = R(mid - span / 2, cy, span, 58);
+        if self.prefs.studio.game {c.fill(R(search.0-4,cy-4,span+8,66),28,c.accent);}
         c.hit(search, A::HomeSearch);
         if room {c.room_search(search,self.home_input);}else{
         c.fill(R(search.0 - 2, cy - 2, span + 4, 62), 26, 0x162038);
@@ -1989,12 +2012,8 @@ impl Browser {
                 let yy=cy+82+row*94-if hover{3}else{0};
                 c.hit(R(xx-step/2,cy+73+row*94,step,89),a);
                 let (label,letter,color)=if let Some(t)=tile{
-                   let mut mark=t.title.chars().next().unwrap_or('?').to_uppercase().to_string();
-                   let mut color=0x395686;
-                   if let Some(j)=LINKS.iter().position(|(_,url,_)|*url==t.url){
-                     mark=["G","▶","GH","P","W"][j].into();color=LINKS[j].2;
-                   }
-                   (t.title.as_str(),mark,color)
+                   let color=LINKS.iter().find(|(_,url,_)|*url==t.url).map_or(0x395686,|l|l.2);
+                   (t.title.as_str(),start::monogram(t),color)
                 }else{("Добавить","＋".into(),0x384969)};
                 let source=self.tile_drag.is_some_and(|(from,_,_)|from==index);
                 if source || (tile.is_some() && self.tile_drag.is_some() && hover) {

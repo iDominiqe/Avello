@@ -3,7 +3,9 @@
 ## Unreleased
 
 - Added a native focus timer with a compact dial, a title bar countdown and a seven-day chart. Open it from the new tab page or with Ctrl+Shift+F.
-=======
+- Added Avello Studio with seven offline landscapes, four clock layouts, a local note and separate standard and Game appearances.
+- Added a draggable site rail and named tab collections that restore missing sites on demand.
+
 ## 1.7.0 · Avello Shield
 
 - Added an optional compatibility setting for individual hosts. It keeps network ad and automatic pop-up blocking while allowing trackers, banner elements and the IMA player bootstrap script.

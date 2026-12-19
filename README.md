@@ -1,5 +1,13 @@
 # Avello Native 1.7.0 · Windows x64
 
+### Studio and tab collections
+
+Open Studio with **Ctrl+Shift+A**. Choose a landscape, accent, clock layout and optional one-line note. Save an empty note to remove it. Press Esc to return. **Ctrl+Shift+G** switches between two independent appearances, including palette, wallpaper, dimming, blur and clock. Performance settings stay separate. Imported Arctic and Volt themes retain their custom clock.
+
+Toggle the site rail with **Ctrl+Shift+X**. Pin sites from a tab or shortcut context menu, drag to reorder, middle-click for a fresh tab or right-click to edit. A regular click reuses an exact URL match.
+
+Use the library icon on the rail to save up to 20 named collections of 100 HTTP(S) addresses each. Restoring adds only missing tabs and loads pages on selection. Complete URLs including query strings and the note are saved locally in the profile. Avoid saving secrets.
+
 ### Focus
 
 Click **Фокус** on a new tab or press **Ctrl+Shift+F** on a website. Choose 15, 25 or 50 minutes of work or a five-minute break. Space starts or pauses the timer. Add five minutes at a time up to 90 minutes. Click the dial to hide the statistics and controls for choosing a duration.

@@ -174,6 +174,7 @@ impl Browser {
         }
         if cmd == Command::Show {
             self.launching = false;
+            self.studio.open = None;
             self.focus.day = None;
             self.focus.source = None;
             if !self.current().url.is_empty() || self.current().web.is_some() {

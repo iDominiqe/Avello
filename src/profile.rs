@@ -9,7 +9,7 @@ pub struct Saved {
     pub pinned: bool,
     pub zoom: i32,
 }
-fn safe_url(s: &str) -> bool {
+pub(super) fn safe_url(s: &str) -> bool {
     allowed(s)
         && url::Url::parse(s).is_ok_and(|u| u.username().is_empty() && u.password().is_none())
 }
@@ -52,6 +52,7 @@ impl Saved {
 #[serde(default)]
 pub struct Prefs {
     pub focus: focus::History,
+    pub studio: studio::Config,
     pub shield: shield::Config,
     pub passwords: bool,
     pub forms: bool,
@@ -139,6 +140,7 @@ impl Default for Prefs {
             blur_radius: 0,
             resource_widget: false,
             focus: focus::History::default(),
+            studio: studio::Config::default(),
             gaming: false,
             tiles: start::defaults(),
             cpu_count: 0,
@@ -194,7 +196,8 @@ impl Profile {
         data.prefs.palette=design::theme_index(&data.prefs);
         data.prefs.light=design::THEMES[data.prefs.palette].6;
         data.prefs.accent %= design::ACCENTS;
-        if data.prefs.wallpaper > themes::IMPORTED || (data.prefs.wallpaper==themes::IMPORTED && !themes::valid_id(&data.prefs.theme_id)) {
+        data.prefs.studio.validate();
+        if data.prefs.wallpaper > studio::LAST || (data.prefs.wallpaper==themes::IMPORTED && !themes::valid_id(&data.prefs.theme_id)) {
             data.prefs.wallpaper = 0
         }
         data.prefs.dim_percent = data.prefs.dim_percent.min(75);

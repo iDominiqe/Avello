@@ -56,6 +56,7 @@ impl Browser {
                         },
                         A::Pin(i),
                     ),
+                    ("На боковую панель",if allowed(&t.url){A::Studio(studio::Cmd::Tab(i))}else{A::None}),
                     ("Дублировать", A::Duplicate(i)),
                     (if self.split.is_some(){"Завершить разделение"}else{"Открыть рядом"},A::Split(Some(i))),
                     ("Копировать чистую ссылку",if allowed(&t.url){A::CopyClean(i)}else{A::None}),
@@ -114,6 +115,10 @@ impl Browser {
                 self.h,
                 &[
                     ("Новая вкладка\tCtrl+T", A::New),
+                    ("Студия Avello\tCtrl+Shift+A", A::Studio(studio::Cmd::Show)),
+                    ("Боковая панель\tCtrl+Shift+X", A::Studio(studio::Cmd::Rail)),
+                    ("Наборы вкладок…", A::Studio(studio::Cmd::Sets)),
+                    ("Оформление Game\tCtrl+Shift+G", A::Studio(studio::Cmd::Game)),
                     ("Вернуть закрытую\tCtrl+Shift+T", undo),
                     ("", A::None),
                     ("Закладки\tCtrl+Shift+B", A::Page(1)),
@@ -231,10 +236,14 @@ impl Browser {
             (38, "Avello Shield", "Открыть".into()),
             (41, "Оформление сайтов",["Светлое","Системное","Тёмное"][self.prefs.site_scheme as usize%3].into()),
             (40, "Галерея тем","Открыть".into()),
+            (42, "Студия Avello", "Открыть".into()),
+            (43, "Боковая панель", if self.prefs.studio.rail{"Вкл."}else{"Выкл."}.into()),
+            (44, "Оформление Game", if self.prefs.studio.game{"Вкл."}else{"Выкл."}.into()),
             (39, "Диспетчер задач", "Открыть".into()),
         ]
     }
     pub fn option(&mut self, j: usize) {
+        if (42..=44).contains(&j){return self.studio_action([studio::Cmd::Show,studio::Cmd::Rail,studio::Cmd::Game][j-42])}
         let p = &mut self.prefs;
         match j {
             41=>{

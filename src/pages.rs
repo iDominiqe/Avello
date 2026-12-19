@@ -30,7 +30,7 @@ pub const GROUPS: [(&str, &str, &[usize]); 5] = [
     (
         "Внешний вид",
         "\u{e790}",
-        &[40, 0, 41, 9, 10, 11, 5, 22, 29],
+        &[42, 43, 44, 40, 0, 41, 9, 10, 11, 5, 22, 29],
     ),
     ("Новая вкладка", "\u{e710}", &[12, 36, 37, 4, 31, 34]),
     (
@@ -74,6 +74,7 @@ pub fn content(R(x, y, w, h): R) -> R {
 impl Browser {
     pub fn geometry(&self) -> Layout {
         let mut page = R(6, 76, (self.w - 12).max(1), (self.hgt - 82).max(1));
+        if self.prefs.studio.rail { page.0+=50; page.2=(page.2-50).max(1); }
         if self.has_password_offer() || self.has_update_banner() {
             page.1 += 44;
             page.3 = (page.3 - 44).max(1);
@@ -254,7 +255,7 @@ mod tests {
         ids.sort_unstable();
         assert_eq!(
             ids,
-            (0..42)
+            (0..45)
                 .filter(|i| !matches!(i, 17..=21 | 23))
                 .collect::<Vec<_>>()
         );
@@ -295,6 +296,9 @@ mod tests {
 
 pub fn hint(key: usize) -> &'static str {
     match key {
+        42 => "Пейзажи, виджеты и цвета · Ctrl+Shift+A",
+        43 => "Закреплённые сайты · Ctrl+Shift+X",
+        44 => "Отдельное оформление без изменения лимитов · Ctrl+Shift+G",
         41 => "Предпочтение для сайтов с поддержкой смены темы",
         40 => "Пейзажи, готовые стили и импорт с GitHub",
         0 => "Выберите палитру окна и вкладок",

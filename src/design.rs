@@ -45,20 +45,24 @@ impl Colors {
         }
     }
 }
-pub fn colors(p: &Prefs) -> Colors {
-    let (_,base,field,ink,dim,surface,light)=THEMES[theme_index(p)];
+pub fn accent(p:&Prefs, index:usize)->u32{
+    let light=THEMES[theme_index(p)].6;
     let accents=if light {
         [0x00645e, 0x633caa, 0x155796, 0x933818, 0x0a693f, 0xa52759, 0xc43809]
     }else{
         [0x78ead5, 0xc6a7ff, 0x80caff, 0xffb493, 0x5eeea0, 0xff9bc2, 0xf4fa24]
     };
+    if p.palette==ROOM && index==5 {0xb32678}else{accents[index % ACCENTS]}
+}
+pub fn colors(p: &Prefs) -> Colors {
+    let (_,base,field,ink,dim,surface,_)=THEMES[theme_index(p)];
     Colors {
         base,
         field,
         ink,
         dim,
         surface,
-        accent: if p.palette==ROOM && p.accent==5 {0xb32678}else{accents[p.accent % ACCENTS]},
+        accent: accent(p,p.accent),
     }
 }
 pub unsafe fn apply_dwm(h: HWND, light: bool, border_rgb: u32) {

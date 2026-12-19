@@ -803,7 +803,7 @@ fn pick_archive(parent: HWND) -> Option<PathBuf> {
 }
 
 struct StoreDlgState {
-    theme: bool,
+    free_text: bool,
     title_edit:HWND,
     tile:Option<start::Tile>,
     bg: HBRUSH,
@@ -863,7 +863,7 @@ unsafe extern "system" fn store_dlg_proc(h: HWND, m: u32, w: usize, l: isize) ->
                       MessageBoxW(h,wide("Введите адрес сайта HTTP или HTTPS без логина и пароля.").as_ptr(),wide("Ярлык").as_ptr(),MB_OK|MB_ICONWARNING);
                       SetFocus(st.edit);
                     }
-                }else if st.theme || store_item(&text).is_some() {
+                }else if st.free_text || store_item(&text).is_some() {
                     st.result = Some(text.to_owned());
                     st.done = true;
                 } else {
@@ -893,15 +893,18 @@ unsafe extern "system" fn store_dlg_proc(h: HWND, m: u32, w: usize, l: isize) ->
 }
 
 fn prompt_store_input(parent: HWND, prefs: &Prefs, initial: Option<&str>) -> Option<String> {
-    input_dialog(parent,prefs,initial,None,false)?.0
+    input_dialog(parent,prefs,initial,None,false,None)?.0
 }
 pub fn prompt_tile(parent:HWND,prefs:&Prefs,initial:Option<&start::Tile>,active:Option<&str>)->Option<start::Tile>{
- input_dialog(parent,prefs,initial.map(|t|t.url.as_str()).or(active),Some(initial.map_or("",|t|t.title.as_str())),false)?.1
+ input_dialog(parent,prefs,initial.map(|t|t.url.as_str()).or(active),Some(initial.map_or("",|t|t.title.as_str())),false,None)?.1
 }
 pub fn theme_link(parent:HWND,prefs:&Prefs,initial:Option<&str>)->Option<String>{
-    input_dialog(parent,prefs,initial,None,true)?.0
+    input_dialog(parent,prefs,initial,None,true,None)?.0
 }
-fn input_dialog(parent:HWND,prefs:&Prefs,initial:Option<&str>,title:Option<&str>,theme:bool)->Option<(Option<String>,Option<start::Tile>)>{
+pub fn prompt_text(parent:HWND,prefs:&Prefs,label:&str,value:&str)->Option<String>{
+    input_dialog(parent,prefs,Some(value),None,false,Some(label))?.0
+}
+fn input_dialog(parent:HWND,prefs:&Prefs,initial:Option<&str>,title:Option<&str>,theme:bool,label:Option<&str>)->Option<(Option<String>,Option<start::Tile>)>{
     let shortcut=title.is_some();
     static CLASS_ONCE: Once = Once::new();
     let cls = wide("AvelloExtStoreDialog");
@@ -921,7 +924,7 @@ fn input_dialog(parent:HWND,prefs:&Prefs,initial:Option<&str>,title:Option<&str>
         let px = |v: i32| (v as f32 * dpi).round() as i32;
         let c = design::colors(prefs);
         let mut st = StoreDlgState {
-            theme,
+            free_text:theme || label.is_some(),
             title_edit:null_mut(),tile:None,
             bg: CreateSolidBrush(rgb(c.base)),
             field_bg: CreateSolidBrush(rgb(c.field)),
@@ -942,7 +945,7 @@ fn input_dialog(parent:HWND,prefs:&Prefs,initial:Option<&str>,title:Option<&str>
         let dlg = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             cls.as_ptr(),
-            wide(if theme{"Avello · Тема с GitHub"}else if shortcut{"Avello · Ярлык"}else{"Avello · Установка расширения"}).as_ptr(),
+            wide(if label.is_some(){"Avello · Студия"}else if theme{"Avello · Тема с GitHub"}else if shortcut{"Avello · Ярлык"}else{"Avello · Установка расширения"}).as_ptr(),
             WS_POPUP | WS_CAPTION | WS_SYSMENU,
             x,
             y,
@@ -988,7 +991,7 @@ fn input_dialog(parent:HWND,prefs:&Prefs,initial:Option<&str>,title:Option<&str>
 
         add_ctrl(
             "STATIC",
-            if theme{"Ссылка GitHub на файл темы .json"}else if shortcut{"Адрес сайта"}else{"Ссылка Chrome / Edge или ID Chrome"},
+            if let Some(text)=label{text}else if theme{"Ссылка GitHub на файл темы .json"}else if shortcut{"Адрес сайта"}else{"Ссылка Chrome / Edge или ID Chrome"},
             0,
             20,
             14,
@@ -1006,6 +1009,7 @@ fn input_dialog(parent:HWND,prefs:&Prefs,initial:Option<&str>,title:Option<&str>
             26,
             101,
         );
+        if label.is_some(){SendMessageW(st.edit,EM_SETLIMITTEXT,96,0);}
         if let Some(value)=title{
           add_ctrl("STATIC","Название · можно оставить пустым",0,20,75,390,20,0);
           st.title_edit=add_ctrl("EDIT",value,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL as u32,20,100,384,26,102);
@@ -1014,7 +1018,7 @@ fn input_dialog(parent:HWND,prefs:&Prefs,initial:Option<&str>,title:Option<&str>
         }
         add_ctrl(
             "BUTTON",
-            if theme{"Просмотр"}else if shortcut{"Сохранить"}else{"Установить"},
+            if theme{"Просмотр"}else if shortcut || label.is_some(){"Сохранить"}else{"Установить"},
             WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
             208,
             if shortcut{143}else{84},

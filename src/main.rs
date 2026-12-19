@@ -8,6 +8,7 @@ mod downloads;
 mod extensions;
 mod find;
 mod focus;
+mod studio;
 mod first_frame;
 mod google;
 mod passwords;
@@ -156,6 +157,7 @@ enum A {
     Focus,
     HomeSearch,
     Timer(focus::Command),
+    Studio(studio::Cmd),
     MoreTools,
     Tip(u32, Option<usize>),
     Enter,
@@ -288,6 +290,9 @@ fn shortcut(key: u32) -> A {
             66 if shift => A::Page(1),
             89 if shift => A::Page(3),
             76 => A::Focus,
+            71 if shift && !alt => A::Studio(studio::Cmd::Game),
+            88 if shift && !alt => A::Studio(studio::Cmd::Rail),
+            65 if shift && !alt => A::Studio(studio::Cmd::Show),
             70 if shift && !alt => A::Timer(focus::Command::Show),
             70 if !shift => A::Find(3),
             84 if shift => A::Undo,
@@ -377,6 +382,7 @@ struct Browser {
     edit: HWND,
     home_input: bool,
     focus: focus::Timer,
+    studio: studio::State,
     theme_job: Option<themes::Job>,
     child_state: [Option<(bool, R)>; 3],
     shown_id: u64,
@@ -462,7 +468,7 @@ impl Browser {
         }
         let room = (self.w - 266).max(100);
         let count = self.tabs.len() as i32;
-        let tw = (room / count).clamp(90, 210);
+        let tw = (room / count).clamp(80, 210);
         let slots = (room / tw).max(1) as usize;
         let start = (self.active + 1).saturating_sub(slots);
         108 + (index as i32 - start as i32) * tw
@@ -747,6 +753,7 @@ impl Browser {
         if !navigable(&url) {
             return;
         }
+        if self.in_studio() { self.studio.open = None; }
         if self.in_focus() { self.focus.tab = None; }
         unsafe {
             SetFocus(self.h);
@@ -936,6 +943,7 @@ impl Browser {
                     | A::New
                     | A::Close(_)
                     | A::Pin(_)
+                    | A::Studio(studio::Cmd::Pin(_) | studio::Cmd::Fresh(_))
                     | A::Duplicate(_)
                     | A::Undo
                     | A::Cycle(_)
@@ -1135,6 +1143,7 @@ impl Browser {
                 if self.prefs.icons {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id && t.url == url) {
                         self.tile_icons.remember(&self.prefs.tiles,&url,&png);
+                        self.studio.icons.remember(&self.prefs.studio.pins,&url,&png);
                         t.icon = Some(icon)
                     }
                 }
@@ -1379,6 +1388,7 @@ impl Browser {
         self.hide_popup();
         let i = self.active;
         match a {
+            A::Studio(cmd) => self.studio_action(cmd),
             A::Timer(cmd) => self.focus_action(cmd),
             A::Protect(j) => {
                 if let Some(host) = self.tabs.get(j).and_then(|t| policy::host(&t.url)) {
@@ -1900,6 +1910,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             }
         }
         WM_RBUTTONUP => {
+            if let Some(A::Studio(studio::Cmd::Pin(i)))=APP.with(|a|a.try_borrow().ok().and_then(|b|b.as_ref().map(|b|b.at(x,y)))){
+                send(h,Event::Act(A::Studio(studio::Cmd::Menu(i))));return 0
+            }
             if APP.with(|a| a.try_borrow().ok().is_some_and(|b|b.as_ref().is_some_and(|b|b.at(x,y)==A::Divider))){
                 send(h,Event::Act(A::PairMenu));return 0;
             }
@@ -1925,6 +1938,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 let b = app.as_mut()?;
                 if let Some(p)=b.split.as_mut().filter(|p|p.dragging){
                     p.dragging=false;b.redraw();return Some(A::None)
+                }
+                if let Some((from,sx,sy))=b.studio.drag.take(){
+                    let target=b.at(x,y);
+                    if target==A::Studio(studio::Cmd::Pin(from)) && (x-sx).abs()+(y-sy).abs()<=b.px(6){
+                        return Some(target)
+                    }
+                    if let A::Studio(studio::Cmd::Pin(to))=target{
+                        if start::reorder(&mut b.prefs.studio.pins,from,to){b.dirty=true;b.save();}
+                    }
+                    b.redraw();
+                    return Some(A::None)
                 }
                 if let Some((from,sx,sy))=b.tile_drag.take(){
                     let target=b.at(x,y);
@@ -1971,6 +1995,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                     if let Some(b) = b.as_mut() {
                         b.drag = None;
                         if let Some(p)=b.split.as_mut(){p.dragging=false;}
+                        b.studio.drag=None;
                         if b.tile_drag.take().is_some(){b.redraw();}
                     }
                 }
@@ -1984,6 +2009,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                     .unwrap_or_default()
             });
             if m == WM_MBUTTONDOWN {
+                if let A::Studio(studio::Cmd::Pin(i))=a{send(h,Event::Act(A::Studio(studio::Cmd::Fresh(i))));return 0}
                 if let A::Select(i) = a {
                     send(h, Event::Act(A::Close(i)));
                 }
@@ -1992,6 +2018,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 if a==A::Divider{
                     SetCapture(h);
                     APP.with(|app|if let Some(p)=app.borrow_mut().as_mut().and_then(|b|b.split.as_mut()){p.dragging=true;});
+                    return 0
+                }
+                if let A::Studio(studio::Cmd::Pin(i))=a{
+                    SetCapture(h);
+                    APP.with(|app|if let Some(b)=app.borrow_mut().as_mut(){b.studio.drag=Some((i,x,y));});
                     return 0
                 }
                 if let A::Link(i)=a{
@@ -2248,6 +2279,7 @@ fn main() {
             edit,
             home_input:false,
             focus: focus::Timer::default(),
+            studio: studio::State::default(),
             theme_job:None,
             child_state: [None; 3],
             shown_id: 0,
@@ -2375,6 +2407,7 @@ fn main() {
                                 .is_some_and(|b| !b.popup.list.is_empty())
                         });
                     action = match msg.wParam {
+                        27 if APP.with(|a|a.borrow().as_ref().is_some_and(Browser::in_studio)) => A::Studio(studio::Cmd::Close),
                         27 | 32 if msg.message == WM_KEYDOWN && msg.hwnd == h
                             && GetKeyState(VK_SHIFT as i32) >= 0 && GetKeyState(VK_CONTROL as i32) >= 0
                             && APP.with(|a| a.borrow().as_ref().is_some_and(Browser::in_focus)) => {

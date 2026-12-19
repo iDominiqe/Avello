@@ -20,6 +20,12 @@ pub fn defaults() -> Vec<Tile> {
         })
         .collect()
 }
+pub fn monogram(t:&Tile)->String {
+    match LINKS.iter().position(|(_,url,_)| *url==t.url) {
+        Some(j)=>["G","▶","GH","P","W"][j].into(),
+        None=>t.title.chars().next().unwrap_or('?').to_uppercase().to_string(),
+    }
+}
 pub fn valid(t: &Tile) -> bool {
     !t.title.trim().is_empty()
         && t.title.chars().count() <= 40
@@ -56,6 +62,7 @@ pub fn tile(title: &str, input: &str) -> Option<Tile> {
 pub fn name(n: usize) -> &'static str {
     match n {
         themes::IMPORTED => "Тема",
+        studio::FIRST..=studio::LAST => studio::ART[n-studio::FIRST].0,
         CUSTOM => "Мой фон",
         PLAIN => "Без фона",
         _ => WALLPAPER_NAMES[n % WALLPAPERS],
@@ -91,11 +98,25 @@ pub(super) fn decode(file: &std::path::Path) -> Option<Vec<u32>> {
 }
 pub(super) fn decode_size(file: &std::path::Path, width: usize, height: usize) -> Option<Vec<u32>> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Graphics::GdiPlus::*;
     if fs::metadata(file).ok()?.len() > 48 * 1024 * 1024 {
         return None;
     }
     let filename: Vec<u16> = file.as_os_str().encode_wide().chain(Some(0)).collect();
+    decode_source(Some(filename),null_mut(),width,height)
+}
+
+pub fn embedded(bytes:&[u8],width:usize,height:usize)->Option<Vec<u32>> {
+    use windows::core::{IUnknown,Interface};
+    unsafe {
+        let raw=windows_sys::Win32::UI::Shell::SHCreateMemStream(bytes.as_ptr(),bytes.len() as u32);
+        if raw.is_null(){return None}
+        let _stream=IUnknown::from_raw(raw);
+        decode_source(None,raw,width,height)
+    }
+}
+
+fn decode_source(filename:Option<Vec<u16>>,stream:*mut std::ffi::c_void,width:usize,height:usize)->Option<Vec<u32>> {
+    use windows_sys::Win32::Graphics::GdiPlus::*;
     unsafe {
         let mut token = 0;
         let startup = GdiplusStartupInput {
@@ -111,7 +132,7 @@ pub(super) fn decode_size(file: &std::path::Path, width: usize, height: usize) -
         let mut pixels = vec![0x172138u32; width * height];
         let mut w = 0;
         let mut h = 0;
-        let mut ok = GdipLoadImageFromFile(filename.as_ptr(), &mut image) == 0
+        let mut ok = match filename.as_ref(){Some(f)=>GdipLoadImageFromFile(f.as_ptr(), &mut image),None=>GdipLoadImageFromStream(stream,&mut image)} == 0
             && GdipGetImageWidth(image, &mut w) == 0
             && GdipGetImageHeight(image, &mut h) == 0
             && w > 0
@@ -181,9 +202,11 @@ impl Browser {
             items.push(("Затемнение…", A::Option(36)));
             items.push(("Размытие…", A::Option(37)));
         }
+        items.push(("Студия Avello…", A::Studio(studio::Cmd::Show)));
         items.push(("Настроить ярлыки…", A::Option(31)));
         items.push(("Виджет CPU и RAM", A::Option(34)));
         let pick = actions::choose(self.h, &items);
+        if let A::Studio(cmd)=pick {return self.studio_action(cmd)}
         if let A::Option(n) = pick {
             self.option(n);
             return;
@@ -286,8 +309,10 @@ impl Browser {
         if j + 1 < self.prefs.tiles.len() {
             items.push(("Переместить вправо", A::Item(2)))
         }
+        items.push(("На боковую панель", A::Studio(studio::Cmd::Tile(j))));
         items.push(("Удалить ярлык…", A::Item(3)));
         match actions::choose(self.h, &items) {
+            A::Studio(cmd)=>return self.studio_action(cmd),
             A::Item(0) => {
                 self.edit_link(Some(j));
                 return;

@@ -286,7 +286,7 @@ fn shortcut(key: u32) -> A {
             76 => A::Focus,
             70 if !shift => A::Find(3),
             84 if shift => A::Undo,
-            74 => A::Page(4),
+            74 => A::Page(pages::DOWNLOADS),
             188 => A::Page(5),
             84 => A::New,
             87 => A::Close(usize::MAX),
@@ -1589,7 +1589,7 @@ impl Browser {
             A::BookmarksMenu => self.bookmarks_menu(),
             A::BookmarkOp(_) => {}
             A::Page(p) => self.open_page(p),
-            A::Group(g) if g<pages::GROUPS.len() && self.internal_page>=5 => {
+            A::Group(g) if g<pages::GROUPS.len() && self.internal_page!=0 => {
                 if self.internal_page!=5 {self.open_page(5);}
                 self.scroll=Default::default();
                 self.settings_group = g;

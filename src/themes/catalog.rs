@@ -225,8 +225,8 @@ impl Gallery {
             let card = &self.cards[self.page * PAGE + i];
             let t = &card.theme;
             let mut p = Prefs::default();
-            p.palette = t.palette;
-            p.light = design::THEMES[t.palette].6;
+            p.palette = t.ui_palette();
+            p.light = design::THEMES[p.palette].6;
             p.accent = t.accent;
             let tc = design::colors(&p);
             let x = 20 + (i % 3) as i32 * 276;
@@ -261,6 +261,13 @@ impl Gallery {
                     SRCCOPY,
                 );
             }
+            if p.palette == design::ROOM {
+                panel(x + 99, y + 46, 66, 35, 2, 0x62438f);
+                panel(x + 100, y + 47, 64, 33, 2, 0xfff8ff);
+                panel(x + 101, y + 48, 62, 6, 0, 0xffa5d7);
+                label(x + 112, y + 53, 48, 24, "12:00", tc.ink);
+                panel(x + 70, y + 84, 124, 20, 4, 0xf760b0);
+            }
             let cyber = design::cyber(&p);
             let mid = x + if cyber { 83 } else { 132 };
             panel(
@@ -268,7 +275,11 @@ impl Gallery {
                 y + 86,
                 120,
                 16,
-                if cyber { 2 } else { 16 },
+                if cyber || p.palette == design::ROOM {
+                    2
+                } else {
+                    16
+                },
                 tc.field,
             );
             panel(mid - 54, y + 91, 6, 6, 6, tc.accent);

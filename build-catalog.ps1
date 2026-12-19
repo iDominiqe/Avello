@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $dir = Join-Path $PSScriptRoot Themes
-$items = foreach ($slug in 'cyber-light','cyber-dark','coast','valley','office','gaming') {
+$items = foreach ($slug in 'cyber-light','cyber-dark','coast','room','office','gaming') {
     $theme = Get-Content -LiteralPath "$dir/$slug.json" -Raw -Encoding UTF8 | ConvertFrom-Json
     $hash = ''
     $size = 0

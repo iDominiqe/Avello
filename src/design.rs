@@ -3,7 +3,7 @@ use landscape::mix;
 use std::cell::Cell;
 
 // Name, window, raised field, text, secondary text, hover, light mode.
-pub const THEMES:[(&str,u32,u32,u32,u32,u32,bool);8]=[
+pub const THEMES:[(&str,u32,u32,u32,u32,u32,bool);9]=[
     ("Полночь",0x121725,0x242c40,0xf1f5ff,0xb3bfd7,0x333e55,false),
     ("Облако",0xeaf0f8,0xffffff,0x15203b,0x485a74,0xd6e1ef,true),
     ("Графит",0x141416,0x252528,0xf6f5f8,0xbdbcc5,0x37373b,false),
@@ -12,7 +12,9 @@ pub const THEMES:[(&str,u32,u32,u32,u32,u32,bool);8]=[
     ("Песок",0xf2e9da,0xfffaf2,0x362b23,0x685848,0xe6d8c5,true),
     ("Арктика",0xe6e7e9,0xffffff,0x111216,0x474c55,0xd2d6da,true),
     ("Вольт",0x08090b,0x18191c,0xf6f6f4,0xb3b6bb,0x2d3034,false),
+    ("Сакура",0xf5eaff,0xffffff,0x412861,0x705389,0xf9cfe9,true),
 ];
+pub const ROOM:usize=8;
 pub fn cyber(p:&Prefs)->bool{matches!(p.palette,6|7)}
 pub fn theme_index(p:&Prefs)->usize{
     if p.palette<2 || p.palette>=THEMES.len(){usize::from(p.light)}else{p.palette}
@@ -56,7 +58,7 @@ pub fn colors(p: &Prefs) -> Colors {
         ink,
         dim,
         surface,
-        accent: accents[p.accent % ACCENTS],
+        accent: if p.palette==ROOM && p.accent==5 {0xb32678}else{accents[p.accent % ACCENTS]},
     }
 }
 pub unsafe fn apply_dwm(h: HWND, light: bool, border_rgb: u32) {

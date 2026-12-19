@@ -118,7 +118,7 @@ impl Browser {
                     ("", A::None),
                     ("Закладки\tCtrl+Shift+B", A::Page(1)),
                     ("История\tCtrl+H", A::Page(2)),
-                    ("Загрузки\tCtrl+J", A::Page(4)),
+                    ("Диспетчер загрузок\tCtrl+J", A::Page(pages::DOWNLOADS)),
                     if extensions::store_item(&self.current().url).is_some() {
                         ("Установить расширение…", A::Extension(0))
                     } else {

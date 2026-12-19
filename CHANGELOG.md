@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.8 · Anime Room
+
+Added the Sakura palette, pixel clock, pastel shortcut windows and a new optional wallpaper in the GitHub gallery.
+
+## 1.6.7 · Navigation
+
+Settings and library pages share one navigation list. Downloads is accessible from every section and uses the same action as Ctrl+J.
+
 ## 1.6.6 · Embedded video
 
 Shield blocks third-party popunder scripts from goatsbat.com that intercept play clicks. Media requests keep their normal handling.

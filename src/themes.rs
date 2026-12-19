@@ -15,6 +15,16 @@ struct Theme {
     #[serde(default)]
     dim: u8,
 }
+impl Theme {
+    // The shared catalog keeps a light fallback for older clients.
+    fn ui_palette(&self) -> usize {
+        if self.palette == 1 && self.name == "Аниме · Комната" {
+            design::ROOM
+        } else {
+            self.palette
+        }
+    }
+}
 pub struct Bundle {
     theme: Theme,
     data: Vec<u8>,
@@ -225,8 +235,8 @@ impl Browser {
     }
     fn install_theme(&mut self, Bundle { mut theme, data }: Bundle) -> Result<(), String> {
         let mut prefs = self.prefs.clone();
-        prefs.palette = theme.palette;
-        prefs.light = design::THEMES[theme.palette].6;
+        prefs.palette = theme.ui_palette();
+        prefs.light = design::THEMES[prefs.palette].6;
         prefs.accent = theme.accent;
         prefs.dim_percent = theme.dim;
         prefs.blur_radius = 0;
@@ -503,11 +513,16 @@ fn theme_sources() {
         "cyber-dark",
         "coast",
         "valley",
+        "room",
         "office",
         "gaming",
     ] {
         let file = PathBuf::from(format!("Themes/{name}.json"));
         let b = local(&file).unwrap();
+        if name == "room" {
+            assert_eq!(b.theme.ui_palette(), design::ROOM);
+            assert_eq!(b.theme.palette, 1);
+        }
         if !b.data.is_empty() {
             assert_eq!(
                 start::decode(&file.with_file_name(b.theme.image))

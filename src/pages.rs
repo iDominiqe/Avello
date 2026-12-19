@@ -16,6 +16,14 @@ pub const PAGES: [(&str, &str, &str); 13] = [
     ("avello://updates", "Обновления", "\u{e895}"),
     ("avello://about", "О браузере", "\u{e946}"),
 ];
+pub const DOWNLOADS: u8 = 4;
+pub const LIBRARY: [u8; 4] = [1, 2, DOWNLOADS, 3];
+pub const TOOLS: [u8; 7] = [6, 7, 8, 9, 10, 11, 12];
+pub const NAV_GAP: i32 = 8;
+pub fn nav_step(height: i32) -> i32 {
+    let rows = LIBRARY.len() + GROUPS.len() + TOOLS.len();
+    ((height - 40 - 2 * NAV_GAP) / rows as i32).clamp(18, 44)
+}
 pub const GROUPS: [(&str, &str, &[usize]); 5] = [
     ("Основные", "\u{e80f}", &[1, 2, 3, 16, 30, 27, 28]),
     (
@@ -194,6 +202,19 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn navigation_covers_every_page_and_fits_small_windows() {
+        let mut links = LIBRARY.to_vec();
+        links.push(5); // Settings categories share a single route.
+        links.extend(TOOLS);
+        links.sort_unstable();
+        assert_eq!(links, (1..PAGES.len() as u8).collect::<Vec<_>>());
+        assert_eq!(route("avello://downloads"), DOWNLOADS);
+        for h in [390, 410, 550, 910] {
+            let count = (LIBRARY.len() + GROUPS.len() + TOOLS.len()) as i32;
+            assert!(40 + 2 * NAV_GAP + nav_step(h) * count <= h);
+        }
+    }
     #[test]
     fn shared_utility_tab_preserves_web_tabs() {
         let mut tabs = vec![Tab::blank(1), Tab::blank(2), Tab::blank(3)];

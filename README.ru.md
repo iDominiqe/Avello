@@ -1,4 +1,4 @@
-# Avello Native · 1.6.6 · Windows x64
+# Avello Native · 1.6.8 · Windows x64
 
 ### Киберпанк · AV-06
 

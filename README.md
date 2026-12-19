@@ -1,5 +1,13 @@
 # Avello Native 1.6.9 · Windows x64
 
+### Focus
+
+Click **Фокус** on a new tab or press **Ctrl+Shift+F** on a website. Choose 15, 25 or 50 minutes of work or a five-minute break. Space starts or pauses the timer. Add five minutes at a time up to 90 minutes. Click the dial to hide the statistics and controls for choosing a duration.
+
+Press **Esc** to return to the previous site. The countdown stays in the title bar. Click it to reopen the panel. When the interval ends, the badge reads **Готово**. Start the next interval manually.
+
+Select a day on the chart to see completed work minutes for that local date. The profile stores the preferred duration and daily totals. Breaks and cancelled intervals do not count. Closing the window stops the current interval.
+
 ### AV-06 cyberpunk skins
 
 Open Settings → Appearance → Theme gallery and choose Arctic or Volt. Apply and press Ctrl+T. The bottom right opens the gallery. Choose a regular theme to return to the standard layout.

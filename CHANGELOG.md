@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added a native focus timer with a compact dial, a title bar countdown and a seven-day chart. Open it from the new tab page or with Ctrl+Shift+F.
+
 ## 1.6.9 · Tab loading and background work
 
 - Opening multiple URLs at launch now gives the first tab priority. Avello reduces concurrent background loads when the system or the browser approaches its memory limit. Selecting a queued tab opens it immediately.

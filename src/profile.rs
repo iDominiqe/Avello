@@ -51,6 +51,7 @@ impl Saved {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Prefs {
+    pub focus: focus::History,
     pub shield: shield::Config,
     pub passwords: bool,
     pub forms: bool,
@@ -137,6 +138,7 @@ impl Default for Prefs {
             dim_percent: 0,
             blur_radius: 0,
             resource_widget: false,
+            focus: focus::History::default(),
             gaming: false,
             tiles: start::defaults(),
             cpu_count: 0,

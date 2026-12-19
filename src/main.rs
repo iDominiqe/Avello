@@ -7,6 +7,7 @@ mod preview;
 mod downloads;
 mod extensions;
 mod find;
+mod focus;
 mod first_frame;
 mod google;
 mod passwords;
@@ -154,6 +155,7 @@ enum A {
     Home,
     Focus,
     HomeSearch,
+    Timer(focus::Command),
     MoreTools,
     Tip(u32, Option<usize>),
     Enter,
@@ -286,6 +288,7 @@ fn shortcut(key: u32) -> A {
             66 if shift => A::Page(1),
             89 if shift => A::Page(3),
             76 => A::Focus,
+            70 if shift && !alt => A::Timer(focus::Command::Show),
             70 if !shift => A::Find(3),
             84 if shift => A::Undo,
             74 => A::Page(pages::DOWNLOADS),
@@ -373,6 +376,7 @@ struct Browser {
     h: HWND,
     edit: HWND,
     home_input: bool,
+    focus: focus::Timer,
     theme_job: Option<themes::Job>,
     child_state: [Option<(bool, R)>; 3],
     shown_id: u64,
@@ -743,6 +747,7 @@ impl Browser {
         if !navigable(&url) {
             return;
         }
+        if self.in_focus() { self.focus.tab = None; }
         unsafe {
             SetFocus(self.h);
         }
@@ -1236,6 +1241,7 @@ impl Browser {
             }
             Event::Resize => self.layout(false),
             Event::Tick => {
+                self.tick_focus();
                 self.shield.poll();
                 if self.internal_page == 7 {
                     self.redraw()
@@ -1374,6 +1380,7 @@ impl Browser {
         self.hide_popup();
         let i = self.active;
         match a {
+            A::Timer(cmd) => self.focus_action(cmd),
             A::Protect(j) => {
                 if let Some(host) = self.tabs.get(j).and_then(|t| policy::host(&t.url)) {
                     if self.prefs.exceptions.contains(&host) {
@@ -2240,6 +2247,7 @@ fn main() {
             h,
             edit,
             home_input:false,
+            focus: focus::Timer::default(),
             theme_job:None,
             child_state: [None; 3],
             shown_id: 0,
@@ -2367,6 +2375,13 @@ fn main() {
                                 .is_some_and(|b| !b.popup.list.is_empty())
                         });
                     action = match msg.wParam {
+                        27 | 32 if msg.message == WM_KEYDOWN && msg.hwnd == h
+                            && GetKeyState(VK_SHIFT as i32) >= 0 && GetKeyState(VK_CONTROL as i32) >= 0
+                            && APP.with(|a| a.borrow().as_ref().is_some_and(Browser::in_focus)) => {
+                            if msg.lParam & (1 << 30) != 0 { handled = true; A::None }
+                            else if msg.wParam == 27 { A::Timer(focus::Command::Back) }
+                            else { A::Timer(focus::Command::Toggle) }
+                        }
                         38 | 40 | 27 if tips => A::Tip(msg.wParam as u32, None),
                         9 if tips && GetKeyState(VK_CONTROL as i32) >= 0 => A::Tip(9, None),
                         46 if tips && GetKeyState(VK_SHIFT as i32) < 0 => A::Tip(46, None),

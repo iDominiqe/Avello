@@ -121,6 +121,8 @@ impl Drop for BackBuffer {
 mod cyber;
 #[path="anime.rs"]
 mod anime;
+#[path="focus_paint.rs"]
+mod focus_paint;
 struct Canvas {
     cyber:bool,
     dc: HDC,
@@ -466,10 +468,14 @@ impl Browser {
         }
         let geo = self.geometry();
         c.hit(R(0, 0, w, 38), A::Drag);
+        if self.focus.active() || self.focus.completed {
+            self.focus_badge(&mut c);
+        } else {
         if room_style {c.pixel_heart(15,13,2,0xf052a6);}
         else if c.cyber {c.slashes(12,12,2,14,c.signal());}
         else {c.text(R(12, 2, 24, 34), "✦", 22, accent, 600, true);}
         c.text(R(38, 2, 66, 34), if c.cyber{"AVELLO"}else{"Avello"}, 15, ink, 650, false);
+        }
         let mut x = 108;
         {
             let room = w - 266;
@@ -538,7 +544,7 @@ impl Browser {
                 let has_audio = t.audible || t.muted;
                 c.text(
                     R(x + 28, 4, tw - if has_audio { 80 } else { 56 }, 28),
-                    &t.title,
+                    if self.focus.tab == Some(t.id) && t.url.is_empty() { "Фокус" } else { &t.title },
                     12,
                     if active { ink } else { dim },
                     if active { 600 } else { 400 },
@@ -1825,6 +1831,12 @@ impl Browser {
                 SRCCOPY,
             );
         }
+        if self.in_focus() {
+            self.focus_panel(c);
+            SelectClipRgn(c.dc,null_mut());
+            return;
+        }
+        self.focus_entry(c);
         if cyber {
             self.cyber_home(c);
             SelectClipRgn(c.dc,null_mut());

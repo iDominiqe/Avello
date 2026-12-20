@@ -5,6 +5,122 @@ const PING: COREWEBVIEW2_WEB_RESOURCE_CONTEXT = COREWEBVIEW2_WEB_RESOURCE_CONTEX
 const FETCH: COREWEBVIEW2_WEB_RESOURCE_CONTEXT = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH;
 
 #[test]
+fn temporary_pause_is_exact_reversible_and_not_in_profile() {
+    let mut r = Rules::default();
+    let site = "watch.example.org";
+    let profile = serde_json::to_string(&r.cfg).unwrap();
+    let mut pg = Page::from_host(site.into(), false);
+    assert!(!r.toggle_pause(""));
+    assert!(r.request(&mut pg, "doubleclick.net", "/", SCRIPT));
+    assert!(r.toggle_pause(site));
+    assert!(r.styles(site).is_none());
+    assert!(!r.request(&mut pg, "doubleclick.net", "/", SCRIPT));
+    assert!(r.popup(&pg, "popads.net", false).is_none());
+    assert!(r.enabled("cdn.watch.example.org"));
+    assert!(r.enabled("example.org"));
+    assert_eq!(profile, serde_json::to_string(&r.cfg).unwrap());
+    assert!(r.toggle_pause(site));
+    assert!(r.request(&mut pg, "doubleclick.net", "/", SCRIPT));
+    r.cfg.exceptions.insert(site.into());
+    assert!(!r.toggle_pause(site));
+}
+
+#[test]
+fn ad_redirect_does_not_replace_page_or_block_direct_address() {
+    let mut r = Rules::default();
+    let page = State::default();
+    let site = "https://watch.example.org/film";
+    let ad = "https://cdn.popcash.net/page?private=hidden";
+    assert!(navigate(&page, site, &r));
+    assert!(!navigate(&page, ad, &r));
+    {
+        let pg = page.borrow();
+        assert_eq!(pg.host, "watch.example.org");
+        assert_eq!(pg.log[0].reason, Reason::Redirect);
+        assert_eq!(&*pg.log[0].host, "cdn.popcash.net");
+    }
+    assert!(navigate(&page, "https://other.example.com", &r));
+    page.borrow_mut().direct_host = host(ad);
+    assert!(navigate(&page, ad, &r));
+    assert!(navigate(&page, "https://www.popcash.net/", &r));
+    assert!(navigate(&page, site, &r));
+    assert!(!navigate(&page, ad, &r));
+    assert!(r.toggle_pause("watch.example.org"));
+    assert!(navigate(&page, ad, &r));
+}
+
+#[test]
+fn click_filter_targets_known_popunders_not_normal_links_or_video() {
+    let mut r = Rules::default();
+    let mut pg = Page::from_host("watch.example.org".into(), false);
+    assert_eq!(
+        r.popup(&pg, "ads.popcash.net", true),
+        Some(Reason::AdWindow)
+    );
+    assert_eq!(r.popup(&pg, "accounts.google.com", true), None);
+    assert_eq!(r.popup(&pg, "notpopcash.net", true), None);
+    assert_eq!(r.popup(&pg, "popcash.net.example.org", true), None);
+    assert_eq!(r.popup(&pg, "elsewhere.org", false), Some(Reason::Popup));
+    assert_eq!(
+        r.classify(&mut pg, "x.popads.net", "/play", SCRIPT),
+        Some(Reason::ClickScript)
+    );
+    assert!(!r.request(
+        &mut pg,
+        "x.popads.net",
+        "/play",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA
+    ));
+    assert_eq!(
+        r.classify(&mut pg, "bat.bing.com", "/x", FETCH),
+        Some(Reason::ExtraTracker)
+    );
+    r.cfg.mode = Mode::Basic;
+    r.generation += 1;
+    assert!(!r.request(&mut pg, "bat.bing.com", "/x", FETCH));
+}
+
+#[test]
+fn challenge_assets_in_all_modes_with_conflicting_filters() {
+    for mode in [Mode::Basic, Mode::Balanced, Mode::Strict] {
+        let mut r = Rules::default();
+        r.cfg.mode = mode;
+        let mut pg = Page::from_host("login.example.org".into(), false);
+        for (target, path, context) in [
+            ("challenges.cloudflare.com", "/turnstile/v0/api.js", SCRIPT),
+            (
+                "challenges.cloudflare.com",
+                "/cdn-cgi/challenge-platform/",
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+            ),
+            ("js.hcaptcha.com", "/1/api.js", SCRIPT),
+            (
+                "newassets.hcaptcha.com",
+                "/captcha/v1/asset",
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+            ),
+            ("api.hcaptcha.com", "/checksiteconfig", FETCH),
+            (
+                "recaptcha.google.com",
+                "/recaptcha/api2/anchor",
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+            ),
+            ("www.google.com", "/recaptcha/enterprise.js", SCRIPT),
+            ("www.gstatic.com", "/recaptcha/releases/v1.js", SCRIPT),
+        ] {
+            let fake = format!("{target}.example.net");
+            r.lists.ads.extend([target.to_owned(), fake.clone()]);
+            r.generation += 1;
+            assert!(!r.request(&mut pg, target, path, context));
+            assert!(r.request(&mut pg, &fake, path, context));
+        }
+        assert!(r.request(&mut pg, "www.google.com", "/recaptcha-fake/api.js", SCRIPT));
+        assert!(r.request(&mut pg, "recaptcha.google.com", "/track", FETCH));
+        assert!(r.request(&mut pg, "doubleclick.net", "/recaptcha/api.js", SCRIPT));
+    }
+}
+
+#[test]
 fn compatibility_keeps_ads_blocked_and_does_not_change_sibling_tabs() {
     let mut rules = Rules::default();
     rules.cfg.mode = Mode::Strict;
@@ -114,14 +230,18 @@ fn explicit_ad_subdomains_and_youtube_path_boundaries() {
 #[test]
 fn reason_totals_survive_domain_limit_and_reset_on_navigation() {
     let state = State::default();
-    navigate(&state, "https://example.org/");
+    let r = Rules::default();
+    navigate(&state, "https://example.org/", &r);
     {
         let mut pg = state.borrow_mut();
         for i in 0..120 {
-            pg.record(format!("{i}.net"), Reason::Ad);
+            pg.record(format!("{i}.net").into(), Reason::Ad, "Скрипт");
         }
-        pg.record("0.net".into(), Reason::Tracker);
-        pg.record("x.org".into(), Reason::Popup);
+        pg.record("0.net".into(), Reason::Tracker, "Fetch");
+        pg.record("x.org".into(), Reason::Popup, "Окно");
+        assert_eq!(pg.log.len(), LOG_LIMIT);
+        assert_eq!(&*pg.log.front().unwrap().host, "58.net");
+        assert_eq!(pg.log.back().unwrap().reason, Reason::Popup);
         assert_eq!(
             (pg.ads, pg.trackers, pg.popups, pg.count()),
             (120, 1, 1, 122)
@@ -129,9 +249,10 @@ fn reason_totals_survive_domain_limit_and_reset_on_navigation() {
         assert_eq!(pg.domains.len(), 100);
         assert_eq!(pg.domains["0.net"], 2);
     }
-    navigate(&state, "https://example.org/next");
+    navigate(&state, "https://example.org/next", &r);
     assert_eq!(state.borrow().count(), 0);
     assert!(state.borrow().domains.is_empty());
+    assert!(state.borrow().log.is_empty());
 }
 
 #[test]

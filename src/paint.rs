@@ -1317,7 +1317,11 @@ impl Browser {
                             c.hit(row, a);
                             c.fill(row, 10, if self.hover == a { surf } else { field });
                             c.icon(R(70, y, 28, 39), glyph, 14, accent);
-                            let control_w = if value.len() > 10 { 160 } else { 66 };
+                            let control_w = match value.chars().count() {
+                                0..=5 => 62,
+                                6..=10 => 88,
+                                _ => 142.min(width / 3),
+                            };
                             let text_w = width - 56 - control_w;
                             c.text(R(104,y,text_w,if hint.is_empty(){39}else{21}),label,13,ink,500,false);
                             if !hint.is_empty() {
@@ -1333,6 +1337,13 @@ impl Browser {
                         Row::Domain(name, count) => {
                             c.text(R(74, y, width-90, 39),name,13,ink,500,false);
                             c.text(R(row.0+width-76, y, 68, 39), &count.to_string(), 13, accent, 600,true);
+                        }
+                        Row::Entry(time, host, details) => {
+                            c.fill(row, 9, field);
+                            c.text(R(72,y,62,39), time, 12, accent, 600, true);
+                            c.fill(R(139,y+8,1,23),0,mix(field,dim,0.30));
+                            c.text(R(151,y,width-95,21),host,13,ink,600,false);
+                            c.text(R(151,y+19,width-95,18),details,11,dim,400,false);
                         }
                     }
                     continue;

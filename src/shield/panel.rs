@@ -3,6 +3,11 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Site,
+    Help,
+    Pause,
+    Log,
+    ClearLog,
+    Update,
     Compatibility,
     Reload,
     Mode,
@@ -21,7 +26,32 @@ pub enum Row {
         &'static str,
     ),
     Section(String),
-    Domain(String, u64),
+    Domain(Arc<str>, u64),
+    Entry(String, Arc<str>, String),
+}
+
+impl Blocked {
+    fn row(&self) -> Row {
+        let why = match self.reason {
+            Reason::Ad => "Реклама · встроенные правила",
+            Reason::EasyAd => "Реклама · EasyList",
+            Reason::ExtraAd => "Реклама · фильтры Avello",
+            Reason::ClickScript => "Скрипт перехвата клика",
+            Reason::Redirect => "Рекламное перенаправление",
+            Reason::Tracker if self.kind == "Маячок" => "Трекер · сторонний маячок",
+            Reason::Tracker => "Трекер · встроенные правила",
+            Reason::EasyTracker => "Трекер · EasyPrivacy",
+            Reason::ExtraTracker => "Трекер · фильтры Avello",
+            Reason::Popup => "Открыто без нажатия",
+            Reason::AdWindow => "Рекламное окно по клику",
+        };
+        let [h, m, s] = self.time;
+        Row::Entry(
+            format!("{h:02}:{m:02}:{s:02}"),
+            self.host.clone(),
+            format!("{}  ·  {why}", self.kind),
+        )
+    }
 }
 
 fn switch(value: bool) -> &'static str {
@@ -54,31 +84,68 @@ impl Browser {
         use Row::*;
         let p = self.site_tab().page.borrow();
         let cfg = &self.prefs.shield;
-        let mut rows = Vec::with_capacity(11 + p.domains.len());
+        let r = self.shield.rules.borrow();
+        let mut rows =
+            Vec::with_capacity(18 + p.domains.len() + if p.show_log { p.log.len() } else { 0 });
         if p.host.is_empty() {
             rows.push(Section(
                 "Для настроек сайта откройте щит на его вкладке".into(),
             ));
         } else {
-            let enabled = !cfg.exceptions.contains(&p.host);
+            let paused = r.paused.contains(&p.host);
+            let enabled = r.enabled(&p.host);
             let compat = cfg.compatibility.contains(&p.host);
             rows.push(Site(p.host.clone(), p.count()));
             rows.push(Totals([p.ads, p.trackers, p.popups]));
-            rows.push(Control(
-                Action::Site,
-                "\u{e83d}",
-                "Защита сайта",
-                "",
-                switch(enabled),
-            ));
+            if paused {
+                rows.push(Control(
+                    Action::Pause,
+                    "\u{e768}",
+                    "Защита на паузе",
+                    "До выхода из Avello",
+                    "Включить",
+                ));
+            } else {
+                rows.push(Control(
+                    Action::Site,
+                    "\u{e83d}",
+                    "Защита сайта",
+                    "Сохраняется в профиле",
+                    switch(enabled),
+                ));
+            }
             if enabled {
                 rows.push(Control(
-                    Action::Compatibility,
+                    Action::Help,
                     "\u{e90f}",
-                    "Совместимость",
-                    "Разрешает трекеры и отключает скрытие баннеров",
-                    switch(compat),
+                    "Сайт работает неправильно",
+                    if compat {
+                        "Совместимость включена"
+                    } else {
+                        "Совместимость и временная пауза"
+                    },
+                    if p.show_help {
+                        "Скрыть"
+                    } else {
+                        "Открыть"
+                    },
                 ));
+                if p.show_help {
+                    rows.push(Control(
+                        Action::Compatibility,
+                        "\u{e71b}",
+                        "Совместимость",
+                        "Разрешить трекеры и показ баннеров для этого сайта",
+                        switch(compat),
+                    ));
+                    rows.push(Control(
+                        Action::Pause,
+                        "\u{e769}",
+                        "Приостановить защиту",
+                        "Только для этого сайта до выхода из Avello",
+                        "Пауза",
+                    ));
+                }
             }
             rows.push(Control(
                 Action::Reload,
@@ -87,6 +154,31 @@ impl Browser {
                 "",
                 "F5",
             ));
+            rows.push(Control(
+                Action::Log,
+                "\u{e81c}",
+                "Журнал блокировок",
+                if p.log.is_empty() {
+                    "Записей пока нет"
+                } else {
+                    "До 64 последних событий на странице"
+                },
+                if p.show_log {
+                    "Скрыть"
+                } else {
+                    "Открыть"
+                },
+            ));
+            if p.show_log && !p.log.is_empty() {
+                rows.push(Control(
+                    Action::ClearLog,
+                    "\u{e74d}",
+                    "Очистить журнал",
+                    "Счётчики и сводка доменов сохранятся",
+                    "Очистить",
+                ));
+                rows.extend(p.log.iter().rev().map(Blocked::row));
+            }
         }
         let mode = match cfg.mode {
             Mode::Basic => "Базовый",
@@ -121,7 +213,17 @@ impl Browser {
             "",
             switch(!cfg.youtube_off),
         ));
-        let r = self.shield.rules.borrow();
+        rows.push(Section(format!(
+            "Фильтры Avello  ·  версия {}  ·  {}",
+            r.extra.revision, self.shield.updates.status
+        )));
+        rows.push(Control(
+            Action::Update,
+            "\u{e895}",
+            "Правила с GitHub",
+            "Автопроверка раз в сутки",
+            "Проверить",
+        ));
         rows.push(Section(
             if r.lists.ads.is_empty() && r.lists.tracking.is_empty() {
                 self.shield.status.into()
@@ -149,6 +251,30 @@ impl Browser {
         }
         let site = self.site_tab();
         let host = site.page.borrow().host.clone();
+        match action {
+            Action::Help | Action::Log | Action::ClearLog => {
+                let mut p = site.page.borrow_mut();
+                match action {
+                    Action::Help => p.show_help = !p.show_help,
+                    Action::Log => p.show_log = !p.show_log,
+                    Action::ClearLog => p.log.clear(),
+                    _ => unreachable!(),
+                }
+                return;
+            }
+            Action::Update => {
+                self.shield.updates.start(&self.shield.rules, false);
+                return;
+            }
+            Action::Pause => {
+                if self.shield.rules.borrow_mut().toggle_pause(&host) {
+                    self.refresh_site_styles(&host);
+                    self.notify("Обновите сайт клавишей F5");
+                }
+                return;
+            }
+            _ => {}
+        }
         if action == Action::Reload {
             if let Some(index) = self
                 .tabs
@@ -187,27 +313,34 @@ impl Browser {
                 }
             }
             Action::Youtube => cfg.youtube_off = !cfg.youtube_off,
-            Action::Reload => return,
+            _ => return,
         }
         {
             let mut rules = self.shield.rules.borrow_mut();
             rules.cfg = cfg.clone();
             rules.generation += 1;
         }
-        for t in &self.tabs {
-            let affected = match action {
-                Action::Site | Action::Compatibility => t.page.borrow().host == host,
-                Action::Youtube => t.page.borrow().is_youtube,
-                _ => false,
-            };
-            if affected {
-                self.shield.refresh_styles(t);
+        if matches!(action, Action::Site | Action::Compatibility) {
+            self.refresh_site_styles(&host);
+        } else if action == Action::Youtube {
+            for t in &self.tabs {
+                if t.page.borrow().is_youtube {
+                    self.shield.refresh_styles(t);
+                }
             }
         }
         self.dirty = true;
         self.save();
         if !self.dirty && !host.is_empty() {
             self.notify("Обновите сайт клавишей F5")
+        }
+    }
+
+    fn refresh_site_styles(&self, host: &str) {
+        for t in &self.tabs {
+            if t.page.borrow().host == host {
+                self.shield.refresh_styles(t);
+            }
         }
     }
 }

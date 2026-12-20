@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.11.0 · Avello Shield 2.0
+
+- Added a per-page in-memory log of the last 64 blocked requests and windows. Entries show the time, domain, resource type and reason.
+- Added a site troubleshooting panel and a temporary pause for the exact host. Persistent site settings and global cookie controls remain separate.
+- Bundled additional filters with automatic and manual GitHub updates, revision checks, cached fallback and scoped fixes for list matches.
+- Extended protection against click-triggered pop-ups and same-tab redirects to known pop-under networks. Direct browser commands remain available.
+- Improved CAPTCHA resource compatibility while retaining the existing embedded player rules.
+
 ## 1.10.0 · Search history and bookmarks
 
 - History and bookmarks now have their own local search fields. Search by title or URL, or press Ctrl+F on either page.

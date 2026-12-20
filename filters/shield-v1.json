@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "revision": 1,
+  "ads": ["ads.stickyadstv.com", "ads.teads.tv", "ads.contextweb.com"],
+  "trackers": ["pixel.quantserve.com", "bat.bing.com"],
+  "popunders": ["goatsbat.com", "popads.net", "popcash.net"],
+  "fixes": {}
+}

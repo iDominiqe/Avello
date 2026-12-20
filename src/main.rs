@@ -783,7 +783,7 @@ impl Browser {
             SetFocus(self.h);
         }
         if let Some(v) = &self.current().web {
-            if v.load_url(&url).is_err() {
+            if shield::load_url(v, &self.current().page, &url).is_err() {
                 self.notify("Не удалось открыть адрес")
             } else {
                 let _ = v.focus();
@@ -820,7 +820,7 @@ impl Browser {
             .with_browser_extensions_enabled(true)
             .with_general_autofill_enabled(self.prefs.forms)
             .with_initialization_script(init_js)
-            .with_navigation_handler(move |s| shield::navigate(&page, &s))
+            .with_navigation_handler(shield::navigation_handler(page, self.shield.rules.clone()))
             .with_document_title_changed_handler(move |s| send(h, Event::Title(id, s)))
             .with_on_page_load_handler(move |e, _| {
                 send(h, Event::Busy(id, matches!(e, wry::PageLoadEvent::Started)))
@@ -903,7 +903,7 @@ impl Browser {
             return;
         }
         let t_load = Instant::now();
-        if view.load_url(&url).is_err() {
+        if shield::load_url(&view, &self.tabs[index].page, &url).is_err() {
             self.notify("Не удалось открыть адрес");
             return;
         }

@@ -70,8 +70,38 @@ enum Mode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reason {
     Ad,
+    EasyAd,
+    ExtraAd,
+    ClickScript,
+    Redirect,
     Tracker,
+    EasyTracker,
+    ExtraTracker,
     Popup,
+    AdWindow,
+}
+
+const LOG_LIMIT: usize = 64;
+
+struct Blocked {
+    time: [u16; 3],
+    host: Arc<str>,
+    reason: Reason,
+    kind: &'static str,
+}
+
+fn resource_kind(ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
+    match ctx {
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT => "Фрейм",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => "Скрипт",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA => "Медиа",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE => "Изображение",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET => "Стили",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => "Маячок",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST => "XHR",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH => "Fetch",
+        _ => "Ресурс",
+    }
 }
 
 // Decisions are host-wide except for strict-mode beacons. Rules tied to a
@@ -84,12 +114,16 @@ const TRACKER: Tiers = [Some(Reason::Tracker); 2];
 #[derive(Default)]
 pub struct Page {
     host: String,
+    direct_host: Option<String>,
     site_root: String,
     is_youtube: bool,
     ads: u64,
     trackers: u64,
     popups: u64,
-    domains: HashMap<String, u64>,
+    domains: HashMap<Arc<str>, u64>,
+    log: VecDeque<Blocked>,
+    show_log: bool,
+    show_help: bool,
     cookie_error: bool,
     generation: u64,
     decisions: HashMap<Arc<str>, Tiers>,
@@ -122,15 +156,30 @@ impl Page {
     fn count(&self) -> u64 {
         self.ads + self.trackers + self.popups
     }
-    fn record(&mut self, name: String, reason: Reason) {
+    fn record(&mut self, name: Arc<str>, reason: Reason, kind: &'static str) {
         match reason {
-            Reason::Ad => self.ads += 1,
-            Reason::Tracker => self.trackers += 1,
-            Reason::Popup => self.popups += 1,
+            Reason::Ad
+            | Reason::EasyAd
+            | Reason::ExtraAd
+            | Reason::ClickScript
+            | Reason::Redirect => self.ads += 1,
+            Reason::Tracker | Reason::EasyTracker | Reason::ExtraTracker => self.trackers += 1,
+            Reason::Popup | Reason::AdWindow => self.popups += 1,
         }
         if self.domains.len() < 100 || self.domains.contains_key(&name) {
-            *self.domains.entry(name).or_default() += 1;
+            *self.domains.entry(name.clone()).or_default() += 1;
         }
+        if self.log.len() == LOG_LIMIT {
+            self.log.pop_front();
+        }
+        let mut now = SYSTEMTIME::default();
+        unsafe { GetLocalTime(&mut now) };
+        self.log.push_back(Blocked {
+            time: [now.wHour, now.wMinute, now.wSecond],
+            host: name,
+            reason,
+            kind,
+        });
     }
 }
 pub fn fast_host_path(raw: &str) -> Option<(&str, &str)> {
@@ -163,10 +212,26 @@ fn host(s: &str) -> Option<String> {
     }
     Some(u.host_str()?.trim_end_matches('.').to_owned())
 }
-pub fn navigate(page: &State, s: &str) -> bool {
+// A direct browser command authorizes only the first host. A subsequent
+// redirect in the same navigation still goes through the normal rules.
+pub fn load_url(view: &WebView, page: &State, url: &str) -> wry::Result<()> {
+    page.borrow_mut().direct_host = host(url);
+    let result = view.load_url(url);
+    if result.is_err() {
+        page.borrow_mut().direct_host = None;
+    }
+    result
+}
+
+pub fn navigation_handler(page: State, rules: Shared) -> impl Fn(String) -> bool {
+    move |s| navigate(&page, &s, &rules.borrow())
+}
+
+fn navigate(page: &State, s: &str, rules: &Rules) -> bool {
+    let mut p = page.borrow_mut();
+    let direct = p.direct_host.take();
     let Some(host) = host(s) else {
         if s == "about:blank" || extensions::is_extension_url(s) {
-            let mut p = page.borrow_mut();
             *p = Page {
                 cookie_error: p.cookie_error,
                 ..Default::default()
@@ -175,7 +240,13 @@ pub fn navigate(page: &State, s: &str) -> bool {
         }
         return false;
     };
-    let mut p = page.borrow_mut();
+    if direct.as_deref() != Some(&host)
+        && rules.enabled(&p.host)
+        && rules.cross_site_popunder(&p, &host)
+    {
+        p.record(host.into(), Reason::Redirect, "Переход");
+        return false;
+    }
     *p = Page::from_host(host, p.cookie_error);
     true
 }
@@ -219,6 +290,8 @@ const CACHE: &str = "shield-v1.json";
 pub struct Rules {
     cfg: Config,
     lists: Lists,
+    extra: Arc<feed::Filters>,
+    paused: HashSet<String>,
     generation: u64,
 }
 const BANNERS: &str = include_str!("banners.js");
@@ -243,6 +316,9 @@ fn host_is(host: &str, domain: &str) -> bool {
 fn any_host(host: &str, domains: &[&str]) -> bool {
     domains.iter().any(|&d| host_is(host, d))
 }
+fn challenge_host(target: &str) -> bool {
+    target == "challenges.cloudflare.com" || host_is(target, "hcaptcha.com")
+}
 impl Rules {
     fn yt(&self, site: &str) -> bool {
         youtube(site) && self.enabled(site) && !self.cfg.youtube_off
@@ -262,13 +338,35 @@ impl Rules {
         self.ad_path_known(self.yt(site), target, path)
     }
     fn enabled(&self, site: &str) -> bool {
-        !site.is_empty() && !self.cfg.exceptions.contains(site)
+        !site.is_empty() && !self.cfg.exceptions.contains(site) && !self.paused.contains(site)
+    }
+    fn toggle_pause(&mut self, site: &str) -> bool {
+        if site.is_empty() || self.cfg.exceptions.contains(site) {
+            return false;
+        }
+        if !self.paused.remove(site) {
+            self.paused.insert(site.to_owned());
+        }
+        self.generation += 1;
+        true
+    }
+    fn cross_site_popunder(&self, pg: &Page, target: &str) -> bool {
+        self.extra.popunder(target)
+            && pg.site_root != root_domain(target)
+            && !challenge_host(target)
+    }
+    fn popup(&self, pg: &Page, target: &str, user: bool) -> Option<Reason> {
+        if !self.enabled(&pg.host) {
+            return None;
+        }
+        if !user {
+            return Some(Reason::Popup);
+        }
+        self.cross_site_popunder(pg, target)
+            .then_some(Reason::AdWindow)
     }
     fn styles(&self, site: &str) -> Option<&'static str> {
-        if !self.enabled(site)
-            || self.cfg.compatibility.contains(site)
-            || site == "challenges.cloudflare.com"
-        {
+        if !self.enabled(site) || self.cfg.compatibility.contains(site) || challenge_host(site) {
             None
         } else if self.yt(site) {
             Some(WITH_YOUTUBE)
@@ -277,7 +375,7 @@ impl Rules {
         }
     }
     fn evaluate_host_tiers(&self, site: &str, site_root: &str, target: &str) -> Tiers {
-        if site == target || target == "challenges.cloudflare.com" {
+        if site == target || challenge_host(target) {
             return PASS;
         }
         // These specific ad servers can share a registrable domain with the
@@ -344,12 +442,17 @@ impl Rules {
                     | "smartadserver.com"
                     | "yandexadexchange.net"
                     | "an.yandex.ru"
-            ) || self.lists.ads.contains(suffix)
-            {
+            ) {
                 return AD;
             }
+            if self.extra.ads.contains(suffix) {
+                return [Some(Reason::ExtraAd); 2];
+            }
+            if self.lists.ads.contains(suffix) {
+                return [Some(Reason::EasyAd); 2];
+            }
             if mode != Mode::Basic
-                && (matches!(
+                && matches!(
                     suffix,
                     "google-analytics.com"
                         | "googletagmanager.com"
@@ -357,9 +460,15 @@ impl Rules {
                         | "hotjar.com"
                         | "clarity.ms"
                         | "scorecardresearch.com"
-                ) || self.lists.tracking.contains(suffix))
+                )
             {
                 return TRACKER;
+            }
+            if mode != Mode::Basic && self.extra.trackers.contains(suffix) {
+                return [Some(Reason::ExtraTracker); 2];
+            }
+            if mode != Mode::Basic && self.lists.tracking.contains(suffix) {
+                return [Some(Reason::EasyTracker); 2];
             }
             let Some((_, rest)) = suffix.split_once('.') else {
                 break;
@@ -395,16 +504,10 @@ impl Rules {
             return None;
         }
         pg.ensure_site_meta();
-        if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT
-            && host_is(target, "goatsbat.com")
-            && pg.site_root != "goatsbat.com"
-        {
-            return Some(Reason::Ad);
-        }
         if self.ad_path_known(pg.is_youtube && !self.cfg.youtube_off, target, path) {
             return Some(Reason::Ad);
         }
-        if pg.host == target || target == "challenges.cloudflare.com" {
+        if pg.host == target || challenge_host(target) {
             return None;
         }
         // This also covers players embedded on a different site. Never put a
@@ -438,7 +541,10 @@ impl Rules {
                 && path.starts_with("/recaptcha/")
                 && matches!(
                     target,
-                    "www.google.com" | "www.recaptcha.net" | "www.gstatic.com"
+                    "www.google.com"
+                        | "www.recaptcha.net"
+                        | "www.gstatic.com"
+                        | "recaptcha.google.com"
                 ))
         {
             return None;
@@ -452,6 +558,23 @@ impl Rules {
         {
             return None;
         }
+        if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT && self.cross_site_popunder(pg, target) {
+            return Some(Reason::ClickScript);
+        }
+        let reason = self.cached_decision(pg, target, ctx)?;
+        if matches!(reason, Reason::EasyAd | Reason::EasyTracker)
+            && self.extra.fixes(&pg.host, target, path, ctx)
+        {
+            return None;
+        }
+        Some(reason)
+    }
+    fn cached_decision(
+        &self,
+        pg: &mut Page,
+        target: &str,
+        ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    ) -> Option<Reason> {
         if pg.generation != self.generation {
             pg.decisions.clear();
             pg.order.clear();
@@ -506,6 +629,7 @@ impl Rules {
 type Shared = Rc<RefCell<Rules>>;
 pub struct Engine {
     pub rules: Shared,
+    updates: feed::Updates,
     rx: mpsc::Receiver<(Lists, &'static str)>,
     status: &'static str,
 }
@@ -538,16 +662,19 @@ impl Engine {
                 let _ = tx.send((l, label));
             }
         });
+        let rules = Rc::new(RefCell::new(Rules {
+            cfg,
+            ..Default::default()
+        }));
         Self {
-            rules: Rc::new(RefCell::new(Rules {
-                cfg,
-                ..Default::default()
-            })),
+            updates: feed::Updates::new(&rules),
+            rules,
             rx,
             status: "Встроенные правила",
         }
     }
     pub fn poll(&mut self) {
+        self.updates.poll(&self.rules);
         while let Ok((l, s)) = self.rx.try_recv() {
             let mut rules = self.rules.borrow_mut();
             rules.lists = l;
@@ -625,11 +752,14 @@ pub fn attach(view: &WebView, h: HWND, page: State, rules: Shared) -> windows::c
                     a.Uri(&mut uri)?;
                     let url = take_pwstr(uri);
                     let mut pg = p.borrow_mut();
-                    if !user.as_bool() && r.borrow().enabled(&pg.host) {
-                        pg.record(
-                            host(&url).unwrap_or_else(|| "Всплывающее окно".into()),
-                            Reason::Popup,
-                        )
+                    let target = host(&url).unwrap_or_default();
+                    if let Some(reason) = r.borrow().popup(&pg, &target, user.as_bool()) {
+                        let name = if target.is_empty() {
+                            "Без домена"
+                        } else {
+                            &target
+                        };
+                        pg.record(Arc::from(name), reason, "Окно")
                     } else if allowed(&url) || extensions::is_extension_url(&url) {
                         send(h, Event::Open(url))
                     }
@@ -701,7 +831,7 @@ pub fn attach(view: &WebView, h: HWND, page: State, rules: Shared) -> windows::c
                         &owned
                     };
                     r.classify(&mut pg, target, path, context)
-                        .map(|reason| (target.to_owned(), reason))
+                        .map(|reason| (Arc::from(target), reason))
                 });
                 if let Some((host_name, reason)) = blocked {
                     let res = env.CreateWebResourceResponse(
@@ -711,7 +841,7 @@ pub fn attach(view: &WebView, h: HWND, page: State, rules: Shared) -> windows::c
                         w!("Cache-Control: no-store"),
                     )?;
                     a.SetResponse(&res)?;
-                    pg.record(host_name, reason);
+                    pg.record(host_name, reason, resource_kind(context));
                     if t0.is_some() {
                         TRACE_BLOCKED.fetch_add(1, Ordering::Relaxed);
                     }
@@ -801,6 +931,7 @@ unsafe fn is_frame_dest(req: &ICoreWebView2WebResourceRequest) -> bool {
         ]
 }
 
+mod feed;
 mod panel;
 #[cfg(test)]
 mod tests;
@@ -971,7 +1102,7 @@ pub fn verify_runtime(
         .with_additional_browser_args(WEB_ARGS)
         .with_visible(false)
         .with_browser_extensions_enabled(true)
-        .with_navigation_handler(move |s| navigate(&p, &s))
+        .with_navigation_handler(navigation_handler(p, rules.clone()))
         .with_on_page_load_handler(move |e, _| {
             flag.store(matches!(e, wry::PageLoadEvent::Finished), SeqCst)
         })
@@ -980,15 +1111,18 @@ pub fn verify_runtime(
     attach(&view, h, page.clone(), rules.clone()).unwrap();
     for n in 0..8 {
         let exempt = n % 2 == 1;
-        if exempt {
-            rules.borrow_mut().cfg.exceptions.insert("127.0.0.1".into());
-        } else {
-            rules.borrow_mut().cfg.exceptions.clear();
+        let mut r = rules.borrow_mut();
+        r.cfg.exceptions.clear();
+        r.paused.clear();
+        if exempt && n < 4 {
+            r.cfg.exceptions.insert("127.0.0.1".into());
+        } else if exempt {
+            assert!(r.toggle_pause("127.0.0.1"));
         }
+        drop(r);
         ready.store(false, SeqCst);
         let start = Instant::now();
-        view.load_url(&format!("http://127.0.0.1:{port}/{n}"))
-            .unwrap();
+        load_url(&view, &page, &format!("http://127.0.0.1:{port}/{n}")).unwrap();
         wait(&ready);
         if n <= 1 {
             runtime_test::verify_source(&view, h, n == 0);
@@ -1001,6 +1135,13 @@ pub fn verify_runtime(
             page.borrow().cookie_error
         );
         assert_eq!(page.borrow().ads, u64::from(!exempt));
+        let pg = page.borrow();
+        assert_eq!(pg.log.len(), usize::from(!exempt));
+        if !exempt {
+            assert_eq!(&*pg.log[0].host, "localhost");
+            assert_eq!(pg.log[0].reason, Reason::EasyAd);
+            assert_eq!(pg.log[0].kind, "Скрипт");
+        }
         assert_eq!(hits.load(SeqCst), (n + 1) / 2);
     }
     let eval = |script: &str| {
@@ -1058,7 +1199,78 @@ pub fn verify_runtime(
         eval("!!document.getElementById('avello-shield-style')"),
         "true"
     );
+    if std::env::var_os("AVELLO_LIVE_CAPTCHA").is_some() {
+        // Only load the public widget scripts into the disposable test page.
+        // No site keys, form submissions or interaction with a challenge.
+        {
+            let mut r = rules.borrow_mut();
+            r.paused.clear();
+            r.cfg.mode = Mode::Strict;
+            r.lists.ads.extend(
+                [
+                    "cloudflare.com",
+                    "hcaptcha.com",
+                    "www.google.com",
+                    "www.gstatic.com",
+                ]
+                .map(String::from),
+            );
+            r.generation += 1;
+        }
+        eval(
+            r#"window.widgets = {};
+            for (const [name, url] of Object.entries({
+              turnstile: 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit',
+              grecaptcha: 'https://www.google.com/recaptcha/api.js?render=explicit',
+              hcaptcha: 'https://js.hcaptcha.com/1/api.js?render=explicit&recaptchacompat=off'
+            })) {
+                const s = document.createElement('script');
+                s.src = url;
+                s.onerror = () => widgets[name] = 'error';
+                s.onload = () => widgets[name] = 'loaded';
+                document.head.appendChild(s);
+            }"#,
+        );
+        let check = "['turnstile','grecaptcha','hcaptcha'].every(n=>widgets[n]==='loaded' && typeof window[n]?.render==='function')";
+        for _ in 0..50 {
+            if eval(check) == "true" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        println!(
+            "Widget scripts {} blocked={:?}",
+            eval("window.widgets"),
+            page.borrow().domains
+        );
+        assert_eq!(eval(check), "true");
+        assert_eq!(page.borrow().count(), 0);
+    }
+    // A page-initiated same-tab redirect must leave the original document
+    // and its journal intact. Keep this test independent of live ad networks.
+    let sample = br#"{"format":1,"revision":1,"ads":[],"trackers":[],"popunders":["ads.invalid"],"fixes":{}}"#;
+    {
+        let mut r = rules.borrow_mut();
+        r.paused.clear();
+        r.extra = Arc::new(feed::Filters::parse(sample).unwrap());
+        r.generation += 1;
+    }
+    eval("location.assign('https://ads.invalid/blocked?key=test')");
+    for _ in 0..40 {
+        if !page.borrow().log.is_empty() {
+            break;
+        }
+        eval("document.readyState");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        page.borrow().log.back().map(|e| e.reason),
+        Some(Reason::Redirect)
+    );
+    assert_eq!(eval("location.hostname"), "\"127.0.0.1\"");
+    println!("Ad redirect cancelled, original document retained");
     if std::env::var_os("AVELLO_LIVE_YOUTUBE").is_some() {
+        rules.borrow_mut().extra = Arc::default();
         view.set_visible(true).unwrap();
         unsafe {
             view.webview()
@@ -1123,7 +1335,7 @@ fn youtube_scope() {
 fn cached_decisions() {
     let mut r = Rules::default();
     let page = State::default();
-    navigate(&page, "https://www.youtube.com/watch");
+    navigate(&page, "https://www.youtube.com/watch", &r);
     let image = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE;
     let xhr = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST;
     {
@@ -1158,7 +1370,7 @@ fn cached_decisions() {
         let ping = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING;
         let script = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT;
         drop(p);
-        navigate(&page, "https://github.com/repo");
+        navigate(&page, "https://github.com/repo", &r);
         let mut p = page.borrow_mut();
         assert!(!r.request(&mut p, "github.githubassets.com", "/a.js", script));
         assert!(r.request(&mut p, "github.githubassets.com", "/metrics", ping));
@@ -1169,7 +1381,7 @@ fn cached_decisions() {
         assert!(p.decisions.len() <= 256);
         assert!(p.order.len() <= 256);
     }
-    navigate(&page, "https://example.com");
+    navigate(&page, "https://example.com", &r);
     assert!(page.borrow().decisions.is_empty());
 }
 

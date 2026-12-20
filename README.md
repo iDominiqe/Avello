@@ -1,4 +1,8 @@
-# Avello Native 1.10.0 · Windows x64
+# Avello Native 1.11.0 · Windows x64
+
+### Avello Shield 2.0
+
+Click the shield beside the URL to review blocked requests. Open **Сайт работает неправильно** to try compatibility mode or pause filtering for the exact host until exit. Save any edits and press F5 to reload the original tab. Resume protection from the same panel at any time.
 
 ### History and bookmarks search
 
@@ -91,7 +95,9 @@ The CPU and RAM options in Performance control logical processors and committed 
 
 - **🛡️ Avello Shield & YouTube Optimization**
   - Built-in ad & tracker blocker with **Basic** (blocks ads including YouTube ad networks & endpoints), **Balanced** (default, caching EasyList & EasyPrivacy rules locally in `shield-v1.json`), and **Strict** (filters cross-site pings and additional session trackers while allowing unlisted scripts and APIs).
-  - Click the shield on a website to see blocked ad requests, trackers and pop-ups. Use **Compatibility** for a broken site, then press F5 to reload the original tab. This setting persists for the exact host. It keeps ad network and automatic pop-up blocking, allows trackers and the IMA player bootstrap script, and disables cosmetic filtering.
+  - Each page keeps the latest 64 blocks in memory with time, hostname, resource type and reason. Paths and query strings are omitted. Clearing the log keeps aggregate counts. Navigation resets both.
+  - Compatibility persists for the exact host. It keeps ad network and automatic pop-up blocking, allows trackers and the IMA player bootstrap script, and disables cosmetic filtering. Dedicated exceptions cover Turnstile, reCAPTCHA and hCaptcha assets.
+  - [Additional Shield rules](https://github.com/iDominiqe/Avello/blob/main/filters/shield-v1.json) ship with the app and refresh daily from GitHub or on demand. The update request contains no browsing addresses or log entries. Avello checks the JSON format, size and revision before replacing the cached copy in `shield-extra-v1.json`. On failure it retains the last working rules and retries in one hour while running.
   - Per-host exceptions, third-party cookie controls (`Network.setCookieControls`), 256-entry domain decision cache per page, and scoped playback rules for embedded YouTube videos.
 - **🔐 Password Manager & Autofill**
   - Local credential storage (`vault.dat`) encrypted per Windows user via **Windows DPAPI** (`CryptProtectData` / `CryptUnprotectData`).

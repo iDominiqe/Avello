@@ -425,19 +425,6 @@ impl Browser {
         {
             c.fill(R(0, 38, w + 2, 38), 0, base);
             if self.prefs.glass_skin(){c.glass_strip(w,h,self.internal_page!=0);}
-            if glass && self.prefs.wallpaper<landscape::WALLPAPERS {
-                const SKY: [[u32; 48]; landscape::WALLPAPERS] =
-                    include!(concat!(env!("OUT_DIR"), "/glass.rs"));
-                for i in 0..48 {
-                    let y0 = i * h / 48;
-                    let y1 = (i + 1) * h / 48;
-                    if y1 >= 38 && y0 <= 76 {
-                        let sky = SKY[self.prefs.wallpaper % landscape::WALLPAPERS][i as usize];
-                        let tint = mix(base, sky, if self.prefs.light { 0.045 } else { 0.13 });
-                        c.fill(R(0, y0.max(38), w + 2, (y1.min(76) - y0.max(38) + 1).max(1)), 0, tint);
-                    }
-                }
-            }
             draw_addr_strip(&mut c, self);
             BitBlt(
                 out,
@@ -472,20 +459,6 @@ impl Browser {
             }
         }
         c.fill(R(0, 0, w + 2, if strip_only { 39 } else { h + 2 }), 0, base);
-        if glass && self.prefs.wallpaper<landscape::WALLPAPERS {
-            // Tint the chrome with soft horizontal bands from the cached landscape.
-            for i in 0..48 {
-                let y = i * h / 48;
-                if !fresh && c.p(y) >= dirty.bottom {
-                    break;
-                }
-                const SKY: [[u32; 48]; landscape::WALLPAPERS] =
-                    include!(concat!(env!("OUT_DIR"), "/glass.rs"));
-                let sky = SKY[self.prefs.wallpaper % landscape::WALLPAPERS][i as usize];
-                let tint = mix(base, sky, if self.prefs.light { 0.045 } else { 0.13 });
-                c.fill(R(0, y, w + 2, (i + 1) * h / 48 - y + 1), 0, tint);
-            }
-        }
         if self.prefs.glass_skin(){c.glass_strip(w,h,self.internal_page!=0);}
         let geo = self.geometry();
         c.hit(R(0, 0, w, 38), A::Drag);
@@ -1495,7 +1468,7 @@ impl Browser {
                             c.fill(R(x+8,center-4,8,8),4,theme.2);
                         }
                     }
-                    if matches!(key,1|4|5|7|10|11|16|22|27|34|35|42|43) {
+                    if matches!(key,1|4|5|7|10|11|16|22|27|34|35|42) {
                         let on=value=="Вкл.";
                         c.fill(R(237+extra,center-10,40,20),10,if on{accent}else{mix(surf,dim,0.45)});
                         c.fill(R(extra+if on{259}else{240},center-7,14,14),7,if on{base}else{ink});
@@ -1764,16 +1737,12 @@ impl Browser {
         }
         if self.internal_page==0 && self.tabs[self.active].web.is_none() && !self.launching {
             if self.prefs.icons && self.prefs.shortcuts {self.tile_icons.load(&self.prefs.tiles);}
-            if self.scene.is_empty() && self.prefs.wallpaper!=start::PLAIN{
-                if self.prefs.wallpaper==themes::IMPORTED{
-                    if let Some(data)=themes::image(&self.prefs.theme_id){self.scene=data}
-                    else{self.prefs.wallpaper=start::PLAIN;self.notify("Тема недоступна")}
-                }else if self.prefs.wallpaper==start::CUSTOM{
-                  if let Some(pixels)=start::read(){self.scene=pixels}
-                  else{self.prefs.wallpaper=start::PLAIN;self.notify("Фон недоступен")}
-                }else{self.scene=landscape::wallpaper(self.prefs.wallpaper)}
-                if !self.scene.is_empty(){
-                    self.scene=start::effects(std::mem::take(&mut self.scene),&self.prefs);
+            if self.scene.is_empty() && self.prefs.wallpaper==themes::IMPORTED {
+                if let Some(pixels)=themes::image(&self.prefs.theme_id) {
+                    self.scene=start::effects(pixels,&self.prefs);
+                } else {
+                    self.prefs.wallpaper=start::PLAIN;
+                    self.notify("Тема недоступна");
                 }
             }
             self.home(&mut c, dirty);
@@ -1879,21 +1848,13 @@ impl Browser {
         };
         SetStretchBltMode(c.dc, COLORONCOLOR);
         let cyber=self.cyber_home_enabled();
-        let frame=self.backdrop.frame.as_ref();
-        let plain=self.prefs.wallpaper==start::PLAIN && frame.is_none();
+        let plain=self.prefs.wallpaper!=themes::IMPORTED || self.scene.len()!=W*H;
         let light=plain && self.prefs.light;
-        let (sw,sh,data)=if let Some(f)=frame{
-            (f.width,f.dib_height,f.pixels.as_slice())
-        }else{(W as i32,-(H as i32),self.scene.as_slice())};
-        if plain{let R(l,t,w,h)=self.geometry().page;c.fill(R(l,t,w,h),0,c.base);}
-        else if dirty.right>x && dirty.bottom>y && data.len()==(sw*sh.abs()) as usize{
-            let (sx,sy,cw,ch)=skin::crop(sw,sh.abs(),width,height,self.depth(),self.backdrop.offset,cyber);
-            info.bmiHeader.biWidth=sw;
-            info.bmiHeader.biHeight=sh;
-            StretchDIBits(c.dc,x,y,width,height,sx,sy,cw,ch,data.as_ptr().cast(),&info,DIB_RGB_COLORS,SRCCOPY);
-            if frame.is_some() && self.prefs.video_dim>0{
-                c.tint(RECT{left:x,top:y,right:x+width,bottom:y+height},0x070e1c,(u16::from(self.prefs.video_dim)*255/100) as u8);
-            }
+        if plain {
+            c.fill(self.geometry().page,0,if light && self.prefs.skin().is_none(){0xffffff}else{c.base});
+        } else if dirty.right>x && dirty.bottom>y {
+            let (sx,sy,cw,ch)=skin::crop(width,height,cyber);
+            StretchDIBits(c.dc,x,y,width,height,sx,sy,cw,ch,self.scene.as_ptr().cast(),&info,DIB_RGB_COLORS,SRCCOPY);
         }
         if cyber {
             self.cyber_home(c);
@@ -1940,9 +1901,6 @@ impl Browser {
         let cols=((pw-32)/86).clamp(2,6);
         let R(_,cy,span,_)=self.search_box();
         let room=self.prefs.room();
-        {
-        let mid=mid-(self.backdrop.offset.0*0.38).round() as i32;
-        let cy=cy-(self.backdrop.offset.1*0.38).round() as i32;
         if room {c.room_clock(mid,cy,&now,&date);}else{
         c.text(
             R(mid - 200, cy - 165, 400, 108),
@@ -1977,31 +1935,21 @@ impl Browser {
             true,
         );
         }
-        }
-        let themed_field=plain || frame.is_some() || self.prefs.skin().is_some() || self.prefs.wallpaper==themes::IMPORTED;
         let search = R(mid - span / 2, cy, span, 58);
         c.hit(search, A::HomeSearch);
         if room {c.room_search(search,self.home_input);}
         else if self.prefs.glass_skin() && !self.home_input {
             c.lens(search,design::colors(&self.prefs).field,if c.hover==A::HomeSearch{229}else{200},20);
         }else{
-        c.fill(R(search.0 - 2, cy - 2, span + 4, 62), 26, 0x162038);
-        c.fill(
-            search,
-            24,
-            if self.home_input || themed_field {design::colors(&self.prefs).field} else if c.hover == A::HomeSearch {
-                mix(0xf1f3fc, 0xffffff, c.hover_t)
-            } else {
-                0xf1f3fc
-            },
-        );
+        let border=if self.home_input || c.hover==A::HomeSearch{c.accent}else{mix(c.base,c.dim,0.38)};
+        c.card(search,24,design::colors(&self.prefs).field,border);
         }
-        c.icon(R(search.0 + 10, cy, 46, 58), "\u{e721}", 19, if self.home_input || themed_field{c.dim}else{0x485572});
+        c.icon(R(search.0 + 10, cy, 46, 58), "\u{e721}", 19, c.dim);
         c.text(
             R(search.0 + 59, cy - 1, span - 148, 58),
             if self.home_input {""} else {"Поиск или адрес сайта"},
             16,
-            if themed_field{c.dim}else{0x525b76},
+            c.dim,
             400,
             false,
         );
@@ -2079,9 +2027,10 @@ impl Browser {
             c.text(rect,&format!("{} / {}   →",offset/cap+1,pages),13,0xffffff,600,true);
         }
         let wp_rect=R(left+pw-164,foot,150,28);
-        c.hit(wp_rect,A::Option(12));
-        c.fill(wp_rect,12,if c.hover==A::Option(12){0x374764}else{0x212c45});
-        c.text(wp_rect,&format!("{}    ▾",if !self.prefs.video_path.is_empty(){"Видео"}else if self.prefs.wallpaper==themes::IMPORTED{"Оформление"}else{start::name(self.prefs.wallpaper)}),13,0xe5eafe,500,true);
+        c.hit(wp_rect,A::Option(40));
+        c.card(wp_rect,12,if c.hover==A::Option(40){c.surf}else{design::colors(&self.prefs).field},mix(c.base,c.dim,0.24));
+        c.icon(R(wp_rect.0+12,foot,22,28),"\u{e790}",14,c.accent);
+        c.text(R(wp_rect.0+36,foot,108,28),"Галерея тем",13,c.ink,500,true);
         SelectClipRgn(c.dc, null_mut());
     }
 }

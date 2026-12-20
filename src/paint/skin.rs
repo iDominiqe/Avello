@@ -75,42 +75,26 @@ impl Canvas {
     }
 }
 
-pub(super) fn crop(
-    w: i32,
-    h: i32,
-    width: i32,
-    height: i32,
-    depth: i32,
-    offset: (f32, f32),
-    cyber: bool,
-) -> (i32, i32, i32, i32) {
-    let ratio = (width.max(1) as f32) / (height.max(1) as f32);
-    let zoom = 1. + (depth as f32 * 2.4) / w.min(h) as f32;
-    let sw = ((ratio * h as f32).min(w as f32) / zoom)
-        .round()
-        .clamp(1., w as f32) as i32;
-    let sh = ((w as f32 / ratio).min(h as f32) / zoom)
-        .round()
-        .clamp(1., h as f32) as i32;
-    let x = if cyber {
-        (w - sw) * 3 / 5
-    } else {
-        (w - sw) / 2
-    };
-    let y = (h - sh) / 2;
+pub(super) fn crop(width: i32, height: i32, cyber: bool) -> (i32, i32, i32, i32) {
+    let (w, h) = (landscape::W as i32, landscape::H as i32);
+    let ratio = width.max(1) as f32 / height.max(1) as f32;
+    let sw = (ratio * h as f32).round().clamp(1., w as f32) as i32;
+    let sh = (w as f32 / ratio).round().clamp(1., h as f32) as i32;
     (
-        (x + offset.0.round() as i32).clamp(0, w - sw),
-        (y + offset.1.round() as i32).clamp(0, h - sh),
+        if cyber {
+            (w - sw) * 3 / 5
+        } else {
+            (w - sw) / 2
+        },
+        (h - sh) / 2,
         sw,
         sh,
     )
 }
+
 #[test]
-fn parallax_stays_within_image() {
-    for (w, h) in [(1, 1), (320, 880), (1920, 1080), (3400, 880)] {
-        for d in [-24., 0., 24.] {
-            let (x, y, a, b) = crop(1920, 1080, w, h, 24, (d, -d), true);
-            assert!(x >= 0 && y >= 0 && a > 0 && b > 0 && x + a <= 1920 && y + b <= 1080);
-        }
-    }
+fn static_artwork_keeps_original_aspect() {
+    assert_eq!(crop(1280, 720, false), (0, 0, 1920, 1080));
+    assert_eq!(crop(1080, 1080, false), (420, 0, 1080, 1080));
+    assert_eq!(crop(1920, 960, false), (0, 60, 1920, 960));
 }

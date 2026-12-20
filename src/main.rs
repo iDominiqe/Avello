@@ -72,13 +72,9 @@ fn rgb(c: u32) -> u32 {
 fn path() -> PathBuf {
     profiles::active_dir()
 }
-fn website_scheme(view:&WebView, scheme:u8)->windows::core::Result<()> {
+fn website_scheme(view:&WebView, prefs:&Prefs)->windows::core::Result<()> {
     use windows::core::Interface;
-    let preferred=match scheme {
-        1=>COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
-        2=>COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
-        _=>COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
-    };
+    let preferred=prefs.sites.preferred(prefs.light);
     unsafe {view.webview().cast::<ICoreWebView2_13>()?.Profile()?.SetPreferredColorScheme(preferred)}
 }
 fn allowed(s: &str) -> bool {
@@ -446,7 +442,6 @@ struct Browser {
     history: Links,
     marks: Links,
     scene: Vec<u32>,
-    backdrop:themes::Backdrop,
     tile_page:usize,
     tile_drag: Option<(usize,i32,i32)>,
     tile_icons: start::Icons,
@@ -740,7 +735,6 @@ impl Browser {
             }
         }
         self.shown_id = self.tabs[i].id;
-        self.sync_backdrop();
         if self.has_find_bar() && !self.find.query.is_empty() && switched {
             self.run_find(0);
         }
@@ -867,7 +861,7 @@ impl Browser {
             }
         };
         tools::enable(&view);
-        let _=website_scheme(&view,self.prefs.site_scheme);
+        if website_scheme(&view,&self.prefs).is_err(){self.notify("WebView2 не поддерживает выбор темы сайтов");}
         preconnect::record_view_build(t_build.elapsed(), used_warm_env);
         unsafe {
             // Wry creates the host with WS_CLIPCHILDREN only. Exclude higher
@@ -970,7 +964,16 @@ impl Browser {
         }
     }
 
+    fn sync_site_appearance(&self) -> windows::core::Result<()> {
+        // All tabs in this window share the same WebView2 profile. Set the
+        // preference once so already open documents also receive the change.
+        if let Some(view)=self.tabs.iter().find_map(|t|t.web.as_ref()){
+            website_scheme(view,&self.prefs)?;
+        }
+        Ok(())
+    }
     fn theme(&mut self) {
+        if self.sync_site_appearance().is_err(){self.notify("Не удалось применить тему сайтов");}
         unsafe {
             design::set_theme(&self.prefs);
             let c = design::colors(&self.prefs);
@@ -1318,7 +1321,6 @@ impl Browser {
                 return;
             }
             Event::Hover(x, y) => {
-                self.home_pointer(x,y);
                 if self.split.is_some_and(|p|p.dragging){
                     if x>=0 && y>=0 {
                         let area=self.geometry().page;
@@ -1669,7 +1671,6 @@ impl Browser {
             }
             A::Palette(i) if i<2=>{
                 let old=self.active_colors();
-                self.backdrop.clear(self.h);
                 self.prefs.native_theme(i);
                 self.dirty=true;
                 self.settings_cache=None;
@@ -1890,7 +1891,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             APP.with(|a| {
                 if let Ok(mut state) = a.try_borrow_mut() {
                     if let Some(b) = state.as_mut() {
-                        b.backdrop.clear(h);
                         b.motion.stop_timer(h);
                         b.paint_buf.release();
                         b.scene.clear();
@@ -1917,7 +1917,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             }
             return 0;
         }
-        WM_ACTIVATEAPP if w != 0 => {InvalidateRect(h,null(),0);}
         WM_MOVE | WM_ENTERSIZEMOVE | WM_ACTIVATEAPP if m != WM_ACTIVATEAPP || w == 0 => {
             APP.with(|a| {
                 if let Ok(mut state) = a.try_borrow_mut() {
@@ -1992,7 +1991,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             let deferred = APP.with(|a| {
                 let Ok(mut state) = a.try_borrow_mut() else { return true };
                 if let Some(b) = state.as_mut() {
-                    b.sync_backdrop();
                     b.paint(dc, ps.rcPaint);
                 }
                 false
@@ -2177,12 +2175,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             }){
                 SetCursor(LoadCursorW(null_mut(),if vertical{IDC_SIZENS}else{IDC_SIZEWE}));return 1;
             }
-        }
-        WM_TIMER if w==themes::TIMER=>{
-            APP.with(|a|if let Ok(mut state)=a.try_borrow_mut(){
-                if let Some(b)=state.as_mut(){b.backdrop_step();}
-            });
-            return 0;
         }
         WM_TIMER if w==media::full::TIMER=>{
             KillTimer(h,w);
@@ -2404,7 +2396,6 @@ fn main() {
             offset: 0,
             scroll: Default::default(),
             scene: vec![],
-            backdrop:Default::default(),
             tile_page:0,budget,
             tile_drag: None,
             tile_icons: start::Icons::default(),
@@ -2589,10 +2580,6 @@ mod tests {
         assert!(resolve("погода сегодня", 0).contains("search?q="));
         assert!(!allowed("javascript:alert(1)"));
         assert!(!allowed("file:///c:/"));
-    }
-    #[test]
-    fn art() {
-        assert_eq!(landscape::scene().len(), landscape::W * landscape::H)
     }
     #[test]
     fn edges() {

@@ -1,13 +1,11 @@
-# Avello Native 1.15.0 · Windows x64
+# Avello Native 1.15.1 · Windows x64
 
-### Themes 2.0 and live backgrounds
+### Plain start pages and website colors
 
-New profiles start with Avello Dark and no wallpaper. Choose Avello Light or Avello Dark under Settings → Appearance to reset the browser's look. Installed packages and website color preferences are preserved.
+Choose **Avello Dark** or **Avello Light** in Settings → Appearance. Both use a solid start page. After upgrading, previous backgrounds are turned off and personal files are left in place. Installed themes can still include a static illustration.
 
 - Open the gallery and try Avello Vision. Compare the native start page and appearance settings with the arrow keys. Apply or press Esc. This preview is static.
 - Refresh the gallery to check for new versions. Manage previous copies under My themes and import. The gallery only downloads full artwork when requested.
-- Enable pointer parallax in New tab settings. Select a local silent-loop background through the bottom-right wallpaper menu. Use an MP4 supported by Windows Media Foundation up to 1080p, preferably H.264 at 24–30 fps. Avello stores only its path. The video dimmer defaults to 30%.
-- Video stops when switching away from the start page, minimizing or losing focus. Returning restarts the loop. Motion requires animations and Balanced or Turbo mode.
 
 ### Media controls
 
@@ -58,16 +56,16 @@ Avello uses the window palette while waiting for the first frame of a new WebVie
 Open Settings → Appearance → Theme gallery and choose Arctic or Volt. Apply and press Ctrl+T. The bottom right opens the gallery. Choose a regular theme to return to the standard layout.
 
 
-Site appearance defaults to light independently of the window palette. Settings → Appearance also offers system and dark preferences.
+By default, websites receive the light or dark preference of the active Avello theme, including after an upgrade. Settings → Appearance → Site appearance also offers Light, Dark and the Windows setting. Websites can override this preference. Select automatic appearance on the site to follow Avello. Some open pages need a refresh (F5).
 
 ### Theme gallery
 
-Use Settings → Appearance or the new tab wallpaper menu to preview and apply a theme. The GitHub gallery loads thumbnails on demand and caches them for six hours. Only the selected wallpaper is downloaded. My themes and import provides offline access to installed themes. Open a local manifest or paste a public GitHub blob or raw URL for the JSON. The optional sibling JPG or PNG is limited to 8 MiB. Themes contain data only. See Themes for examples. Menu icons use Font Awesome Free 6.7.2 (FontAwesome-LICENSE.txt).
+Use Settings → Appearance or the gallery button on the new tab page to preview and apply a theme. The GitHub gallery loads thumbnails on demand and caches them for six hours. Only the selected wallpaper is downloaded. My themes and import provides offline access to installed themes. Open a local manifest or paste a public GitHub blob or raw URL for the JSON. The optional sibling JPG or PNG is limited to 8 MiB. Themes contain data only. See Themes for examples. Menu icons use Font Awesome Free 6.7.2 (FontAwesome-LICENSE.txt).
 
 
 ### Appearance and navigation
 
-Press Ctrl+, and select Appearance to choose one of six palettes. Accent color and wallpaper are independent. Utility pages reuse one tab. Previously opened tabs are preserved. Turn off animations to disable easing in native lists.
+Press Ctrl+, and select Appearance to choose the theme and accent color. Utility pages reuse one tab. Previously opened tabs are preserved. Turn off animations to disable easing in native lists.
 
 ### Developer tools and extensions
 
@@ -108,17 +106,17 @@ Inspired by [Floorp](https://docs.floorp.app/docs/features/split-view/), [Zen](h
 
 Open `avello://settings` with Ctrl+, and press Ctrl+F to search across categories. The sidebar has been removed. Internal pages open as native tabs. GitHub download links refer to the published release.
 
-Drag shortcuts to reorder them. Icons are cached locally after visiting matching sites. The wallpaper menu includes dimming and blur. Enable the CPU and RAM widget or automatic game mode in Settings. Game mode applies a shorter idle timeout to eligible background tabs while Avello is minimized or Windows reports a full-screen Direct3D game.
+Drag shortcuts to reorder them. Icons are cached locally after visiting matching sites. Enable the CPU and RAM widget or automatic game mode in Settings. Game mode applies a shorter idle timeout to eligible background tabs while Avello is minimized or Windows reports a full-screen Direct3D game.
 
 ## Start page and resource limits
 
-Select the wallpaper button at the bottom right to import a JPEG, PNG or BMP, restore the last custom image or use a plain theme background. Use Add to create shortcuts. Right-click to edit, move or delete them. Each profile stores up to 48 shortcuts.
+Use Add to create shortcuts. Right-click to edit, move or delete them. Each profile stores up to 48 shortcuts.
 
 The CPU and RAM options in Performance control logical processors and committed memory for the Avello process tree after restart. Both limits are optional. Child processes may inherit them. A low memory cap can cause allocation failures and data loss. Start AvelloNative.exe with `--no-limits` to recover and reset both settings. GitHub download links point to the latest published release.
 
 ## Screenshots
 
-### Dark Theme & Procedural Home Screen (`Аврора` Wallpaper)
+### Earlier version of the start page
 ![Avello Native Dark Home Screen](docs/screenshots/home-dark.png)
 
 ### Live Web Browsing & Avello Shield
@@ -144,7 +142,7 @@ The CPU and RAM options in Performance control logical processors and committed 
   - Install from the **Chrome Web Store** (by URL or 32-character extension ID), unpacked directories (`manifest.json` MV2/MV3 + `_locales`), or `.crx` / `.zip` packages with pre-extraction ZIP path validation.
   - One-click import from **Chrome, Edge, Brave, Vivaldi, and Yandex Browser**, plus `chrome-extension://` popup and options pages (`Ctrl+Shift+E`).
 - **🎨 Design & 60–240 Hz Animations**
-  - Light and Dark themes, **6 color accents** (`Mint`, `Lilac`, `Sky`, `Peach`, `Emerald`, `Rose`), **5 procedural wallpapers**, and Windows 11 DWM rounded corners + accent borders.
+  - Light and Dark themes, customizable accents, Windows 11 DWM rounded corners and accent borders.
   - High-refresh `Motion` engine auto-detecting monitor Hz (`60` / `120` / `144` / `240 Hz`) backed by cached GDI fonts, stock brushes, and a persistent `BackBuffer` — halting timers completely when idle or minimized for 0% idle CPU usage.
 - **👤 User Profiles & Guest Mode**
   - Complete per-profile data isolation under `%LOCALAPPDATA%\AvelloNative\Profiles\<id>` (WebView2 storage, tabs, preferences, bookmarks, DPAPI vault, extensions).

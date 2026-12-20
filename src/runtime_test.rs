@@ -23,6 +23,80 @@ pub(crate) fn pump(mut ready: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+// Changing the profile preference is asynchronous in the renderer.
+fn check_scheme(view: &WebView, light: bool, domain: Option<&str>) {
+    let start = Instant::now();
+    loop {
+        let result = Arc::new(std::sync::Mutex::new(None));
+        let got = result.clone();
+        view.evaluate_script_with_callback(
+            r#"[location.hostname, matchMedia('(prefers-color-scheme: dark)').matches,
+                matchMedia('(prefers-color-scheme: light)').matches,
+                document.documentElement.getAttribute('data-color-mode'),
+                document.documentElement.hasAttribute('dark'),
+                getComputedStyle(document.body).backgroundColor]"#,
+            move |value| *got.lock().unwrap() = Some(value),
+        ).unwrap();
+        pump(|| result.lock().unwrap().is_some());
+        let value = result.lock().unwrap().take().unwrap();
+        let state: serde_json::Value = serde_json::from_str(&value).unwrap();
+        if domain.is_none_or(|host| state[0] == host) && state[1] == (!light) && state[2] == light {
+            println!("Page appearance {state}");
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "light={light}, {state}");
+        let last = Instant::now();
+        pump(|| last.elapsed() >= Duration::from_millis(100));
+    }
+}
+
+#[test]
+#[ignore = "Requires Windows WebView2 and public GitHub and YouTube access"]
+fn live_site_appearance() {
+    unsafe {
+        assert!(CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0);
+        let h = CreateWindowExW(
+            0, wide("STATIC").as_ptr(), null(), WS_OVERLAPPEDWINDOW,
+            0, 0, 980, 700, null_mut(), null_mut(), GetModuleHandleW(null()), null(),
+        );
+        assert!(!h.is_null());
+        let dir = std::env::temp_dir().join(format!("Avello-Colors-{}", passwords::random_nonce()));
+        let mut context = WebContext::new(Some(dir.clone()));
+        let mut prefs = Prefs::default();
+        let mut views: Vec<WebView> = Vec::new();
+        for url in ["https://github.com/iDominiqe/Avello", "https://www.youtube.com/"] {
+            let ready = Arc::new(AtomicBool::new(false));
+            let done = ready.clone();
+            let mut builder = WebViewBuilder::new_with_web_context(&mut context)
+                .with_additional_browser_args(WEB_ARGS)
+                .with_on_page_load_handler(move |e, _| {
+                    done.store(matches!(e, wry::PageLoadEvent::Finished), Ordering::SeqCst)
+                });
+            if let Some(first) = views.first() {
+                builder = builder.with_environment(first.environment());
+            }
+            let view = builder.build_as_child(&Host(h)).unwrap();
+            website_scheme(&view, &prefs).unwrap();
+            view.load_url(url).unwrap();
+            pump(|| ready.load(Ordering::SeqCst));
+            views.push(view);
+        }
+        for light in [false, true, false] {
+            prefs.native_theme(usize::from(light));
+            website_scheme(&views[0], &prefs).unwrap();
+            let start = Instant::now();
+            pump(|| start.elapsed() > Duration::from_millis(800));
+            for (view, domain) in views.iter().zip(["github.com", "www.youtube.com"]) {
+                check_scheme(view, light, Some(domain));
+            }
+        }
+        drop(views);
+        drop(context);
+        DestroyWindow(h);
+        CoUninitialize();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
 #[test]
 #[ignore = "Requires Windows WebView2 Runtime"]
 fn sleep_and_resume() {
@@ -64,15 +138,12 @@ fn sleep_and_resume() {
             .unwrap();
         pump(|| ready.load(Ordering::SeqCst));
         tools::enable(&view);
-        website_scheme(&view, 0).unwrap();
-        let light = Arc::new(AtomicBool::new(false));
-        let got = light.clone();
-        view.evaluate_script_with_callback(
-            "matchMedia('(prefers-color-scheme: light)').matches",
-            move |s| got.store(s == "true", Ordering::SeqCst),
-        )
-        .unwrap();
-        pump(|| light.load(Ordering::SeqCst));
+        let mut prefs = Prefs::default();
+        for light in [false, true] {
+            prefs.native_theme(usize::from(light));
+            website_scheme(&view, &prefs).unwrap();
+            check_scheme(&view, light, None);
+        }
         let mut enabled = windows::core::BOOL::default();
         view.webview()
             .Settings()

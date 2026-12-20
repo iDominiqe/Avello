@@ -35,7 +35,9 @@ pub struct Style {
     pub layout: Layout,
     pub font: Typeface,
     pub radius: u8,
-    pub depth: u8,
+    // Retained only for compatibility with existing 1.15.0 gallery IDs.
+    #[serde(default)]
+    depth: u8,
     pub search_width: u16,
     pub clock_size: u8,
     pub colors: Swatches,
@@ -115,7 +117,6 @@ impl Theme {
             IMPORTED
         };
         p.glass = self.style.is_some_and(|s| s.layout == Layout::Glass);
-        p.video_path.clear();
         p.applied = self.applied();
     }
     fn applied(&self) -> Applied {
@@ -172,7 +173,6 @@ impl Prefs {
         self.accent = 0;
         self.glass = false;
         self.wallpaper = start::PLAIN;
-        self.video_path.clear();
         self.dim_percent = 0;
         self.blur_radius = 0;
     }
@@ -189,18 +189,17 @@ mod tests {
         let mut p = Prefs::default();
         assert_eq!(p.wallpaper, start::PLAIN);
         assert!(!p.glass);
-        p.site_scheme = 2;
+        p.sites = profile::SiteAppearance::Dark;
         let links = p.tiles.len();
         vision().configure(&mut p);
         assert!(p.glass_skin());
         p.theme_id = "A".repeat(64);
-        p.video_path = "clip.mp4".into();
         for n in 0..=1 {
             p.native_theme(n);
-            assert!(p.skin().is_none() && p.theme_id.is_empty() && p.video_path.is_empty());
+            assert!(p.skin().is_none() && p.theme_id.is_empty());
             assert!(!p.glass && p.wallpaper == start::PLAIN);
             assert_eq!(p.tiles.len(), links);
-            assert_eq!(p.site_scheme, 2);
+            assert_eq!(p.sites, profile::SiteAppearance::Dark);
             assert_eq!(p.light, n == 1);
         }
     }

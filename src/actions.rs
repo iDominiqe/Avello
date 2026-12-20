@@ -183,10 +183,6 @@ impl Browser {
             ),
             (10, "Анимации", check(self.prefs.motion)),
             (11, "Стекло", check(self.prefs.glass)),
-            (12,
-                "Фон вкладки",
-                if self.prefs.video_path.is_empty(){start::name(self.prefs.wallpaper).into()}else{"Видео".into()},
-            ),
             (13,
                 "Сон вкладок",
                 match self.prefs.mode {
@@ -227,12 +223,9 @@ impl Browser {
             (33, "Лимит памяти",limits::ram_label(self.prefs.ram_gb)),
             (34, "Виджет CPU и RAM", check(self.prefs.resource_widget)),
             (35, "Автоматический игровой режим", check(self.prefs.gaming)),
-            (36, "Затемнение", format!("{}%", if self.prefs.video_path.is_empty(){self.prefs.dim_percent}else{self.prefs.video_dim})),
-            (37, "Размытие", format!("{} пкс", self.prefs.blur_radius)),
             (38, "Avello Shield", "Открыть".into()),
-            (41, "Оформление сайтов",["Светлое","Системное","Тёмное"][self.prefs.site_scheme as usize%3].into()),
+            (41, "Оформление сайтов", self.prefs.sites.label().into()),
             (40, "Галерея тем","Открыть".into()),
-            (43, "Параллакс фона",check(self.prefs.parallax)),
             (39, "Диспетчер задач", "Открыть".into()),
         ]
     }
@@ -240,14 +233,21 @@ impl Browser {
         let p = &mut self.prefs;
         match j {
             41=>{
-                let next=(p.site_scheme+1)%3;
-                if let Some(v)=self.tabs.iter().find_map(|t|t.web.as_ref()){
-                    if website_scheme(v,next).is_err(){self.notify("Смена схемы недоступна");return;}
+                use profile::SiteAppearance::*;
+                let modes=[Browser,Light,Dark,System];
+                let labels=modes.map(|v|format!("{}{}",if v==p.sites{"✓  "}else{"     "},v.label()));
+                let items:Vec<_>=labels.iter().enumerate().map(|(i,s)|(s.as_str(),A::Item(i))).collect();
+                let A::Item(i)=choose(self.h,&items) else{return;};
+                let Some(&mode)=modes.get(i) else{return;};
+                let old=p.sites;
+                p.sites=mode;
+                if self.sync_site_appearance().is_err(){
+                    self.prefs.sites=old;
+                    self.notify("Не удалось применить тему сайтов");
+                    return;
                 }
-                p.site_scheme=next;
             }
             40 => {self.theme_gallery();return;}
-            43 => p.parallax=!p.parallax,
             0 => self.act(A::Theme),
             1 => {
                 p.restore = !p.restore;
@@ -303,7 +303,6 @@ impl Browser {
             }
             10 => p.motion = !p.motion,
             11 => p.glass = !p.glass,
-            12 => { self.background_menu();return }
             31=>{self.tiles_menu();return}
             32|33=>{self.limit_menu(j==32);return}
             13 => {
@@ -384,7 +383,6 @@ impl Browser {
                 p.gaming = !p.gaming;
                 self.sync_game_mode();
             }
-            36 | 37 => { self.effect_menu(j == 36); return }
             30 => {
                 let next = match p.valid_threads() {
                     1 => 4,

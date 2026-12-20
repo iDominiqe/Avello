@@ -1,11 +1,10 @@
 use super::*;
-use landscape::{H, W, WALLPAPERS, WALLPAPER_NAMES};
+use landscape::{H, W};
 use serde::{Deserialize, Serialize};
 use std::fs;
-pub const PLAIN: usize = WALLPAPERS;
-pub const CUSTOM: usize = PLAIN + 1;
+// Keep the original on-disk value. IDs 0..=4 and 6 are retired backgrounds.
+pub const PLAIN: usize = 5;
 pub const MAX: usize = 48;
-const IMAGE: &str = "background.bgr";
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Tile {
     pub title: String,
@@ -52,29 +51,6 @@ pub fn tile(title: &str, input: &str) -> Option<Tile> {
         url: url.into(),
     };
     valid(&t).then_some(t)
-}
-pub fn name(n: usize) -> &'static str {
-    match n {
-        themes::IMPORTED => "Тема",
-        CUSTOM => "Мой фон",
-        PLAIN => "Без фона",
-        _ => WALLPAPER_NAMES[n % WALLPAPERS],
-    }
-}
-pub fn read() -> Option<Vec<u32>> {
-    let file = path().join(IMAGE);
-    if fs::metadata(&file).ok()?.len() != (W * H * 4) as u64 {
-        return None;
-    }
-    let data = fs::read(file).ok()?;
-    if data.len() != W * H * 4 {
-        return None;
-    }
-    Some(
-        data.chunks_exact(4)
-            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], 0]))
-            .collect(),
-    )
 }
 fn crop(w: u32, h: u32) -> (i32, i32, i32, i32) {
     let sw = w.min(h * W as u32 / H as u32).max(1);
@@ -168,79 +144,6 @@ pub(super) fn decode_size(file: &std::path::Path, width: usize, height: usize) -
     }
 }
 impl Browser {
-    pub fn background_menu(&mut self) {
-        let exists = path().join(IMAGE).is_file();
-        let mut items: Vec<_> = (0..=PLAIN).map(|i| (name(i), A::Item(i))).collect();
-        if exists {
-            items.push((name(CUSTOM), A::Item(CUSTOM)))
-        }
-        items.insert(0,("Галерея тем…",A::Option(40)));
-        items.push(("Выбрать изображение…", A::Item(CUSTOM + 1)));
-        items.push(("Видео с компьютера…", A::Item(CUSTOM+2)));
-        if !self.prefs.video_path.is_empty(){
-            items.push(("Затемнение видео…",A::Option(36)));
-            items.push(("Отключить видео",A::Item(CUSTOM+3)));
-        }
-        items.push(("", A::None));
-        if self.prefs.wallpaper != PLAIN && self.prefs.video_path.is_empty() {
-            items.push((if self.prefs.parallax{"Параллакс   ✓"}else{"Параллакс"},A::Option(43)));
-            items.push(("Затемнение…", A::Option(36)));
-            items.push(("Размытие…", A::Option(37)));
-        }
-        items.push(("Настроить ярлыки…", A::Option(31)));
-        items.push(("Виджет CPU и RAM", A::Option(34)));
-        let pick = actions::choose(self.h, &items);
-        if let A::Option(n) = pick {
-            self.option(n);
-            return;
-        }
-        let A::Item(index) = pick else { return };
-        if index==CUSTOM+2 || index==CUSTOM+3{
-            self.prefs.video_path=if index==CUSTOM+2{
-                let Some(file)=transfer::pick_open_file(self.h,"MP4 (до 1080p)\0*.mp4\0\0","Видео без звука для новой вкладки") else{return;};
-                file.to_string_lossy().to_string()
-            }else{String::new()};
-            self.backdrop.clear(self.h);
-            self.dirty=true;
-            self.save();
-            if !self.prefs.video_path.is_empty() && (!self.prefs.motion || matches!(self.effective_mode(),policy::Mode::Gaming|policy::Mode::Eco)){
-                self.notify("Включите анимации и сбалансированный режим");
-            }
-            self.redraw();
-            return;
-        }
-        if index > CUSTOM {
-            let Some(file) = transfer::pick_open_file(
-                self.h,
-                "Изображения (JPEG, PNG, BMP)\0*.jpg;*.jpeg;*.png;*.bmp\0\0",
-                "Фон новой вкладки",
-            ) else {
-                return;
-            };
-            let Some(pixels) = decode(&file) else {
-                self.notify("Не удалось открыть изображение");
-                return;
-            };
-            let tmp = path().join("background.tmp");
-            let data: Vec<u8> = pixels.iter().flat_map(|px| px.to_le_bytes()).collect();
-            if fs::write(&tmp, data)
-                .and_then(|_| fs::rename(&tmp, path().join(IMAGE)))
-                .is_err()
-            {
-                self.notify("Не удалось сохранить фон");
-                return;
-            }
-            self.scene = effects(pixels, &self.prefs);
-        } else {
-            self.scene = vec![]
-        }
-        self.prefs.video_path.clear();
-        self.backdrop.clear(self.h);
-        self.prefs.wallpaper = index.min(CUSTOM);
-        self.dirty = true;
-        self.save();
-        self.redraw();
-    }
     pub fn edit_link(&mut self, idx: Option<usize>) {
         if idx.is_none() && self.prefs.tiles.len() >= MAX {
             self.notify("Достигнут предел в 48 ярлыков");
@@ -427,51 +330,6 @@ pub fn effects(mut pixels: Vec<u32>, prefs: &Prefs) -> Vec<u32> {
     }
     pixels
 }
-impl Browser {
-    pub fn effect_menu(&mut self, dim: bool) {
-        let video=!self.prefs.video_path.is_empty();
-        if video && !dim {self.notify("Размытие доступно для изображений");return;}
-        if !video && self.prefs.wallpaper == PLAIN {
-            self.notify("Сначала выберите фон вкладки");
-            return;
-        }
-        let (values, selected, unit) = if dim {
-            ([0, 10, 20, 30, 45, 60, 75], if video{self.prefs.video_dim}else{self.prefs.dim_percent}, "%")
-        } else {
-            ([0, 2, 4, 8, 12, 16, 24], self.prefs.blur_radius, " пкс")
-        };
-        let names: Vec<_> = values
-            .iter()
-            .map(|&v| {
-                format!(
-                    "{}{}{}",
-                    if v == selected { "✓  " } else { "     " },
-                    v,
-                    unit
-                )
-            })
-            .collect();
-        let menu: Vec<_> = names
-            .iter()
-            .zip(values)
-            .map(|(n, v)| (n.as_str(), A::Item(v as usize)))
-            .collect();
-        if let A::Item(n) = actions::choose(self.h, &menu) {
-            if video {
-                self.prefs.video_dim=n as u8
-            } else if dim {
-                self.prefs.dim_percent = n as u8
-            } else {
-                self.prefs.blur_radius = n as u8
-            }
-            self.scene = vec![];
-            self.dirty = true;
-            self.save();
-            self.redraw()
-        }
-    }
-}
-
 // Cache only icons WebView2 already supplied for an explicitly saved shortcut.
 #[derive(Default)]
 pub struct Icons {

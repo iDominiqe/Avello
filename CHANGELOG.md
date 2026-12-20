@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.15.1 · Plain start pages and matching website colors
+
+- Avello Light and Avello Dark now use solid white and dark start pages. Removed the five bundled landscapes, local wallpaper and video controls, and pointer parallax. Optional gallery art stays still.
+- Existing and new profiles now default to following Avello for website colors. WebView2 receives the preference before navigation and when the theme changes. Light, dark and Windows overrides remain available.
+- Previously selected local files remain untouched. Existing theme packages and their previews still work.
+
 ## 1.15.0 · Themes 2.0 and live backgrounds
 
 - Added plain Avello Light and Dark presets, a versioned GitHub gallery, optional style tokens and a native preview of both the start page and appearance settings.

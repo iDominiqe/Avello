@@ -4,6 +4,37 @@ use std::fs;
 mod recovery;
 pub use recovery::Recovery;
 pub const CLOSED_LIMIT: usize = 25;
+
+// Old profiles wrote site_scheme=0 even when the user never selected Light.
+// A distinct field lets those profiles follow Avello on upgrade and preserves
+// explicit overrides selected in the new menu on subsequent restarts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SiteAppearance {
+    #[default]
+    Browser,
+    Light,
+    Dark,
+    System,
+}
+impl SiteAppearance {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Browser => "Как в Avello",
+            Self::Light => "Светлое",
+            Self::Dark => "Тёмное",
+            Self::System => "Как в Windows",
+        }
+    }
+    pub fn preferred(self, light:bool) -> COREWEBVIEW2_PREFERRED_COLOR_SCHEME {
+        match self {
+            Self::Browser if light => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+            Self::Browser | Self::Dark => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+            Self::Light => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+            Self::System => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
+        }
+    }
+}
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 #[serde(default)]
 pub struct Saved {
@@ -59,7 +90,7 @@ pub struct Prefs {
     pub forms: bool,
     pub light: bool,
     pub palette: usize,
-    pub site_scheme:u8,
+    pub sites: SiteAppearance,
     #[serde(alias="dock",deserialize_with="read_preview")]
     pub preview: bool,
     pub auto_pip: bool,
@@ -88,9 +119,6 @@ pub struct Prefs {
     pub theme_id:String,
     #[serde(skip)]
     pub applied:themes::Applied,
-    pub video_path:String,
-    pub video_dim:u8,
-    pub parallax:bool,
     pub auto_update: bool,
     pub target_hz: u32,
     pub download_threads: usize,
@@ -145,7 +173,7 @@ impl Default for Prefs {
             forms: true,
             light: false,
             palette: 0,
-            site_scheme:0,
+            sites: SiteAppearance::Browser,
             preview: false,
             auto_pip: false,
             restore: true,
@@ -171,9 +199,6 @@ impl Default for Prefs {
             glass: false,
             wallpaper: start::PLAIN,
             applied: Default::default(),
-            video_path: String::new(),
-            video_dim:30,
-            parallax:true,
             theme_id:String::new(),
             auto_update: true,
             target_hz: 0,
@@ -206,15 +231,16 @@ pub struct Profile {
 impl Profile {
     fn normalize(&mut self) {
         let data = self;
-        data.prefs.site_scheme%=3;
         data.prefs.palette=design::theme_index(&data.prefs);
         data.prefs.light=design::THEMES[data.prefs.palette].6;
+        if data.prefs.theme_id.is_empty() {
+            data.prefs.palette = usize::from(data.prefs.light);
+        }
         data.prefs.accent %= design::ACCENTS;
-        if data.prefs.wallpaper > themes::IMPORTED || (data.prefs.wallpaper==themes::IMPORTED && !themes::valid_id(&data.prefs.theme_id)) {
-            data.prefs.wallpaper = 0
+        if data.prefs.wallpaper != themes::IMPORTED || !themes::valid_id(&data.prefs.theme_id) {
+            data.prefs.wallpaper = start::PLAIN;
         }
         data.prefs.dim_percent = data.prefs.dim_percent.min(75);
-        data.prefs.video_dim=data.prefs.video_dim.min(75);
         data.prefs.blur_radius = data.prefs.blur_radius.min(24);
         data.prefs.tiles.retain(start::valid);
         data.prefs.tiles.truncate(start::MAX);
@@ -329,6 +355,50 @@ pub fn reorder(tabs: &mut Vec<Tab>, active: &mut usize, from: usize, to: usize) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn migrate_backgrounds_and_site_preference() {
+        for wallpaper in [0, 1, 2, 3, 4, 5, 6, 7, 100] {
+            for old_mode in 0..=2 {
+                let mut p: Profile = serde_json::from_value(serde_json::json!({
+                    "prefs": {"wallpaper":wallpaper, "palette":3, "site_scheme":old_mode,
+                              "parallax":true, "video_path":"obsolete.mp4"}
+                })).unwrap();
+                p.normalize();
+                assert_eq!(p.prefs.wallpaper, start::PLAIN);
+                assert_eq!(p.prefs.palette, 0);
+                assert_eq!(p.prefs.sites, SiteAppearance::Browser);
+                let saved = serde_json::to_value(&p.prefs).unwrap();
+                for obsolete in ["parallax", "video_path", "site_scheme"] {
+                    assert!(saved.get(obsolete).is_none());
+                }
+            }
+        }
+        let mut p = Profile::default();
+        p.prefs.theme_id = "a".repeat(64);
+        p.prefs.wallpaper = themes::IMPORTED;
+        p.prefs.palette = design::ROOM;
+        p.normalize();
+        assert_eq!(p.prefs.wallpaper, themes::IMPORTED);
+        assert_eq!(p.prefs.palette, design::ROOM);
+        assert!(p.prefs.light);
+    }
+    #[test]
+    fn site_appearance_round_trip() {
+        use SiteAppearance::{Browser, Dark, Light, System};
+        let dark = COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK;
+        let light = COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT;
+        let auto = COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO;
+        for (mode, on_dark, on_light) in [
+            (Browser, dark, light), (Dark, dark, dark),
+            (Light, light, light), (System, auto, auto),
+        ] {
+            let mut prefs = Prefs::default();
+            prefs.sites = mode;
+            let saved: Prefs = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+            assert_eq!(saved.sites.preferred(false), on_dark);
+            assert_eq!(saved.sites.preferred(true), on_light);
+        }
+    }
     #[test]
     fn lazy_restore() {
         let mut p = Profile::default();

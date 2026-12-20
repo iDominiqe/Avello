@@ -46,7 +46,7 @@ unsafe fn snapshots(
         message:String::new(),settings_query:String::new(),settings_cache:None,regions:vec![],
         hover:A::None,paint_buf:Default::default(),motion:Default::default(),tile_page:0,
         home_input:false,launching:false,scroll:Default::default(),offset:0,minute:0,
-        split:None,backdrop:Default::default());
+        split:None);
     Some((bitmaps, [a, z]))
 }
 struct Preview {

@@ -30,7 +30,7 @@ pub const GROUPS: [(&str, &str, &[usize]); 5] = [
     (
         "Внешний вид",
         "\u{e790}",
-        &[40, 0, 41, 9, 10, 11, 5, 22, 29],
+        &[40, 0, 41, 9, 43, 44, 45, 10, 11, 46, 47, 48, 5, 22, 29],
     ),
     ("Новая вкладка", "\u{e710}", &[4, 31, 34]),
     (
@@ -160,8 +160,11 @@ impl Browser {
     pub fn row_height(&self) -> i32 {
         if self.internal_page == DOWNLOADS {
             68
+        } else if self.appearance_open() {
+            let area = self.geometry().content;
+            appearance::stride(area.2,area.3)
         } else if self.internal_page == 5 && self.geometry().content.3 >= 550 {
-            64
+            [72, 64, 44][self.prefs.appearance.density]
         } else {
             44
         }
@@ -185,7 +188,7 @@ impl Browser {
                     continue;
                 };
                 let alias = match key {
-                    0 => "тема темы палитра белая светлая тёмная темная light dark",
+                    0 => "авто windows тема темы палитра белая светлая тёмная темная light dark",
                     38 => "блокировка рекламы трекеры cookies ютуб youtube совместимость защита сайтов",
                     32 => "cpu ядра",
                     33 => "ram озу оперативная память",
@@ -256,7 +259,7 @@ mod tests {
         ids.sort_unstable();
         assert_eq!(
             ids,
-            (0..43)
+            (0..49)
                 .filter(|i| !matches!(i, 12 | 17..=21 | 23 | 36 | 37))
                 .collect::<Vec<_>>()
         );
@@ -297,6 +300,12 @@ mod tests {
 
 pub fn hint(key: usize) -> &'static str {
     match key {
+        43 => "Интервалы между пунктами настроек и ярлыками",
+        44 => "Надписи и поля ввода браузера",
+        45 => "Радиус углов карточек и кнопок",
+        46 => "Выделять активное поле более толстой рамкой",
+        47 => "Разделять пункты настроек тонкими линиями",
+        48 => "Уменьшить значки и отступы в списке разделов",
         42 => "Показывать играющее видео поверх окон · Ctrl+Shift+M",
         41 => "Сайты с автоматической темой учитывают этот выбор",
         40 => "Примерка, установка и обновление с GitHub",

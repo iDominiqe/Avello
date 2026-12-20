@@ -20,9 +20,9 @@ pub fn theme_index(p:&Prefs)->usize{
     if p.palette<2 || p.palette>=THEMES.len(){usize::from(p.light)}else{p.palette}
 }
 
-pub const ACCENTS: usize = 7;
+pub const ACCENTS: usize = 9;
 pub const ACCENT_NAMES: [&str; ACCENTS] =
-    ["Мята", "Сирень", "Небо", "Персик", "Изумруд", "Роза", "Сигнал"];
+    ["Мята", "Сирень", "Небо", "Персик", "Изумруд", "Роза", "Солнце", "Красный", "Коралл"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Colors {
@@ -48,9 +48,9 @@ impl Colors {
 pub fn colors(p: &Prefs) -> Colors {
     let (_,base,field,ink,dim,surface,light)=THEMES[theme_index(p)];
     let accents=if light {
-        [0x00645e, 0x633caa, 0x155796, 0x933818, 0x0a693f, 0xa52759, 0xc43809]
+        [0x00645e, 0x633caa, 0x155796, 0x933818, 0x0a693f, 0xa52759, 0x805700, 0xb51b33, 0xac352b]
     }else{
-        [0x78ead5, 0xc6a7ff, 0x80caff, 0xffb493, 0x5eeea0, 0xff9bc2, 0xf4fa24]
+        [0x78ead5, 0xc6a7ff, 0x80caff, 0xffb493, 0x5eeea0, 0xff9bc2, 0xffd451, 0xff818d, 0xff9a87]
     };
     let mut palette=Colors {
         base,
@@ -58,7 +58,12 @@ pub fn colors(p: &Prefs) -> Colors {
         ink,
         dim,
         surface,
-        accent: if p.palette==ROOM && p.accent==5 {0xb32678}else{accents[p.accent % ACCENTS]},
+        accent: match (p.palette, p.accent) {
+            (ROOM,5) => 0xb32678,
+            (6,6) => 0xc43809,
+            (7,6) => 0xf4fa24,
+            _ => accents[p.accent % ACCENTS],
+        },
     };
     if let Some(style)=p.skin(){
         let mut styled=style.palette();
@@ -78,13 +83,18 @@ pub unsafe fn apply_dwm(h: HWND, light: bool, border_rgb: u32) {
 // EDIT asks for its colours synchronously during EM_SETSEL and WM_SETTEXT.
 // Never borrow APP here: it is already borrowed by the command dispatcher.
 thread_local! {
+ static FONT:Cell<&'static str>=const{Cell::new("Segoe UI")};
+ static RADIUS:Cell<u8>=const{Cell::new(0)};
  static STYLE:Cell<Option<themes::Style>>=const{Cell::new(None)};
  static PALETTE:Cell<Colors>=Cell::new(colors(&Prefs::default()));
  static LABELS:RefCell<Vec<(String,char)>>=const{RefCell::new(Vec::new())};
 }
 pub fn style()->Option<themes::Style>{STYLE.with(Cell::get)}
-pub fn family()->&'static str{style().map_or("Segoe UI",|s|s.font.family())}
+pub fn family()->&'static str{FONT.with(Cell::get)}
+pub fn radius()->u8{RADIUS.with(Cell::get)}
 pub fn set_theme(p: &Prefs) {
+    FONT.with(|v|v.set(p.ui_family()));
+    RADIUS.with(|v|v.set(p.appearance.radius));
     STYLE.with(|v|v.set(p.skin()));
     PALETTE.with(|v| v.set(colors(p)))
 }

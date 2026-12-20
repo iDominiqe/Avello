@@ -91,6 +91,7 @@ pub struct Prefs {
     pub light: bool,
     pub palette: usize,
     pub sites: SiteAppearance,
+    pub appearance: appearance::Settings,
     #[serde(alias="dock",deserialize_with="read_preview")]
     pub preview: bool,
     pub auto_pip: bool,
@@ -174,6 +175,7 @@ impl Default for Prefs {
             light: false,
             palette: 0,
             sites: SiteAppearance::Browser,
+            appearance: Default::default(),
             preview: false,
             auto_pip: false,
             restore: true,
@@ -237,6 +239,7 @@ impl Profile {
             data.prefs.palette = usize::from(data.prefs.light);
         }
         data.prefs.accent %= design::ACCENTS;
+        data.prefs.appearance.normalize();
         if data.prefs.wallpaper != themes::IMPORTED || !themes::valid_id(&data.prefs.theme_id) {
             data.prefs.wallpaper = start::PLAIN;
         }

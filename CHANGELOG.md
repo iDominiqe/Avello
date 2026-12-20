@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.16.0 · Native appearance editor
+
+- Added a responsive appearance panel with a live window sample, highlighted accent swatches, font selection and draggable density and corner controls.
+- Added automatic light and dark switching with Windows, optional stronger focus outlines, setting separators and compact navigation.
+- Preserved the automatic website preference, solid start pages, gallery and searchable settings.
+
 ## 1.15.1 · Plain start pages and matching website colors
 
 - Avello Light and Avello Dark now use solid white and dark start pages. Removed the five bundled landscapes, local wallpaper and video controls, and pointer parallax. Optional gallery art stays still.

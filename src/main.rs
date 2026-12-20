@@ -28,6 +28,7 @@ mod updater;
 mod web;
 mod view_state;
 use profile::*;
+mod appearance;
 mod landscape;
 mod start;
 mod split;
@@ -161,6 +162,7 @@ enum A {
     Quit,
     Theme,
     Palette(usize),
+    Look(appearance::Choice),
     Page(u8),
     Shield(shield::Action),
     Password(u8),
@@ -216,6 +218,7 @@ enum Event {
     ExtSynced(Vec<extensions::LiveExt>),
     PageCode(Option<(String, bool)>),
     ThemeReady,
+    SystemColors,
     ExtDownloaded,
     ExtAdded(Result<(extensions::ExtensionMeta, ICoreWebView2BrowserExtension), String>),
     ExtToggled(String, bool, bool),
@@ -407,6 +410,8 @@ struct Browser {
     paint_buf: paint::BackBuffer,
     motion: design::Motion,
     preview: preview::State,
+    style_drag: Option<appearance::Choice>,
+    edit_family: &'static str,
     settings_group:usize,
     settings_query:String,
     settings_cache:Option<pages::Rows>,
@@ -526,11 +531,12 @@ impl Browser {
                 return;
             }
             let scale = GetDpiForWindow(self.h) as f32 / 96.;
-            if self.scale != scale || self.font.is_null() {
+            if self.scale != scale || self.font.is_null() || self.edit_family != self.prefs.ui_family() {
                 self.scale = scale;
                 paint::clear_font_cache();
                 self.paint_buf.release();
-                let new = paint::font(self.px(13), 400, "Segoe UI");
+                self.edit_family = self.prefs.ui_family();
+                let new = paint::font(self.px(13), 400, self.edit_family);
                 SendMessageW(self.edit, WM_SETFONT, new as usize, 1);
                 if !self.passwords.search_edit.is_null() {
                     SendMessageW(self.passwords.search_edit, WM_SETFONT, new as usize, 1);
@@ -1085,6 +1091,12 @@ impl Browser {
                 }
             }
             Event::ThemeReady=>self.theme_ready(),
+            Event::SystemColors => {
+                if !self.prefs.sync_system_theme() { return; }
+                self.theme();
+                self.dirty = true;
+                self.save();
+            }
             Event::ExtDownloaded => {
                 let res = self.extensions.inbox.lock().unwrap().take();
                 if let Some(res) = res {
@@ -1243,6 +1255,9 @@ impl Browser {
             }
             Event::Act(a) => {
                 self.act(a);
+                if matches!(a, A::Look(choice) if choice.slider()) && self.style_drag.is_none() {
+                    self.save();
+                }
                 if self.internal_page==0 && matches!(a, A::Select(_)) && self.tabs.iter().all(|t| t.web.is_none()) {
                     self.start_env_warmup();
                 }
@@ -1281,6 +1296,7 @@ impl Browser {
                     1|2 => self.link_rows().len(),
                     3 => self.tabs.len(),
                     4 => self.download_rows().len(),
+                    5 if self.appearance_open() => self.appearance_rows(),
                     5 => self.settings_rows().len(),
                     6 => self.tabs.len() + 4,
                     7 => self.shield_rows().len(),
@@ -1321,6 +1337,15 @@ impl Browser {
                 return;
             }
             Event::Hover(x, y) => {
+                if let Some(drag) = self.style_drag {
+                    if x >= 0 {
+                        if let Some(choice) = self.slider_at(drag, x) {
+                            self.change_appearance(choice);
+                            self.redraw_list();
+                        }
+                    }
+                    return;
+                }
                 if self.split.is_some_and(|p|p.dragging){
                     if x>=0 && y>=0 {
                         let area=self.geometry().page;
@@ -1664,21 +1689,17 @@ impl Browser {
                 PostQuitMessage(0);
             },
             A::Theme => {
-                let entries:Vec<_>=design::THEMES[..2].iter().enumerate().map(|(i,t)|(t.0,A::Palette(i))).chain([("",A::None),("Галерея тем…",A::Option(40))]).collect();
+                let entries = [
+                    ("Авто · Windows", A::Look(appearance::Choice::Mode(0))),
+                    ("Avello Light", A::Palette(1)), ("Avello Dark", A::Palette(0)),
+                    ("",A::None), ("Галерея тем…",A::Option(40))
+                ];
                 let choice=actions::choose(self.h,&entries);
                 if choice!=A::None { self.act(choice); }
                 return;
             }
-            A::Palette(i) if i<2=>{
-                let old=self.active_colors();
-                self.prefs.native_theme(i);
-                self.dirty=true;
-                self.settings_cache=None;
-                self.save();
-                self.scene=vec![];
-                self.motion.start_theme(self.h, self.prefs.motion, old);
-                self.theme();
-            }
+            A::Look(choice) => self.change_appearance(choice),
+            A::Palette(i) if i<2 => self.change_appearance(appearance::Choice::Mode(2-i)),
             A::Shield(i) => self.shield_action(i),
             A::Password(op) => self.password_action(op),
             A::PasswordEntry(id, op) => self.password_entry_action(id, op),
@@ -1855,6 +1876,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             };
             return 0;
         }
+        WM_SETTINGCHANGE | WM_THEMECHANGED => { send(h, Event::SystemColors); }
         WM_DPICHANGED => {
             let r = &*(l as *const RECT);
             SetWindowPos(
@@ -2034,6 +2056,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             let picked = APP.with(|a| {
                 let mut app = a.try_borrow_mut().ok()?;
                 let b = app.as_mut()?;
+                if let Some(drag) = b.style_drag.take() {
+                    return Some(b.slider_at(drag, x).map_or(A::None, A::Look));
+                }
                 if let Some(p)=b.split.as_mut().filter(|p|p.dragging){
                     p.dragging=false;b.redraw();return Some(A::None)
                 }
@@ -2080,6 +2105,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             APP.with(|a| {
                 if let Ok(mut b) = a.try_borrow_mut() {
                     if let Some(b) = b.as_mut() {
+                        b.style_drag = None;
                         b.drag = None;
                         if let Some(p)=b.split.as_mut(){p.dragging=false;}
                         if b.tile_drag.take().is_some(){b.redraw();}
@@ -2100,6 +2126,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 }
             } else {
                 if !matches!(a,A::HomeSearch|A::Focus){SetFocus(h);}
+                if let A::Look(choice) = a {
+                    if choice.slider() {
+                        SetCapture(h);
+                        APP.with(|app| if let Some(b) = app.borrow_mut().as_mut() {
+                            b.style_drag = Some(choice);
+                        });
+                    }
+                }
                 if a==A::Divider{
                     SetCapture(h);
                     APP.with(|app|if let Some(p)=app.borrow_mut().as_mut().and_then(|b|b.split.as_mut()){p.dragging=true;});
@@ -2347,6 +2381,7 @@ fn main() {
         let (vault, vault_error) = passwords::load_vault(&path());
         let (recovery, mut profile, marks) = Recovery::open(path(), active_ctx.guest);
         profile.prefs.restore_theme();
+        profile.prefs.sync_system_theme();
         let budget=limits::Budget::apply(&mut profile.prefs);
         let (mut tabs, active) = recovery.restore(&mut profile);
         let next = tabs.iter().map(|t| t.id).max().unwrap_or(1);
@@ -2378,7 +2413,7 @@ fn main() {
             font: null_mut(),
             paint_buf: Default::default(),
             motion: Default::default(),
-            settings_group:0,settings_query:String::new(),settings_cache:None,
+            style_drag:None,edit_family:"",settings_group:0,settings_query:String::new(),settings_cache:None,
             link_search: Default::default(),
             preview: Default::default(),
             monitor: Default::default(),

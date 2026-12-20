@@ -3,8 +3,12 @@ thread_local! {static TINT:RefCell<BackBuffer>=RefCell::new(BackBuffer::default(
 
 impl Canvas {
     pub(super) fn surface_radius(&self, r: R, rad: i32) -> i32 {
-        if rad < 5 || r.2 <= 25 || r.3 < 22 {
+        if rad < 5 || r.2 <= 25 || r.3 < 22 || (r.2 == r.3 && rad * 2 >= r.2) {
             return rad;
+        }
+        let chosen = design::radius();
+        if chosen != 0 {
+            return (rad + i32::from(chosen) - 12).clamp(1, r.3.min(r.2) / 2);
         }
         design::style().map_or(rad, |s| {
             (rad + i32::from(s.radius) - 10).clamp(0, r.3.min(r.2) / 2)

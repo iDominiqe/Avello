@@ -106,6 +106,9 @@ pub struct Applied {
 
 impl Theme {
     pub(super) fn configure(&self, p: &mut Prefs) {
+        p.appearance.auto = false;
+        p.appearance.font = 0;
+        p.appearance.radius = 0;
         p.palette = self.ui_palette();
         p.light = design::THEMES[p.palette].6;
         p.accent = self.accent;
@@ -167,6 +170,7 @@ impl Prefs {
     }
     pub fn native_theme(&mut self, i: usize) {
         self.theme_id.clear();
+        self.appearance.auto = false;
         self.applied = Applied::default();
         self.light = i == 1;
         self.palette = usize::from(self.light);

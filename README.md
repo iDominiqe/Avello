@@ -1,4 +1,12 @@
-# Avello Native 1.15.1 · Windows x64
+# Avello Native 1.16.0 · Windows x64
+
+### Appearance controls
+
+Open **Settings → Appearance** to preview changes immediately. Choose Auto to follow Windows app colors or select Light or Dark for a solid start page. Applying a gallery package restores its own font and corner style. The website preference remains independent.
+
+- Choose from nine accent swatches with separate light and dark shades.
+- Drag or click the density and corner radius sliders. Density affects settings rows and shortcut spacing.
+- Choose a UI font and adjust motion, focus outlines, separators and navigation spacing. On narrow windows the sample browser appears below the controls.
 
 ### Plain start pages and website colors
 

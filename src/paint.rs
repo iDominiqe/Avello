@@ -121,6 +121,7 @@ impl Drop for BackBuffer {
 mod download_ui;
 mod media_ui;
 mod skin;
+mod appearance_ui;
 #[path="cyber.rs"]
 mod cyber;
 #[path="anime.rs"]
@@ -252,8 +253,11 @@ impl Browser {
         let x=page.0+(page.2-1030).max(48)/2;
         let w=content.0-x-16;
         let mut y=content.1;
-        let step=pages::nav_step(content.3);
-        if self.prefs.glass_skin() {
+        let look=self.prefs.appearance;
+        let style=self.internal_page==5;
+        let step=pages::nav_step(content.3).min(if look.compact_nav {31} else {[46,44,38][look.density]});
+        if style { c.settings_frame(page,content); }
+        else if self.prefs.glass_skin() {
             c.card(R(x-9,y-6,w+12,content.3+10),14,mix(c.base,c.surf,0.23),mix(c.base,c.accent,0.2));
         }
         c.text(R(x+10,y,w-10,32),"Мой Avello",20,c.ink,600,false);
@@ -267,12 +271,18 @@ impl Browser {
             c.hit(rect,action);
             let color=if active {c.accent}else{c.ink};
             if active || c.hover==action {
-                c.fill(rect,10,if active{mix(c.base,c.accent,0.14)}else{c.surf});
-                if active {c.fill(R(x,y+4,3,step-10),1,c.accent);}
+                let nav=mix(c.base,c.surf,0.41);
+                if style && active {
+                    c.halo(rect,9,nav,c.accent,5,0.23);
+                    c.card(rect,9,mix(nav,c.accent,0.15),mix(nav,c.accent,0.49));
+                } else {
+                    c.fill(rect,10,if active{mix(c.base,c.accent,0.14)}else{c.surf});
+                    if active {c.fill(R(x,y+4,3,step-10),1,c.accent);}
+                }
             }
             let downloads=action==A::Page(pages::DOWNLOADS);
             let size=if w<195 || step<27 {12}else{14};
-            c.icon(R(x+6,y,28,step-2),icon,size,color);
+            c.icon(R(x+6,y,28,step-2),icon,if look.compact_nav {11}else{size},color);
             c.text(R(x+38,y,w-40-if downloads{56}else{0},step-2),label,size,color,if active{600}else{400},false);
             if downloads {
                 c.text(R(x+w-58,y,48,step-2),"Ctrl+J",12,if active{color}else{c.dim},400,true);
@@ -352,6 +362,9 @@ impl Browser {
             } else {
                 mix(field, dim, 0.14)
             };
+            if b.prefs.appearance.strong_focus && GetFocus() == b.edit {
+                c.fill(R(130,39,w-204,36),13,accent);
+            }
             c.card(
                 R(132, 41, w - 208, 32),
                 11,
@@ -622,13 +635,13 @@ impl Browser {
             let oy = c.p(dy - 98);
             SetViewportOrgEx(dc, ox, oy, null_mut());
             let hit_start = c.hits.len();
-            c.fill(R(73, 143, 210 + extra, 1), 0, mix(base, dim, 0.22));
+            if self.internal_page!=5 { c.fill(R(73, 143, 210 + extra, 1), 0, mix(base, dim, 0.22)); }
             c.text(
                 R(78, 102, if self.internal_page == 1 { 140 } else { 172 } + extra, 40),
                 if self.internal_page==5 && self.settings_query.trim().is_empty(){
                     pages::GROUPS[self.settings_group].0
                 }else if self.internal_page==5{"Результаты поиска"}else if self.internal_page==pages::DOWNLOADS{"Диспетчер загрузок"}else{pages::PAGES[self.internal_page as usize].1},
-                19,
+                if self.internal_page==5 {23}else{19},
                 ink,
                 600,
                 false,
@@ -647,7 +660,8 @@ impl Browser {
                 self.download_rows()
             }else{Vec::new()};
             let tabs = self.internal_page == 3;
-            let settings = if self.internal_page == 5 {
+            let style_page = self.appearance_open();
+            let settings = if self.internal_page == 5 && !style_page {
                 self.settings_rows()
             } else {
                 Arc::default()
@@ -658,6 +672,9 @@ impl Browser {
                 vec![]
             };
             if matches!(self.internal_page,1|2|5|8) {
+                if self.prefs.appearance.strong_focus && GetFocus() == self.passwords.search_edit {
+                    c.fill(R(62,148,232+extra,34),12,accent);
+                }
                 c.fill(
                     R(64, 150, 228 + extra, 30),
                     10,
@@ -720,6 +737,8 @@ impl Browser {
                 4 + self.tabs.len()
             } else if self.internal_page == 4 {
                 dl_rows.len()
+            } else if style_page {
+                self.appearance_rows()
             } else if self.internal_page == 5 {
                 settings.len()
             } else if matches!(self.internal_page, 1 | 2) {
@@ -750,7 +769,11 @@ impl Browser {
                 let position = ((track-thumb) as f32 * pos/max_offset).round() as i32;
                 c.fill(R(295 + extra, y_base + position, 3, thumb), 1, dim);
             }
-            for i in self.offset..len.min(self.offset + rows + 2) {
+            if style_page {
+                self.draw_appearance(&mut c, y_base - self.offset as i32 * stride - shift, dw);
+            }
+            let end = if style_page { self.offset } else { len.min(self.offset + rows + 2) };
+            for i in self.offset..end {
                 let y = y_base + (i - self.offset) as i32 * stride - shift;
                 let row = R(64, y, 228 + extra, 39);
                 if self.internal_page == 12 {
@@ -1468,7 +1491,10 @@ impl Browser {
                             c.fill(R(x+8,center-4,8,8),4,theme.2);
                         }
                     }
-                    if matches!(key,1|4|5|7|10|11|16|22|27|34|35|42) {
+                    if self.prefs.appearance.dividers {
+                        c.fill(R(row.0+9,y+stride-3,row.2-18,1),0,mix(base,dim,0.22));
+                    }
+                    if matches!(key,1|4|5|7|10|11|16|22|27|34|35|42|46|47|48) {
                         let on=value=="Вкл.";
                         c.fill(R(237+extra,center-10,40,20),10,if on{accent}else{mix(surf,dim,0.45)});
                         c.fill(R(extra+if on{259}else{240},center-7,14,14),7,if on{base}else{ink});
@@ -1942,6 +1968,9 @@ impl Browser {
             c.lens(search,design::colors(&self.prefs).field,if c.hover==A::HomeSearch{229}else{200},20);
         }else{
         let border=if self.home_input || c.hover==A::HomeSearch{c.accent}else{mix(c.base,c.dim,0.38)};
+        if self.prefs.appearance.strong_focus && self.home_input {
+            c.fill(R(search.0-2,search.1-2,search.2+4,search.3+4),26,c.accent);
+        }
         c.card(search,24,design::colors(&self.prefs).field,border);
         }
         c.icon(R(search.0 + 10, cy, 46, 58), "\u{e721}", 19, c.dim);
@@ -1963,7 +1992,7 @@ impl Browser {
             true,
         );
         if self.prefs.shortcuts {
-            let step=(span/cols).min(100);
+            let step=(span/cols).min([110,100,88][self.prefs.appearance.density]);
             for k in 0..=count{
                 let col=k as i32%cols;
                 let row=k as i32/cols;

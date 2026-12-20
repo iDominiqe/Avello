@@ -1,0 +1,527 @@
+//! Native controls on Settings → Appearance. All coordinates are logical pixels.
+use super::*;
+use crate::appearance::{Choice, DENSITY, PANEL_ROWS, RADII, ROW, SPLIT};
+
+const SWATCHES: [(usize, u32); 9] = [
+    (2, 0x2784ff),
+    (4, 0x12cc89),
+    (6, 0xffd32e),
+    (3, 0xff892a),
+    (7, 0xff4258),
+    (5, 0xff52bd),
+    (1, 0x9a6aff),
+    (0, 0x20e1d3),
+    (8, 0xff8b76),
+];
+fn grow(R(x, y, w, h): R, d: i32) -> R {
+    R(x - d, y - d, w + d * 2, h + d * 2)
+}
+fn swatch_x(x: i32, w: i32, i: i32) -> i32 {
+    x + 16 + (w - 32) * i / 8
+}
+
+impl Canvas {
+    // Concentric strokes are drawn into the existing back buffer. No composited windows or timers.
+    pub(super) fn halo(
+        &self,
+        rect: R,
+        radius: i32,
+        bg: u32,
+        tint: u32,
+        spread: i32,
+        strength: f32,
+    ) {
+        for d in (1..=spread).rev() {
+            let t = 1. - d as f32 / (spread + 1) as f32;
+            self.fill(grow(rect, d), radius + d, mix(bg, tint, t * t * strength));
+        }
+    }
+    pub(super) fn settings_frame(&self, page: R, content: R) {
+        let x = page.0 + (page.2 - 1030).max(48) / 2;
+        let rect = R(
+            x - 11,
+            content.1 - 9,
+            content.0 + content.2 - x + 20,
+            content.3 + 18,
+        );
+        let edge = mix(self.base, self.dim, 0.27);
+        self.halo(rect, 17, self.base, 0, 8, 0.15);
+        self.card(rect, 17, self.base, edge);
+        let nav = R(x - 10, rect.1 + 1, content.0 - x - 1, rect.3 - 2);
+        let color = mix(self.base, self.surf, 0.41);
+        self.fill(nav, 16, color);
+        self.fill(R(nav.0 + nav.2 - 18, nav.1, 18, nav.3), 0, color);
+        self.fill(R(nav.0 + nav.2 - 1, nav.1, 1, nav.3), 0, edge);
+        // Soft reflected light on the left panel, clipped inside the frame.
+        for band in 0..36 {
+            let h = (nav.3 - 36) / 2;
+            let start = h * band / 36;
+            let end = h * (band + 1) / 36;
+            let t = band as f32 / 36.;
+            let f = (t * 8.).min(1.) * (1. - t) * 0.11;
+            self.fill(
+                R(nav.0, nav.1 + 18 + start, nav.2 - 1, end - start),
+                0,
+                mix(color, self.dim, f),
+            );
+        }
+    }
+    fn selector(&mut self, r: R, mode: Option<usize>, bg: u32) {
+        self.card(r, 18, mix(bg, self.base, 0.57), mix(bg, self.dim, 0.27));
+        for (i, label) in ["Авто", "Светлая", "Тёмная"].iter().enumerate() {
+            let tile = R(
+                r.0 + 3 + i as i32 * (r.2 - 6) / 3,
+                r.1 + 3,
+                (r.2 - 6) / 3,
+                r.3 - 6,
+            );
+            let action = A::Look(Choice::Mode(i));
+            self.hit(tile, action);
+            let active = mode == Some(i);
+            if active {
+                self.halo(tile, 15, bg, self.accent, 10, 0.55);
+                self.card(tile, 15, self.accent, mix(self.accent, 0xffffff, 0.4));
+            } else if self.hover == action {
+                self.fill(tile, 15, mix(bg, self.surf, self.hover_t));
+            }
+            self.text(
+                tile,
+                label,
+                14,
+                if active { self.base } else { self.ink },
+                if active { 600 } else { 400 },
+                true,
+            );
+        }
+    }
+    fn swatches(&mut self, x: i32, y: i32, w: i32, p: &Prefs, bg: u32) {
+        self.text(R(x, y, 130, 20), "Цвет акцента", 14, self.ink, 600, false);
+        let selected = p.accent;
+        let label = if p.skin().is_some() && p.applied.accent == selected {
+            "Из темы"
+        } else {
+            design::ACCENT_NAMES[selected]
+        };
+        self.text(R(x + w - 94, y, 94, 20), label, 13, self.accent, 600, true);
+        for (j, (i, col)) in SWATCHES.into_iter().enumerate() {
+            let cx = swatch_x(x, w, j as i32);
+            let cy = y + 45;
+            let a = A::Look(Choice::Tone(i));
+            let active = selected == i;
+            let hot = self.hover == a;
+            self.hit(R(cx - 16, cy - 19, 32, 38), a);
+            let d = if active {
+                14
+            } else if hot {
+                13
+            } else {
+                11
+            };
+            let r = R(cx - d, cy - d, d * 2, d * 2);
+            let tint = if active
+                && (p.skin().is_some() && p.applied.accent == i || design::cyber(p) && i == 6)
+            {
+                self.accent
+            } else {
+                col
+            };
+            self.halo(
+                r,
+                d,
+                bg,
+                tint,
+                if active { 8 } else { 6 },
+                if active || hot { 0.64 } else { 0.38 },
+            );
+            if active {
+                self.fill(grow(r, 3), d + 3, self.ink);
+                self.fill(grow(r, 1), d + 1, bg);
+            }
+            self.fill(r, d, mix(tint, 0xffffff, 0.43));
+            self.fill(grow(r, -1), d - 1, mix(tint, 0, 0.14));
+            self.fill(grow(r, -3), d - 3, tint);
+            self.fill(R(cx - 5, cy - d + 3, 10, 3), 2, mix(tint, 0xffffff, 0.39));
+            if active {
+                self.icon(r, "\u{e73e}", 13, 0x101927);
+            }
+        }
+    }
+    fn slider(
+        &mut self,
+        r: R,
+        label: &str,
+        values: &[&str],
+        index: usize,
+        kind: fn(usize) -> Choice,
+        bg: u32,
+    ) {
+        let R(x, y, w, _) = r;
+        self.text(R(x, y, w, 21), label, 14, self.ink, 600, false);
+        let (left, right, cy) = (x + 9, x + w - 9, y + 34);
+        let n = values.len() as i32 - 1;
+        let pos = |i: i32| left + (right - left) * i / n;
+        let knob = pos(index as i32);
+        self.fill(R(left, cy - 2, right - left, 4), 2, mix(bg, self.dim, 0.30));
+        if knob > left {
+            self.fill(R(left, cy - 2, knob - left, 4), 2, self.accent);
+        }
+        for (j, v) in values.iter().enumerate() {
+            let i = j as i32;
+            let cx = pos(i);
+            let start = if i == 0 { x } else { (cx + pos(i - 1)) / 2 };
+            let end = if i == n { x + w } else { (cx + pos(i + 1)) / 2 };
+            let action = A::Look(kind(j));
+            self.hit(R(start, y + 22, end - start, 44), action);
+            let active = j == index;
+            let hot = self.hover == action;
+            let color = if hot || active { self.accent } else { self.dim };
+            let tx = if i == 0 {
+                x
+            } else if i == n {
+                x + w - 78
+            } else {
+                cx - 39
+            };
+            let text = R(tx, cy + 10, 78, 18);
+            if i == n {
+                let len = if v.len() > 3 { 48 } else { 16 };
+                self.text(
+                    R(x + w - len - 2, cy + 10, len + 2, 18),
+                    v,
+                    12,
+                    color,
+                    500,
+                    true,
+                );
+            } else {
+                self.text(text, v, 12, color, 500, i != 0);
+            }
+            if active {
+                let dot = R(cx - 7, cy - 7, 14, 14);
+                self.halo(dot, 7, bg, self.accent, 6, 0.5);
+                self.card(dot, 7, self.accent, mix(self.accent, self.ink, 0.56));
+            } else {
+                let d = if hot { 5 } else { 3 };
+                self.fill(
+                    R(cx - d, cy - d, 2 * d, 2 * d),
+                    d,
+                    if j < index { self.accent } else { color },
+                );
+            }
+        }
+    }
+    fn switch(&mut self, r: R, key: usize, on: bool, name: &str, hint: &str, bg: u32) {
+        let R(x, y, w, h) = r;
+        let action = A::Option(key);
+        self.hit(r, action);
+        let hot = self.hover == action;
+        if hot {
+            self.fill(
+                R(x - 7, y + 1, w + 14, h - 2),
+                9,
+                mix(bg, self.surf, 0.65 * self.hover_t),
+            );
+        }
+        let rect = R(x, y + h / 2 - 9, 34, 18);
+        let track = if on {
+            self.accent
+        } else {
+            mix(bg, self.dim, 0.4)
+        };
+        if on {
+            self.halo(rect, 9, bg, self.accent, 7, 0.46);
+        }
+        self.fill(rect, 9, track);
+        self.fill(
+            R(x + if on { 18 } else { 2 }, rect.1 + 2, 14, 14),
+            7,
+            if on { self.base } else { self.ink },
+        );
+        let y = y + (h - 41) / 2;
+        self.text(R(x + 46, y + 2, w - 46, 20), name, 14, self.ink, 500, false);
+        self.text(
+            R(x + 46, y + 21, w - 46, 17),
+            hint,
+            12,
+            self.dim,
+            400,
+            false,
+        );
+    }
+    fn picker(&mut self, r: R, key: usize, label: &str, bg: u32) {
+        let a = A::Option(key);
+        self.hit(r, a);
+        let hot = self.hover == a;
+        self.card(
+            r,
+            10,
+            if hot {
+                self.surf
+            } else {
+                mix(bg, self.surf, 0.46)
+            },
+            if hot {
+                self.accent
+            } else {
+                mix(bg, self.dim, 0.31)
+            },
+        );
+        self.text(
+            R(r.0 + 13, r.1, r.2 - 48, r.3),
+            label,
+            14,
+            self.ink,
+            500,
+            false,
+        );
+        self.icon(R(r.0 + r.2 - 34, r.1, 26, r.3), "\u{e70d}", 12, self.dim);
+    }
+
+    fn sample(&self, r: R, p: &Prefs, bg: u32) {
+        let R(x, y, w, h) = r;
+        let field = design::colors(p).field;
+        let edge = mix(self.surf, self.dim, 0.34);
+        self.halo(r, 13, bg, 0, 8, 0.18);
+        self.card(r, 13, self.base, edge);
+        self.icon(R(x + 7, y + 3, 22, 26), "\u{e734}", 13, self.accent);
+        self.fill(R(x + 31, y + 6, w / 2 - 18, 23), 8, field);
+        self.text(
+            R(x + 39, y + 5, w / 2 - 29, 24),
+            "Новая вкладка",
+            11,
+            self.ink,
+            500,
+            false,
+        );
+        self.fill(R(x + 40, y + 28, w / 2 - 36, 2), 1, self.accent);
+        self.icon(R(x + w / 2 + 15, y + 5, 22, 23), "\u{e710}", 11, self.dim);
+        for (i, icon) in ["\u{e921}", "\u{e922}", "\u{e8bb}"].iter().enumerate() {
+            self.icon(
+                R(x + w - 65 + i as i32 * 19, y + 4, 18, 23),
+                icon,
+                9,
+                self.dim,
+            );
+        }
+        self.icon(R(x + 8, y + 33, 21, 20), "\u{e72b}", 12, self.dim);
+        self.icon(R(x + 29, y + 33, 21, 20), "\u{e72c}", 11, self.dim);
+        self.fill(R(x + 55, y + 33, w - 68, 20), 9, field);
+        self.icon(R(x + w - 34, y + 33, 18, 20), "\u{e734}", 10, self.accent);
+        let page = if p.light && p.skin().is_none() {
+            0xffffff
+        } else {
+            self.base
+        };
+        let window = R(x + 6, y + 58, w - 12, h - 64);
+        self.fill(window, 9, page);
+        let y = y + (h - 194) / 2;
+        self.text(
+            R(x + 10, y + 62, w - 20, 46),
+            "12:45",
+            31,
+            self.ink,
+            400,
+            true,
+        );
+        let bar = R(x + w / 7, y + 112, w * 5 / 7, 27);
+        if p.appearance.strong_focus {
+            self.fill(grow(bar, 2), 14, self.accent);
+        }
+        self.card(bar, 12, field, self.accent);
+        self.icon(R(bar.0 + 6, bar.1, 20, 27), "\u{e721}", 11, self.dim);
+        self.text(
+            R(bar.0 + 31, bar.1, bar.2 - 36, 27),
+            "Поиск или адрес",
+            11,
+            self.dim,
+            400,
+            false,
+        );
+        if p.shortcuts {
+            let step = [42, 36, 30][p.appearance.density];
+            for (i, icon) in ["\u{e774}", "\u{e768}", "\u{e774}", "\u{e734}", "\u{e710}"]
+                .iter()
+                .enumerate()
+            {
+                let tile = R(x + w / 2 + (i as i32 - 2) * step - 12, y + 151, 24, 24);
+                self.fill(tile, 8, mix(page, self.accent, 0.16));
+                self.icon(tile, icon, 12, self.accent);
+            }
+        }
+        self.fill(R(x + 13, window.1 + window.3 - 8, 43, 2), 1, self.accent);
+    }
+}
+
+impl Browser {
+    pub(super) fn draw_appearance(&self, c: &mut Canvas, y: i32, dw: i32) {
+        let p = &self.prefs;
+        let a = &p.appearance;
+        let wide = dw >= SPLIT;
+        let avail = dw - 20;
+        let left = if wide { avail * 47 / 100 } else { avail };
+        let pad = self.row_height() - ROW;
+        let height = PANEL_ROWS as i32 * (ROW + pad);
+        let x = 65;
+        let bg = mix(c.base, c.surf, if p.glass { 0.28 } else { 0.16 });
+        let edge = mix(bg, c.dim, 0.20);
+        let panel = R(x, y + 5, left, height - 12);
+        c.card(panel, 15, bg, edge);
+        let (l, w) = (x + 19, left - 38);
+        let start = y + 16 + pad / 2;
+        c.selector(R(l, start, w, 38), p.mode_index(), bg);
+        c.swatches(l, start + 52 + pad, w, p, bg);
+        c.slider(
+            R(l, start + 128 + pad * 2, w, 63),
+            "Плотность",
+            &DENSITY,
+            a.density,
+            Choice::Density,
+            bg,
+        );
+        c.text(
+            R(l, start + 198 + pad * 3, w, 20),
+            "Шрифт интерфейса",
+            14,
+            c.ink,
+            600,
+            false,
+        );
+        c.picker(R(l, start + 223 + pad * 3, w, 33), 44, p.ui_family(), bg);
+        let radius = p.ui_radius();
+        let index = (0..RADII.len())
+            .min_by_key(|i| RADII[*i].abs_diff(radius))
+            .unwrap_or(2);
+        c.slider(
+            R(l, start + 268 + pad * 4, w, 63),
+            "Скругление углов",
+            &["4", "8", "12", "16"],
+            index,
+            Choice::Radius,
+            bg,
+        );
+        let switches = [
+            (
+                10,
+                p.motion,
+                "Плавные анимации",
+                "Переходы и прокрутка списков",
+            ),
+            (
+                46,
+                a.strong_focus,
+                "Контур фокуса",
+                "Контрастная рамка при вводе",
+            ),
+            (47, a.dividers, "Разделители", "Линии между настройками"),
+            (
+                48,
+                a.compact_nav,
+                "Компактная навигация",
+                "Меньше значки и отступы",
+            ),
+            (11, p.glass, "Стекло", "Полупрозрачные элементы"),
+        ];
+        for (i, (key, on, name, hint)) in switches.into_iter().enumerate() {
+            let top = start + 339 + pad * 5 + i as i32 * (41 + pad);
+            if a.dividers && i > 0 {
+                c.fill(R(l, top, w, 1), 0, edge);
+            }
+            c.switch(R(l, top, w, 41 + pad), key, on, name, hint, bg);
+        }
+
+        let (x, y, width) = if wide {
+            (x + left + 14, y, avail - left - 14)
+        } else {
+            (x, y + height, avail)
+        };
+        c.card(R(x, y + 5, width, height - 12), 15, bg, edge);
+        let (l, w) = (x + 19, width - 38);
+        c.text(
+            R(l, y + 14, w - 60, 26),
+            "Предпросмотр",
+            16,
+            c.ink,
+            600,
+            false,
+        );
+        c.text(
+            R(l, y + 40, w, 20),
+            if a.auto {
+                "Авто · Как в Windows"
+            } else {
+                p.theme_name()
+            },
+            13,
+            c.dim,
+            400,
+            false,
+        );
+        c.sample(R(l, y + 71 + pad, w, 194 + pad * 4), p, bg);
+        let gallery = R(l, y + 280 + pad * 6, w, 36);
+        let act = A::Option(40);
+        c.hit(gallery, act);
+        c.card(
+            gallery,
+            11,
+            mix(bg, c.accent, if c.hover == act { 0.24 } else { 0.11 }),
+            mix(bg, c.accent, 0.45),
+        );
+        c.icon(R(l + 8, gallery.1, 28, 36), "\u{e790}", 16, c.accent);
+        c.text(
+            R(l + 42, gallery.1, w - 76, 36),
+            "Галерея тем",
+            14,
+            c.accent,
+            600,
+            false,
+        );
+        c.icon(R(l + w - 29, gallery.1, 20, 36), "\u{e76c}", 11, c.accent);
+        c.text(
+            R(l, y + 332 + pad * 7, w, 21),
+            "Оформление сайтов",
+            14,
+            c.ink,
+            600,
+            false,
+        );
+        c.picker(R(l, y + 358 + pad * 7, w, 34), 41, p.sites.label(), bg);
+        c.switch(
+            R(l, y + 402 + pad * 8, w, 43),
+            5,
+            p.icons,
+            "Иконки сайтов",
+            "Вкладки и быстрые ссылки",
+            bg,
+        );
+        c.switch(
+            R(l, y + 448 + pad * 9, w, 43),
+            22,
+            p.preview,
+            "Предпросмотр вкладок",
+            "Миниатюры при наведении",
+            bg,
+        );
+        let fps = if p.target_hz == 0 {
+            "Авто".to_owned()
+        } else {
+            format!("{} Гц", p.target_hz)
+        };
+        c.picker(
+            R(l, y + 507 + pad * 10, w, 35),
+            29,
+            &format!("Частота кадров    ·    {fps}"),
+            bg,
+        );
+    }
+}
+
+#[test]
+fn swatches_fit_narrow_panel_and_cover_every_accent() {
+    let mut ids = SWATCHES.map(|s| s.0);
+    ids.sort();
+    assert_eq!(ids, std::array::from_fn::<_, { design::ACCENTS }, _>(|i| i));
+    let w = (SPLIT - 20) * 47 / 100 - 38;
+    for i in 1..9 {
+        assert!(swatch_x(0, w, i) - swatch_x(0, w, i - 1) >= 32);
+    }
+}

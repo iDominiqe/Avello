@@ -167,7 +167,7 @@ impl Browser {
         vec![
             (0,
                 "Тема интерфейса",
-                self.prefs.theme_name().into(),
+                if self.prefs.appearance.auto {"Авто".into()}else{self.prefs.theme_name().into()},
             ),
             (1, "Восстанавливать вкладки", check(self.prefs.restore)),
             (2, "Поисковая система", ENGINES[self.prefs.engine].0.into()),
@@ -181,6 +181,12 @@ impl Browser {
                 "Акцент",
                 design::ACCENT_NAMES[self.prefs.accent % design::ACCENTS].into(),
             ),
+            (43, "Плотность", appearance::DENSITY[self.prefs.appearance.density].into()),
+            (44, "Шрифт", self.prefs.ui_family().into()),
+            (45, "Скругление", format!("{} пкс", self.prefs.ui_radius())),
+            (46, "Контур фокуса", check(self.prefs.appearance.strong_focus)),
+            (47, "Разделители", check(self.prefs.appearance.dividers)),
+            (48, "Компактная навигация", check(self.prefs.appearance.compact_nav)),
             (10, "Анимации", check(self.prefs.motion)),
             (11, "Стекло", check(self.prefs.glass)),
             (13,
@@ -292,15 +298,10 @@ impl Browser {
                     self.link_search.invalidate(2);
                 }
             },
-            9 => {
-                let old = self.active_colors();
-                self.prefs.accent = (self.prefs.accent + 1) % design::ACCENTS;
-                self.motion.start_theme(self.h, self.prefs.motion, old);
-                self.theme();
-                self.dirty = true;
-                self.save();
-                return;
-            }
+            9 | 43..=45 => { self.look_menu(j); return; }
+            46 => p.appearance.strong_focus = !p.appearance.strong_focus,
+            47 => p.appearance.dividers = !p.appearance.dividers,
+            48 => p.appearance.compact_nav = !p.appearance.compact_nav,
             10 => p.motion = !p.motion,
             11 => p.glass = !p.glass,
             31=>{self.tiles_menu();return}

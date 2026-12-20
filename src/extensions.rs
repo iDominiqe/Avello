@@ -942,7 +942,7 @@ fn input_dialog(parent:HWND,prefs:&Prefs,initial:Option<&str>,title:Option<&str>
         let dlg = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             cls.as_ptr(),
-            wide(if theme{"Avello · Тема с GitHub"}else if shortcut{"Avello · Ярлык"}else{"Avello · Установка расширения"}).as_ptr(),
+            wide(if theme{"Avello · Тема с GitHub"}else if shortcut{"Avello · Сохранённая ссылка"}else{"Avello · Установка расширения"}).as_ptr(),
             WS_POPUP | WS_CAPTION | WS_SYSMENU,
             x,
             y,

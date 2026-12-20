@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.17.0 · Bookmark, history and tab controls
+
+- Added edit and delete buttons to bookmarks and a delete button to every history entry. Right-click opens a menu with open in a new tab, copy link, edit bookmark and delete.
+- Bookmark edits and removals update both `bookmarks.json` copies. Removing a history entry immediately saves the profile and refreshes its backup; the removed entry no longer appears in local search.
+- Added search by title and URL to the **All tabs** page. **Ctrl+F** focuses the field, and each page keeps its own query.
+
 ## 1.16.1 · Consistent native menus
 
 - Unified navigation, headers and selection feedback across the 12 internal pages. Reused switch styling in settings, passwords, updates, extensions and media controls.

@@ -1,9 +1,9 @@
-//! Local search for the history and bookmarks pages.
+//! Local search for the history, bookmarks and all-tabs pages.
 use super::*;
 
 #[derive(Default)]
 pub struct LinkSearch {
-    queries: [String; 2],
+    queries: [String; 3],
     rows: [Option<Arc<[usize]>>; 2],
 }
 
@@ -11,6 +11,7 @@ fn slot(page: u8) -> Option<usize> {
     match page {
         1 => Some(0),
         2 => Some(1),
+        3 => Some(2),
         _ => None,
     }
 }
@@ -24,13 +25,15 @@ impl LinkSearch {
         if let Some(i) = slot(page) {
             if self.queries[i] != query {
                 self.queries[i] = query;
-                self.rows[i] = None;
+                if let Some(row) = self.rows.get_mut(i) {
+                    *row = None;
+                }
             }
         }
     }
 
     pub fn invalidate(&mut self, page: u8) {
-        if let Some(i) = slot(page) {
+        if let Some(i) = slot(page).filter(|i| *i < self.rows.len()) {
             self.rows[i] = None;
         }
     }
@@ -41,6 +44,9 @@ impl LinkSearch {
         let Some(i) = slot(page) else {
             return Arc::default();
         };
+        if i >= self.rows.len() {
+            return Arc::default();
+        }
         Arc::clone(self.rows[i].get_or_insert_with(|| {
             let query = self.queries[i].trim().to_lowercase();
             links
@@ -56,6 +62,23 @@ impl LinkSearch {
                 .into()
         }))
     }
+
+    // Tab titles and URLs change independently of this cache. Filtering the
+    // live list keeps results correct after navigation and costs less than
+    // invalidating from every tab mutation site.
+    pub fn tab_rows(query: &str, tabs: &[Tab]) -> Arc<[usize]> {
+        let query = query.trim().to_lowercase();
+        tabs.iter()
+            .enumerate()
+            .filter_map(|(index, tab)| {
+                (query.is_empty()
+                    || tab.title.to_lowercase().contains(&query)
+                    || tab.url.to_lowercase().contains(&query))
+                .then_some(index)
+            })
+            .collect::<Vec<_>>()
+            .into()
+    }
 }
 
 impl Browser {
@@ -67,6 +90,9 @@ impl Browser {
             &self.history
         };
         self.link_search.rows(page, links)
+    }
+    pub fn tab_rows(&self) -> Arc<[usize]> {
+        LinkSearch::tab_rows(self.link_search.query(3), &self.tabs)
     }
 }
 
@@ -100,5 +126,36 @@ mod tests {
         search.invalidate(2);
         assert_eq!(&*search.rows(2, &links), &[0, 1]);
         assert_eq!(&*first, &[0]);
+    }
+
+    #[test]
+    fn searches_all_tabs_by_title_and_address() {
+        let mut tabs = vec![Tab::blank(1), Tab::blank(2), Tab::blank(3)];
+        tabs[0].title = "Документация Rust".into();
+        tabs[0].url = "https://doc.rust-lang.org/".into();
+        tabs[1].title = "Новости".into();
+        tabs[1].url = "https://example.org/news".into();
+        tabs[2].title = "Работа".into();
+        tabs[2].url = "https://rust-lang.org/".into();
+        assert_eq!(&*LinkSearch::tab_rows("rust", &tabs), &[0, 2]);
+        assert_eq!(&*LinkSearch::tab_rows(" НОВОСТИ ", &tabs), &[1]);
+        assert_eq!(&*LinkSearch::tab_rows("example.org", &tabs), &[1]);
+        assert!(LinkSearch::tab_rows("нет такой", &tabs).is_empty());
+        assert_eq!(&*LinkSearch::tab_rows("  ", &tabs), &[0, 1, 2]);
+    }
+
+    #[test]
+    fn tab_search_has_its_own_query() {
+        let mut search = LinkSearch::default();
+        search.set_query(1, "закладка".into());
+        search.set_query(3, "вкладка".into());
+        assert_eq!(search.query(1), "закладка");
+        assert_eq!(search.query(3), "вкладка");
+        // The tab query must not populate the cached links of another page.
+        let links = vec![("Другое".into(), "https://other.test".into())];
+        assert!(search.rows(1, &links).is_empty());
+        assert!(search.rows(3, &links).is_empty());
+        search.set_query(1, "другое".into());
+        assert_eq!(&*search.rows(1, &links), &[0]);
     }
 }

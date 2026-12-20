@@ -10,6 +10,7 @@ mod extensions;
 mod find;
 mod first_frame;
 mod link_search;
+mod library;
 mod google;
 mod passwords;
 mod policy;
@@ -178,6 +179,10 @@ enum A {
     Mark,
     BookmarksMenu,
     BookmarkOp(u8),
+    LinkEdit(usize),
+    LinkRemove(u8, usize),
+    LinkMenu(u8, usize),
+    CopyLink(u8, usize),
     Link(usize),
     EditLink(usize),
     NextLinks,
@@ -591,7 +596,7 @@ impl Browser {
                 self.px((fw - 178).max(40)),
                 self.px(18),
             );
-            let search_shown = matches!(self.internal_page,1|2|4|5|8);
+            let search_shown = matches!(self.internal_page,1|2|3|4|5|8);
             let find_shown = self.has_find_bar();
             let place_child =
                 |slot: &mut Option<(bool, R)>, hwnd: HWND, shown: bool, rect: R| {
@@ -1069,7 +1074,7 @@ impl Browser {
                         4=>self.transfers.query=input,
                         5=>self.settings_query=input,
                         8=>self.passwords.query=input,
-                        1|2=>self.link_search.set_query(self.internal_page,input),
+                        1|2|3=>self.link_search.set_query(self.internal_page,input),
                         _=>return,
                     }
                 }
@@ -1542,7 +1547,7 @@ impl Browser {
                     }
                 }
             }
-            A::Find(3) if matches!(self.internal_page,1|2|4|5|8)=> unsafe{
+            A::Find(3) if matches!(self.internal_page,1|2|3|4|5|8)=> unsafe{
                 SetFocus(self.passwords.search_edit);
                 SendMessageW(self.passwords.search_edit,EM_SETSEL,0,-1);
             },
@@ -1722,6 +1727,16 @@ impl Browser {
             A::Update(op) => self.update_action(op),
             A::BookmarksMenu => self.bookmarks_menu(),
             A::BookmarkOp(_) => {}
+            A::LinkEdit(index) if self.internal_page == 1 => self.edit_bookmark(index),
+            A::LinkRemove(page, index) if self.internal_page == page => {
+                self.remove_link_entry(page, index)
+            }
+            A::LinkMenu(page, index) if self.internal_page == page => {
+                self.link_context_menu(page, index)
+            }
+            A::CopyLink(page, index) if self.internal_page == page => {
+                self.copy_link_entry(page, index)
+            }
             A::Page(p) => self.open_page(p),
             A::Group(g) if g<pages::GROUPS.len() && self.internal_page!=0 => {
                 if self.internal_page!=5 {self.open_page(5);}
@@ -2036,6 +2051,22 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             }
             if let Some(A::Link(j))=APP.with(|a|a.try_borrow().ok().and_then(|b|b.as_ref().map(|b|b.at(x,y)))){
               send(h,Event::Act(A::EditLink(j)));return 0
+            }
+            let link_row = APP.with(|a| {
+                a.try_borrow().ok().and_then(|b| {
+                    b.as_ref().and_then(|b| {
+                        if matches!(b.internal_page, 1 | 2) {
+                            if let A::Item(j) = b.at(x, y) {
+                                return Some((b.internal_page, j));
+                            }
+                        }
+                        None
+                    })
+                })
+            });
+            if let Some((page, j)) = link_row {
+                send(h, Event::Act(A::LinkMenu(page, j)));
+                return 0;
             }
             let tab = APP.with(|a| {
                 a.try_borrow().ok().and_then(|b| {

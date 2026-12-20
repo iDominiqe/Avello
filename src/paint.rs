@@ -640,7 +640,7 @@ impl Browser {
                 pages::DOWNLOADS => ("Диспетчер загрузок","\u{e896}"),
                 n => { let (_,title,icon)=pages::PAGES[n as usize]; (title,icon) }
             };
-            let title_space = match self.internal_page {1 => 88, pages::DOWNLOADS=>239, _=>52};
+            let title_space = match self.internal_page {1 | 3 => 88, pages::DOWNLOADS=>239, _=>52};
             let title_size = if self.internal_page==pages::DOWNLOADS && dw<600 {17} else {22};
             c.icon(R(65,101,30,40),glyph,19,accent);
             c.text(R(104,101,dw-title_space-44,40),title,title_size,ink,600,false);
@@ -669,7 +669,7 @@ impl Browser {
             } else {
                 vec![]
             };
-            if matches!(self.internal_page,1|2|5|8) {
+            if matches!(self.internal_page,1|2|3|5|8) {
                 if self.prefs.appearance.strong_focus && GetFocus() == self.passwords.search_edit {
                     c.fill(R(62,148,232+extra,34),12,accent);
                 }
@@ -712,6 +712,11 @@ impl Browser {
             } else {
                 Arc::default()
             };
+            let tab_rows = if tabs {
+                self.tab_rows()
+            } else {
+                Arc::default()
+            };
             let (task_saves, task_download) = if self.internal_page == 6 {
                 (
                     self.effective_mode().saves_memory(),
@@ -742,14 +747,14 @@ impl Browser {
             } else if matches!(self.internal_page, 1 | 2) {
                 link_rows.len()
             } else if tabs {
-                self.tabs.len()
+                tab_rows.len()
             } else {
                 self.items().len()
             };
             if len==0 && self.internal_page==pages::DOWNLOADS {
                 self.draw_download_empty(&c,228+extra);
             }else if len == 0 {
-                let query=self.internal_page==5 || matches!(self.internal_page,1|2) && !self.link_search.query(self.internal_page).trim().is_empty();
+                let query=self.internal_page==5 || matches!(self.internal_page,1|2|3) && !self.link_search.query(self.internal_page).trim().is_empty();
                 c.empty_list(self.internal_page, self.list_top(),228+extra,query);
             }
             let y_base = self.list_top();
@@ -1392,21 +1397,27 @@ impl Browser {
                     c.hit(row, action);
                     c.list_card(row,self.hover==action,false);
                     c.icon(R(70, y, 28, 39), if self.internal_page == 1 {"\u{e734}"} else {"\u{e81c}"}, 14, accent);
-                    c.text(R(104, y + 1, 180 + extra, 20), if title.is_empty() {url} else {title}, 13, ink, 600, false);
-                    c.text(R(104, y + 20, 180 + extra, 18), url, 12, dim, 400, false);
+                    let text_width = (if self.internal_page == 1 { 118 } else { 148 }) + extra;
+                    c.text(R(104, y + 1, text_width, 20), if title.is_empty() {url} else {title}, 13, ink, 600, false);
+                    c.text(R(104, y + 20, text_width, 18), url, 12, dim, 400, false);
+                    if self.internal_page == 1 {
+                        c.btn(R(226 + extra, y + 5, 28, 28), "\u{e70f}", A::LinkEdit(index), false);
+                    }
+                    c.btn(R(256 + extra, y + 4, 30, 30), "\u{e711}", A::LinkRemove(self.internal_page, index), false);
                     continue;
                 }
-                let (title, action) = if tabs {
-                    (&self.tabs[i].title, A::Select(i))
+                let (title, action, tab_index) = if tabs {
+                    let index = tab_rows[i];
+                    (&self.tabs[index].title, A::Select(index), index)
                 } else {
-                    (&self.items()[i].0, A::Item(i))
+                    (&self.items()[i].0, A::Item(i), i)
                 };
 
                 let r = R(64, y, 228 + extra, 39);
                 c.hit(r, action);
-                c.list_card(r,self.hover==action,tabs && i==self.active);
+                c.list_card(r,self.hover==action,tabs && tab_index==self.active);
                 if tabs {
-                    let tab = &self.tabs[i];
+                    let tab = &self.tabs[tab_index];
                     if let Some(ico) = &tab.icon {
                         DrawIconEx(
                             dc,
@@ -1432,14 +1443,14 @@ impl Browser {
                         R(99, y, if has_audio { 125 } else { 155 } + extra, 39),
                         title,
                         13,
-                        if i == self.active { accent } else { ink },
+                        if tab_index == self.active { accent } else { ink },
                         500,
                         false,
                     );
                     if has_audio {
                         let audio = R(226 + extra, y + 5, 28, 28);
-                        c.hit(audio, A::Mute(i));
-                        if c.hover == A::Mute(i) {
+                        c.hit(audio, A::Mute(tab_index));
+                        if c.hover == A::Mute(tab_index) {
                             c.fill(audio, 8, surf);
                         }
                         c.icon(
@@ -1457,7 +1468,7 @@ impl Browser {
                         c.btn(
                             R(256 + extra, y + 4, 30, 30),
                             "\u{e711}",
-                            A::Close(i),
+                            A::Close(tab_index),
                             false,
                         );
                     }

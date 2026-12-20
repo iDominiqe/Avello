@@ -1,4 +1,10 @@
-# Avello Native 1.16.1 · Windows x64
+# Avello Native 1.17.0 · Windows x64
+
+### Bookmarks, history and tab search
+
+Bookmarks and history entries now have their own buttons. Use the pencil to edit a bookmark, or the cross to delete an entry. Right-click a row to open it in a new tab, copy its link, edit a bookmark or remove it. Removing a history entry immediately updates the saved profile and its backup; bookmark edits and removals update both copies of the bookmark file.
+
+Open **All tabs** (Ctrl+Shift+Y) and type to filter open tabs by title or address. **Ctrl+F** focuses the search field, and each page remembers its own query.
 
 ### Menus and internal pages
 
@@ -49,9 +55,9 @@ Open **Ctrl+J** for the full list, then press **Ctrl+F** to search by filename. 
 
 Click the shield beside the URL to review blocked requests. Open **Сайт работает неправильно** to try compatibility mode or pause filtering for the exact host until exit. Save any edits and press F5 to reload the original tab. Resume protection from the same panel at any time.
 
-### History and bookmarks search
+### History, bookmarks and tab search
 
-Open History or Bookmarks and search by title or URL. Ctrl+F focuses the search field. Each page remembers its own query.
+Open History, Bookmarks or All tabs and search by title or URL. Ctrl+F focuses the search field. Each page remembers its own query.
 
 ### Performance manager
 

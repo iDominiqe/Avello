@@ -129,9 +129,9 @@ impl Browser {
         self.scroll = Default::default();
         self.offset = 0;
         self.passwords.revealed = None;
-        if matches!(page, 1 | 2 | 4 | 5 | 8) {
+        if matches!(page, 1 | 2 | 3 | 4 | 5 | 8) {
             let text = match page {
-                1 | 2 => self.link_search.query(page),
+                1 | 2 | 3 => self.link_search.query(page),
                 4 => &self.transfers.query,
                 5 => &self.settings_query,
                 _ => &self.passwords.query,
@@ -141,6 +141,7 @@ impl Browser {
                 let cue = match page {
                     1 => "Поиск закладок",
                     2 => "Поиск по истории",
+                    3 => "Поиск по вкладкам",
                     4 => "Поиск по имени файла",
                     5 => "Поиск по всем настройкам",
                     _ => "Поиск паролей",
@@ -160,7 +161,7 @@ impl Browser {
     pub fn list_top(&self) -> i32 {
         match self.internal_page {
             DOWNLOADS => 278,
-            1|2|5|8 => 190,
+            1|2|3|5|8 => 190,
             _ => 150,
         }
     }

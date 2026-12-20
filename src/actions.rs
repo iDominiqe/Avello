@@ -277,7 +277,7 @@ impl Browser {
                 p.history = !p.history;
             }
             8 => unsafe {
-                if MessageBoxW(self.h,wide("Удалить список посещений Avello Native? Закладки и данные сайтов сохранятся.").as_ptr(),wide("История").as_ptr(),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES{self.history.clear();}
+                if MessageBoxW(self.h,wide("Удалить список посещений Avello Native? Закладки и данные сайтов сохранятся.").as_ptr(),wide("История").as_ptr(),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES{self.history.clear();self.link_search.invalidate(2);}
             },
             9 => {
                 let old = self.active_colors();

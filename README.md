@@ -1,4 +1,8 @@
-# Avello Native 1.9.0 · Windows x64
+# Avello Native 1.10.0 · Windows x64
+
+### History and bookmarks search
+
+Open History or Bookmarks and search by title or URL. Ctrl+F focuses the search field. Each page remembers its own query.
 
 ### Performance manager
 

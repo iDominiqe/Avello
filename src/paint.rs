@@ -668,7 +668,7 @@ impl Browser {
             } else {
                 vec![]
             };
-            if matches!(self.internal_page,5|8) {
+            if matches!(self.internal_page,1|2|5|8) {
                 c.fill(
                     R(64, 150, 228 + extra, 30),
                     10,
@@ -703,6 +703,11 @@ impl Browser {
             } else {
                 vec![]
             };
+            let link_rows = if matches!(self.internal_page, 1 | 2) {
+                self.link_rows()
+            } else {
+                Arc::default()
+            };
             let (task_saves, task_download) = if self.internal_page == 6 {
                 (
                     self.effective_mode().saves_memory(),
@@ -728,15 +733,17 @@ impl Browser {
                 self.downloads.len()
             } else if self.internal_page == 5 {
                 settings.len()
+            } else if matches!(self.internal_page, 1 | 2) {
+                link_rows.len()
             } else if tabs {
                 self.tabs.len()
             } else {
                 self.items().len()
             };
             if len == 0 {
-                c.text(R(72, if matches!(self.internal_page,5|8){196}else{155}, 206+extra, 32), if self.internal_page==5{"Ничего не найдено"}else{"Здесь пока пусто"}, 14, dim, 400, false);
+                c.text(R(72, if matches!(self.internal_page,1|2|5|8){196}else{155}, 206+extra, 32), if self.internal_page==5 || matches!(self.internal_page,1|2) && !self.link_search.query(self.internal_page).trim().is_empty(){"Ничего не найдено"}else{"Здесь пока пусто"}, 14, dim, 400, false);
             }
-            let y_base = if matches!(self.internal_page,5|8) { 190 } else { 150 };
+            let y_base = if matches!(self.internal_page,1|2|5|8) { 190 } else { 150 };
             let stride=self.row_height();
             let rows = ((h - (y_base + 8)) / stride).max(1) as usize;
             let max_offset=len.saturating_sub(rows) as f32;
@@ -1502,6 +1509,19 @@ impl Browser {
                             false,
                         );
                     }
+                    continue;
+                }
+                if matches!(self.internal_page, 1 | 2) {
+                    let index = link_rows[i];
+                    let (title, url) = &self.items()[index];
+                    let action = A::Item(index);
+                    c.hit(row, action);
+                    if self.hover == action {
+                        c.fill(row, 9, surf);
+                    }
+                    c.icon(R(70, y, 28, 39), if self.internal_page == 1 {"\u{e734}"} else {"\u{e81c}"}, 14, accent);
+                    c.text(R(104, y + 1, 180 + extra, 20), if title.is_empty() {url} else {title}, 13, ink, 600, false);
+                    c.text(R(104, y + 20, 180 + extra, 18), url, 12, dim, 400, false);
                     continue;
                 }
                 let (title, action) = if tabs {

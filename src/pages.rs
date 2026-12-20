@@ -129,18 +129,19 @@ impl Browser {
         self.scroll = Default::default();
         self.offset = 0;
         self.passwords.revealed = None;
-        if matches!(page, 5 | 8) {
-            let text = if page == 5 {
-                &self.settings_query
-            } else {
-                &self.passwords.query
+        if matches!(page, 1 | 2 | 5 | 8) {
+            let text = match page {
+                1 | 2 => self.link_search.query(page),
+                5 => &self.settings_query,
+                _ => &self.passwords.query,
             };
             unsafe {
                 let h = self.passwords.search_edit;
-                let cue = if page == 5 {
-                    "Поиск по всем настройкам"
-                } else {
-                    "Поиск паролей"
+                let cue = match page {
+                    1 => "Поиск закладок",
+                    2 => "Поиск по истории",
+                    5 => "Поиск по всем настройкам",
+                    _ => "Поиск паролей",
                 };
                 SendMessageW(h, EM_SETCUEBANNER, 1, wide(cue).as_ptr() as isize);
                 SetWindowTextW(h, wide(text).as_ptr());

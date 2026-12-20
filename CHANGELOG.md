@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.10.0 · Search history and bookmarks
+
+- History and bookmarks now have their own local search fields. Search by title or URL, or press Ctrl+F on either page.
+- Search results retain their original entry indices and update when the underlying list changes. Results are cached between changes.
+
 ## 1.9.0 · Task manager sleep reasons
 
 - The performance manager now explains why each loaded background tab remains active, including visibility, profile mode, downloads, audio, screen capture, pinned tabs, site exceptions and pending sleep checks.

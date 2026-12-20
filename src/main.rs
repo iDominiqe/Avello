@@ -8,6 +8,7 @@ mod downloads;
 mod extensions;
 mod find;
 mod first_frame;
+mod link_search;
 mod google;
 mod passwords;
 mod policy;
@@ -396,6 +397,7 @@ struct Browser {
     settings_group:usize,
     settings_query:String,
     settings_cache:Option<pages::Rows>,
+    link_search: link_search::LinkSearch,
     monitor: resources::Monitor,
     scale: f32,
     w: i32,
@@ -563,7 +565,7 @@ impl Browser {
                 self.px((fw - 178).max(40)),
                 self.px(18),
             );
-            let search_shown = matches!(self.internal_page,5|8);
+            let search_shown = matches!(self.internal_page,1|2|5|8);
             let find_shown = self.has_find_bar();
             let place_child =
                 |slot: &mut Option<(bool, R)>, hwnd: HWND, shown: bool, rect: R| {
@@ -1018,6 +1020,7 @@ impl Browser {
                     match self.internal_page {
                         5=>self.settings_query=input,
                         8=>self.passwords.query=input,
+                        1|2=>self.link_search.set_query(self.internal_page,input),
                         _=>return,
                     }
                 }
@@ -1219,6 +1222,7 @@ impl Browser {
             Event::Scroll(lines) => {
                 let len = match self.internal_page {
                     0 => return,
+                    1|2 => self.link_rows().len(),
                     3 => self.tabs.len(),
                     4 => self.downloads.len(),
                     5 => self.settings_rows().len(),
@@ -1230,7 +1234,7 @@ impl Browser {
                     11 => self.update_rows().len(),
                     _ => self.items().len(),
                 };
-                let header = if matches!(self.internal_page,5|8) { 98 } else { 58 };
+                let header = if matches!(self.internal_page,1|2|5|8) { 98 } else { 58 };
                 let limit =
                     len.saturating_sub(((self.geometry().content.3 - header) / self.row_height()).max(1) as usize);
                 if self.scroll.wheel(lines, limit, self.prefs.motion) {
@@ -1350,7 +1354,8 @@ impl Browser {
                     if let Some((name, _)) = self.history.iter_mut().find(|(_, url)| url == &t.url)
                     {
                         if self.prefs.history {
-                            *name = s.clone()
+                            *name = s.clone();
+                            self.link_search.invalidate(2);
                         }
                     }
                     t.title = s;
@@ -1456,7 +1461,7 @@ impl Browser {
                     }
                 }
             }
-            A::Find(3) if matches!(self.internal_page,5|8)=> unsafe{
+            A::Find(3) if matches!(self.internal_page,1|2|5|8)=> unsafe{
                 SetFocus(self.passwords.search_edit);
                 SendMessageW(self.passwords.search_edit,EM_SETSEL,0,-1);
             },
@@ -1657,6 +1662,7 @@ impl Browser {
                     self.marks.insert(0, (self.current().title.clone(), u));
                     self.notify("Добавлено в закладки")
                 }
+                self.link_search.invalidate(1);
                 if write_json("bookmarks.json", &self.marks).is_err() {
                     self.notify("Ошибка записи закладок")
                 }
@@ -2304,6 +2310,7 @@ fn main() {
             paint_buf: Default::default(),
             motion: Default::default(),
             settings_group:0,settings_query:String::new(),settings_cache:None,
+            link_search: Default::default(),
             preview: Default::default(),
             monitor: Default::default(),
             scale: 1.,

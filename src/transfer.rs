@@ -503,6 +503,7 @@ impl Browser {
     fn finish_bookmark_import(&mut self, list: Vec<(String, String)>, msg: String) {
         let added = merge_bookmarks(&mut self.marks, list);
         if added > 0 {
+            self.link_search.invalidate(1);
             if write_json("bookmarks.json", &self.marks).is_err() {
                 self.notify("Ошибка записи bookmarks.json");
                 return;

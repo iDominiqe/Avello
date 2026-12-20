@@ -233,6 +233,7 @@ impl Browser {
         if key == 46 {
             if row.source == Source::History {
                 self.history.retain(|(_, u)| u != &row.value);
+                self.link_search.invalidate(2);
                 self.dirty = true;
                 self.save();
                 self.suggest();

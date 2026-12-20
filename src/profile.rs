@@ -268,6 +268,7 @@ impl Browser {
             self.history.retain(|(_, s)| s != &t.url);
             self.history.insert(0, (t.title.clone(), t.url.clone()));
             self.history.truncate(500);
+            self.link_search.invalidate(2);
         }
     }
 }

@@ -62,6 +62,7 @@ pub struct Prefs {
     pub site_scheme:u8,
     #[serde(alias="dock",deserialize_with="read_preview")]
     pub preview: bool,
+    pub auto_pip: bool,
     pub restore: bool,
     pub history: bool,
     pub engine: usize,
@@ -141,6 +142,7 @@ impl Default for Prefs {
             palette: 0,
             site_scheme:0,
             preview: false,
+            auto_pip: false,
             restore: true,
             history: true,
             engine: 0,

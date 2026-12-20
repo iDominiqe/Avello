@@ -1,0 +1,170 @@
+// Report media state without sending URLs, titles or page content.
+// Poll only during playback or when the open panel requests fresh counters.
+(() => {
+    const bridge = window.chrome?.webview;
+    if (!bridge) return;
+    const post = bridge.postMessage.bind(bridge);
+    const prefix = __AV_MEDIA__;
+    const players = new Set();
+    let current, fitted, sheet, waitSince = 0, failure = 0, preferredVolume;
+    let pending = false, watch = 0, last = '', expect = '', fitTimer = 0;
+    const isPlaying = el => !!el && !el.paused && !el.ended && !el.error;
+    const volume = el => Math.round(el.volume * 100);
+    const send = data => {
+        const body = JSON.stringify(data);
+        if (last === body) return;
+        last = body;
+        try { post(prefix + body); } catch {}
+    };
+    function clearFit() {
+        clearInterval(fitTimer);
+        expect = '';
+        if (sheet) {
+            document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== sheet);
+            sheet = null;
+        }
+        if (fitted) {
+            fitted.removeAttribute('data-avello-mini');
+            fitted = null;
+        }
+    }
+    function fit(el) {
+        clearFit();
+        if (!el?.isConnected || !document.documentElement) return false;
+        try {
+            sheet = new CSSStyleSheet();
+            sheet.replaceSync(
+                'html:root,html:root body{overflow:hidden!important;background:#000!important;margin:0!important}' +
+                'html:root body *{visibility:hidden!important;pointer-events:none!important}' +
+                'html:root :has([data-avello-mini]),html:root{transform:none!important;filter:none!important;' +
+                'perspective:none!important;contain:none!important;clip-path:none!important;opacity:1!important;' +
+                'content-visibility:visible!important;will-change:auto!important;overflow:visible!important}' +
+                'html:root body [data-avello-mini]{position:fixed!important;inset:0!important;display:block!important;' +
+                'visibility:visible!important;transform:none!important;object-fit:contain!important;background:#000!important;' +
+                'margin:0!important;padding:0!important;max-width:none!important;max-height:none!important;' +
+                'min-height:0!important;min-width:0!important;border:0!important;width:100vw!important;' +
+                'height:100vh!important;z-index:2147483647!important}'
+            );
+            fitted = el;
+            el.setAttribute('data-avello-mini', '');
+            document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+            return true;
+        } catch { clearFit(); return false; }
+    }
+    // A direct child may identify its iframe only during an explicit host
+    // request. The short-lived key is independent of the reporting prefix.
+    if (top === window) addEventListener('message', e => {
+        if (!expect || e.data !== expect || !e.source) return;
+        for (const f of document.querySelectorAll('iframe')) {
+            if (f.contentWindow === e.source) { fit(f); break; }
+        }
+    });
+    const pick = el => {
+        if (el !== current) { current = el; waitSince = 0; failure = 0; }
+    };
+    function report() {
+        pending = false;
+        clearTimeout(watch);
+        for (const el of players) if (!el.isConnected || el.ended) players.delete(el);
+        if (!players.has(current)) pick(null);
+        if (!isPlaying(current)) {
+            const playing = Array.from(players).find(isPlaying);
+            if (playing || !current) pick(playing || Array.from(players).pop());
+        }
+        const el = current;
+        if (!el) {
+            if (!(fitted instanceof HTMLIFrameElement)) clearFit();
+            send(null);
+            return;
+        }
+        if (fitted instanceof HTMLVideoElement && fitted !== el) {
+            clearFit();
+            send(null);
+        }
+        const active = isPlaying(el);
+        const video = el instanceof HTMLVideoElement;
+        const q = video && el.getVideoPlaybackQuality?.();
+        const rect = video && el.getBoundingClientRect();
+        const wait = active && el.readyState < 3;
+        if (!wait) waitSince = 0;
+        else if (!waitSince) waitSince = performance.now();
+        const at = Math.max(0, Math.floor(el.currentTime || 0));
+        const duration = Number.isFinite(el.duration) ? Math.max(0,Math.floor(el.duration)) : 0;
+        const canFit = video && !!el.videoWidth && !el.disablePictureInPicture &&
+            !document.pictureInPictureElement && !document.fullscreenElement &&
+            el.getRootNode() === document && (top === window || top === parent) &&
+            (document.permissionsPolicy || document.featurePolicy)?.allowsFeature?.('picture-in-picture') !== false;
+        send({video,active,wait,at,duration,muted:el.muted,volume:volume(el),
+            width:el.videoWidth || 0,height:el.videoHeight || 0,
+            frames:q?.totalVideoFrames || 0,drops:q?.droppedVideoFrames || 0,
+            code:el.error?.code || failure || (wait && performance.now()-waitSince>=8000 ? 5 : 0),
+            fit:canFit, visible:!!(canFit && rect.width>=240 && rect.height>=132 &&
+                rect.right>0 && rect.bottom>0 && rect.left<innerWidth && rect.top<innerHeight)});
+        // A detached, silently playing element may never fire pause.
+        if (active) watch = setTimeout(report, wait ? 2100 : 5000);
+    }
+    function schedule() {
+        if (!pending) { pending = true; queueMicrotask(report); }
+    }
+    function event(e) {
+        const el = e.target;
+        if (!e.isTrusted || !(el instanceof HTMLMediaElement)) return;
+        if (e.type === 'emptied' || e.type === 'ended') {
+            players.delete(el);
+        } else {
+            if (!players.has(el) && !['play','playing','error'].includes(e.type)) return;
+            players.add(el);
+            if (e.type==='play' && preferredVolume !== undefined && !el.muted) {
+                el.volume=preferredVolume;
+            }
+            if (e.type==='play' || e.type==='playing' || !isPlaying(current)) pick(el);
+            if (el === current && e.type==='playing') failure = 0;
+        }
+        schedule();
+    }
+    for (const type of ['play','playing','waiting','pause','ended','error','emptied','seeked',
+        'loadedmetadata','volumechange','resize','enterpictureinpicture','leavepictureinpicture']) {
+        document.addEventListener(type,event,true);
+    }
+    document.addEventListener('fullscreenchange',schedule,true);
+    addEventListener('pagehide',()=>{clearFit();clearTimeout(watch);send(null);});
+    addEventListener('pageshow',()=>{if (players.size) schedule();});
+    bridge.addEventListener('message', e => {
+        const msg=e.data;
+        if (msg?.channel !== 'avello.media') return;
+        const {op,value,key}=msg;
+        if (op==='restore') {clearFit();return;}
+        if (op==='expect' && top===window) {
+            clearFit(); expect=key;
+            setTimeout(()=>{if(expect===key)expect='';},1800);
+            return;
+        }
+        const el=current;
+        if (!el) {if(op==='mini') send(null);return;}
+        try {
+            if (op==='toggle') {
+                failure=0;
+                if (isPlaying(el)) el.pause();
+                else el.play().catch(()=>{failure=6;schedule();});
+            } else if (op==='volume') {
+                preferredVolume=value/100;
+                for (const player of players) player.volume=preferredVolume;
+                if (value>0) el.muted=false;
+            } else if (op==='seek' && Number.isFinite(el.duration)) {
+                el.currentTime=Math.min(el.duration,Math.max(0,el.currentTime+value));
+            } else if (op==='mini') {
+                if (el.disablePictureInPicture || !el.videoWidth || !fit(el)) {
+                    failure=7;
+                } else if (top!==window) {
+                    parent.postMessage(key,'*');
+                    let left=5;
+                    fitTimer=setInterval(()=>{
+                        parent.postMessage(key,'*');
+                        if (--left===0) clearInterval(fitTimer);
+                    },100);
+                }
+            }
+        } catch { failure=op==='mini'?7:6; }
+        schedule();
+    });
+})();

@@ -1,4 +1,13 @@
-# Avello Native 1.13.0 · Windows x64
+# Avello Native 1.14.0 · Windows x64
+
+### Media controls
+
+Press **Ctrl+Shift+M** or select the music button by the address bar. Use the arrows to switch between tabs with players. Pause, resume, skip ten seconds or adjust the selected player's volume. **Ctrl+M** mutes the current tab.
+
+- **Мини** moves the playing page into an always-on-top window. If it was the active tab, Avello opens a new tab. Select the original tab to return the video. Closing the floating window can leave audio playing in the background.
+- Enable **Мини-плеер при смене вкладки** in the panel or under general settings to float a visible, playing video automatically on tab switches. This is off by default.
+- Floating video supports standard HTML video in the top document or a direct child frame. It is unavailable in split view, fullscreen or when prohibited by the player or page policy. Custom players may support only tab muting.
+- The panel reports resolution, dropped frames and playback errors. Avello protects playing tabs from suspension even when muted. **Esc** restores the window after fullscreen playback.
 
 ### Download Manager 2.0
 

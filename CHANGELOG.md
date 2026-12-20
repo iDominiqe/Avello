@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.14.0 · Media controls and video
+
+- Added a toolbar panel and Ctrl+Shift+M for selecting media tabs, playback controls, ten-second skips, volume and diagnostics.
+- Added a resizable floating player for compatible videos, including direct child frames. The same WebView moves between windows. Automatic floating on tab switches is opt-in.
+- Protected playing tabs and floating players from suspension and discard. The task manager explains why each tab stays awake.
+- Added fullscreen window handling with a brief site indicator, Esc to exit and restoration of the previous window placement.
+
 ## 1.13.0 · Download Manager 2.0
 
 - Added a four-item toolbar panel, filename search, file and status filters, combined speed history, per-range progress, and remaining time estimates.

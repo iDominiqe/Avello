@@ -5,6 +5,7 @@ mod design;
 mod pages;
 mod preview;
 mod downloads;
+mod media;
 mod extensions;
 mod find;
 mod first_frame;
@@ -201,6 +202,7 @@ enum A {
     Download(usize, u8),
     Downloads(downloads::Control),
     DownloadPopup,
+    Media(media::Control),
     Mute(usize),
     Find(u8),
     TrimRam,
@@ -251,6 +253,10 @@ enum Event {
     Favicon(u64),
     Icon(u64, String, web::Icon,Vec<u8>),
     Audio(u64, bool, bool),
+    Media(u64,media::Update),
+    Mini(HWND,media::Control),
+    Full(u64,bool),
+    ExitFull(u64),
     Download(ICoreWebView2DownloadOperation),
     DownloadProbe,
     DropTab(usize, usize),
@@ -306,6 +312,7 @@ fn shortcut(key: u32) -> A {
             87 => A::Close(usize::MAX),
             82 => A::Reload,
             68 => A::Mark,
+            77 if shift => A::Media(media::Control::Panel),
             77 if !shift => A::Mute(usize::MAX),
             72 => A::Page(2),
             9 => A::Cycle(shift),
@@ -348,6 +355,7 @@ struct Tab {
     last_crash: Option<Instant>,
     health: resources::Health,
     pinned: bool,
+    media:media::State,
     audible: bool,
     muted: bool,
     icon: Option<web::Icon>,
@@ -375,6 +383,7 @@ impl Tab {
             last_crash: None,
             health: Default::default(),
             pinned: false,
+            media:Default::default(),
             audible: false,
             muted: false,
             icon: None,
@@ -395,6 +404,8 @@ struct Browser {
     recent_view: Option<view_state::Recent>,
     warm_env: Option<ICoreWebView2Environment>,
     warming_env: bool,
+    full:Option<media::full::Full>,
+    mini:Option<media::Mini>,
     popup: suggest::Popup,
     font: HFONT,
     paint_buf: paint::BackBuffer,
@@ -509,7 +520,7 @@ impl Browser {
         }
     }
     fn layout(&mut self, force: bool) {
-        if self.popup.downloads || !self.popup.list.is_empty() {
+        if self.popup.media || self.popup.downloads || !self.popup.list.is_empty() {
             self.hide_popup();
         }
         unsafe {
@@ -539,6 +550,11 @@ impl Browser {
             }
             self.w = (r.right as f32 / scale).round() as i32;
             self.hgt = (r.bottom as f32 / scale).round() as i32;
+            if self.full.is_some(){
+                self.area=R(0,0,r.right,r.bottom);
+                self.tabs[self.active].resize_view(self.area);
+                return;
+            }
             let geo = self.geometry();
             let page = geo.page;
             let x = self.px(page.0);
@@ -555,7 +571,7 @@ impl Browser {
             } else {R(
                 self.px(166),
                 self.px(48),
-                (r.right - self.px(366)).max(40),
+                (r.right - self.px(396)).max(40),
                 self.px(18),
             )};
             let search_rect = if self.internal_page==pages::DOWNLOADS {
@@ -633,6 +649,7 @@ impl Browser {
         if i >= self.tabs.len() {
             return;
         }
+        if self.full.is_some() && self.current().id!=self.tabs[i].id {self.exit_fullscreen(true);}
         view_state::count_activate();
         unsafe {
             SetFocus(self.h);
@@ -645,6 +662,7 @@ impl Browser {
                 }
             }
         }
+        self.before_switch(i);
         let old_active = self.active;
         let switched = self.shown_id != self.tabs[i].id;
         let from_x = self.tab_x(old_active);
@@ -710,7 +728,7 @@ impl Browser {
         self.update_recent(switched);
         let saves = self.effective_mode().saves_memory();
         for (idx, t) in self.tabs.iter_mut().enumerate() {
-            if idx == i {
+            if idx == i || t.media.floating.is_some() {
                 continue;
             }
             if self.split.is_some_and(|p| p.has(t.id)) {
@@ -809,6 +827,7 @@ impl Browser {
             && self.tabs.iter().all(|t| t.web.is_none());
         let env = self.webview_env();
         let page = self.tabs[index].page.clone();
+        let media_key=format!("av-media:{}:",passwords::random_nonce());
         let nonce = passwords::random_nonce();
         self.passwords.set_nonce(id, nonce.clone());
         let init_js = format!(
@@ -827,6 +846,7 @@ impl Browser {
             .with_visible(false)
             .with_browser_extensions_enabled(true)
             .with_general_autofill_enabled(self.prefs.forms)
+            .with_initialization_script_for_main_only(media::script(&media_key),false)
             .with_initialization_script(init_js)
             .with_navigation_handler(shield::navigation_handler(page, self.shield.rules.clone()))
             .with_document_title_changed_handler(move |s| send(h, Event::Title(id, s)))
@@ -879,6 +899,7 @@ impl Browser {
                         if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
                             || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
                         {
+                            if key==27 {send(h,Event::ExitFull(id));}
                             let a = shortcut(key);
                             if a != A::None {
                                 args.SetHandled(true)?;
@@ -892,6 +913,7 @@ impl Browser {
             );
         }
         web::attach(&view, h, id, self.download_threads.clone());
+        media::attach(&view,h,id,media_key);
         passwords::attach_ipc(&view, h, id, nonce);
         self.passwords.unavailable =
             passwords::configure(&view, false, self.prefs.forms).is_err();
@@ -995,7 +1017,13 @@ impl Browser {
         if matches!(e, Event::Act(A::Select(_)) | Event::Open(_)) {
             self.launching = false;
         }
+        if self.full.is_some() && matches!(e,Event::Open(_)|Event::RendererExited(_) |Event::Busy(_,true)) {
+            let leave=match &e {Event::RendererExited(id)|Event::Busy(id,_)=>*id==self.current().id,_=>true};
+            if leave{self.exit_fullscreen(true);}
+        }
         match e {
+            Event::Full(id,enabled)=>{self.fullscreen_changed(id,enabled);return;}
+            Event::ExitFull(id)=>{if self.full.as_ref().is_some_and(|s|s.id==id){self.exit_fullscreen(true);}return;}
             Event::EnvReady(env) => {
                 self.warming_env = false;
                 let Some(env) = env else { return };
@@ -1074,6 +1102,7 @@ impl Browser {
                 }
             }
             Event::RendererExited(id) => {
+                if self.mini.as_ref().is_some_and(|m|m.id==id){self.close_mini();}
                 let Some(i) = self.tabs.iter().position(|t| t.id == id) else {
                     return;
                 };
@@ -1082,6 +1111,7 @@ impl Browser {
                 t.health = Default::default();
                 t.asleep = false;
                 t.pending = false;
+                t.media=Default::default();
                 t.audible = false;
                 t.muted = false;
                 if i != self.active && !self.split.is_some_and(|p|p.has(id)) && allowed(&t.url) {
@@ -1127,7 +1157,7 @@ impl Browser {
                     t.pending = false;
                     if i == self.active || self.split.is_some_and(|p|p.has(id))
                         || t.pinned
-                        || t.capture
+                        || t.capture || t.media.protected()
                         || !saves
                         || self.prefs.protected(&t.url)
                         || t.busy
@@ -1192,6 +1222,8 @@ impl Browser {
                     }
                 }
             }
+            Event::Media(id,u)=>{self.media_update(id,u);return;}
+            Event::Mini(w,op)=>{self.mini_event(w,op);return;}
             Event::Audio(id, audible, muted) => {
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                     if t.audible==audible && t.muted==muted {return;}
@@ -1200,6 +1232,8 @@ impl Browser {
                     }
                     t.audible = audible;
                     t.muted = muted;
+                    if audible {t.memory_target(false);}
+                    if self.popup.media {self.refresh_media();}
                 }
             }
             Event::Act(a) => {
@@ -1230,7 +1264,7 @@ impl Browser {
                 return;
             }
             Event::Blur => {
-                if !self.popup.downloads {self.hide_popup();}
+                if !self.popup.downloads && !self.popup.media {self.hide_popup();}
                 if unsafe { GetFocus() } != self.edit {
                     if std::mem::take(&mut self.home_input){self.layout(true);}
                     self.address();
@@ -1330,6 +1364,7 @@ impl Browser {
                 }
                 self.save();
                 self.tick_downloads();
+                if self.popup.media {self.refresh_media();}
                 let mut st = SYSTEMTIME::default();
                 unsafe {
                     GetLocalTime(&mut st);
@@ -1352,6 +1387,7 @@ impl Browser {
                 self.minute = st.wMinute;
             }
             Event::Source(id) | Event::Busy(id, _) | Event::Title(id, _) => {
+                if matches!(e,Event::Busy(_,true)) && self.mini.as_ref().is_some_and(|m|m.id==id){self.close_mini();}
                 let Some(i) = self.tabs.iter().position(|t| t.id == id) else {
                     return;
                 };
@@ -1376,6 +1412,7 @@ impl Browser {
                     if let Event::Busy(_, busy) = e {
                         preconnect::record_first_busy(self.first.elapsed(), busy);
                         t.busy = busy;
+                        if busy { t.media=Default::default(); }
                         t.health.loading(busy);
                         if !busy { t.batch = batch::State::Idle; }
                         if busy {
@@ -1422,6 +1459,8 @@ impl Browser {
     fn act(&mut self, a: A) {
         self.settings_cache = None;
         self.clear_preview();
+        if self.full.is_some() && !matches!(a,A::Mute(_) | A::None){self.exit_fullscreen(true);}
+        if let A::Media(op)=a {self.media_action(op);return;}
         if a==A::DownloadPopup {
             if self.popup.downloads {self.hide_popup();} else {self.show_download_popup();}
             return;
@@ -1529,6 +1568,7 @@ impl Browser {
                     }
                 }
                 let return_to = if self.active==j && self.internal_page!=0 {self.current().source_id} else {None};
+                if self.tabs[j].media.floating.is_some(){self.close_mini();}
                 let closed_id = self.tabs.remove(j).id;
                 let mut survivor=return_to.and_then(|id|self.tabs.iter().position(|t|t.id==id));
                 if let Some(pair)=self.split.filter(|p|p.has(closed_id)){
@@ -1722,7 +1762,7 @@ impl Browser {
             for (idx, t) in self.tabs.iter_mut().enumerate() {
                 if idx == self.active || self.split.is_some_and(|p|p.has(t.id))
                     || t.pinned
-                    || t.capture
+                    || t.capture || t.audible || t.media.protected()
                     || t.busy
                     || self.prefs.protected(&t.url)
                 {
@@ -2128,6 +2168,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 SetCursor(LoadCursorW(null_mut(),if vertical{IDC_SIZENS}else{IDC_SIZEWE}));return 1;
             }
         }
+        WM_TIMER if w==media::full::TIMER=>{
+            KillTimer(h,w);
+            APP.with(|a|if let Ok(mut state)=a.try_borrow_mut(){
+                if let Some(s)=state.as_mut().and_then(|b|b.full.as_mut()){s.hide_banner();}
+            });
+            return 0;
+        }
         WM_TIMER if w == batch::TIMER => {
             KillTimer(h,w);
             send(h,Event::AdvanceBatch);
@@ -2313,6 +2360,8 @@ fn main() {
             recent_view: None,
             warm_env: None,
             warming_env: false,
+            full:None,
+            mini:None,
             popup: suggest::Popup {
                 window: suggest::create(h, instance),
                 ..Default::default()
@@ -2443,6 +2492,7 @@ fn main() {
                                 .is_some_and(|b| !b.popup.list.is_empty())
                         });
                     action = match msg.wParam {
+                        27 if APP.with(|a|a.borrow().as_ref().is_some_and(|b|b.popup.media))=>A::Media(media::Control::Panel),
                         27 if APP.with(|a|a.borrow().as_ref().is_some_and(|b|b.popup.downloads))=>A::DownloadPopup,
                         38 | 40 | 27 if tips => A::Tip(msg.wParam as u32, None),
                         9 if tips && GetKeyState(VK_CONTROL as i32) >= 0 => A::Tip(9, None),
@@ -2469,6 +2519,8 @@ fn main() {
             }
         }
         let mut b = APP.with(|a| a.borrow_mut().take()).unwrap();
+        b.exit_fullscreen(false);
+        b.close_mini();
         b.finish_downloads();
         b.recovery.force_backup();
         b.dirty = true;

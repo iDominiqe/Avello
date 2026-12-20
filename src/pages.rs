@@ -26,7 +26,7 @@ pub fn nav_step(height: i32) -> i32 {
     ((height - 40 - 2 * NAV_GAP) / rows as i32).clamp(18, 44)
 }
 pub const GROUPS: [(&str, &str, &[usize]); 5] = [
-    ("Основные", "\u{e80f}", &[1, 2, 3, 16, 30, 27, 28]),
+    ("Основные", "\u{e80f}", &[1, 2, 3, 16, 30, 42, 27, 28]),
     (
         "Внешний вид",
         "\u{e790}",
@@ -193,6 +193,7 @@ impl Browser {
                     29 => "fps герц",
                     6 => "турбо игровой экономия баланс",
                     30 => "скачивание",
+                    42 => "видео картинка в картинке media picture in picture pip окно",
                     _ => "",
                 };
                 if query.is_empty()
@@ -255,7 +256,7 @@ mod tests {
         ids.sort_unstable();
         assert_eq!(
             ids,
-            (0..42)
+            (0..43)
                 .filter(|i| !matches!(i, 17..=21 | 23))
                 .collect::<Vec<_>>()
         );
@@ -296,6 +297,7 @@ mod tests {
 
 pub fn hint(key: usize) -> &'static str {
     match key {
+        42 => "Показывать играющее видео поверх окон · Ctrl+Shift+M",
         41 => "Предпочтение для сайтов с поддержкой смены темы",
         40 => "Пейзажи, готовые стили и импорт с GitHub",
         0 => "Выберите палитру окна и вкладок",

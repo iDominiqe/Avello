@@ -191,6 +191,7 @@ impl Tab {
         self.asleep = false;
     }
     pub fn silent(&self) -> bool {
+        if self.media.protected() || self.audible {return false;}
         let Some(v) = &self.web else { return false };
         let Ok(core) = v.webview().cast::<ICoreWebView2_8>() else {
             return false;
@@ -244,6 +245,10 @@ impl Tab {
             "Загрузка"
         } else if self.asleep {
             "Спит"
+        } else if self.media.floating.is_some() {
+            "Мини-плеер"
+        } else if self.media.video() {
+            "Видео"
         } else if self.muted {
             "Без звука"
         } else if self.audible {
@@ -287,7 +292,11 @@ impl Tab {
             "Переходит в сон"
         } else if site_protected {
             "Исключение для сайта"
-        } else if self.audible {
+        } else if self.media.floating.is_some() {
+            "Открыт мини-плеер"
+        } else if self.media.video() {
+            "Воспроизводит видео"
+        } else if self.media.playing() || self.audible {
             "Воспроизводит звук"
         } else if self.asleep {
             "Спит"
@@ -395,7 +404,7 @@ impl Browser {
             }
             // Audio events keep idle time current. A synchronous COM check is
             // only required when a tab actually becomes eligible for sleep.
-            if t.audible {
+            if t.audible || t.media.protected() {
                 t.idle = Instant::now();
                 continue;
             }
@@ -403,6 +412,7 @@ impl Browser {
                 if t.can_discard(deep) && discarded < 3 && t.sleeping() && t.silent() {
                     self.next += 1;
                     t.id = self.next;
+                    t.media=Default::default();
                     t.web = None;
                     t.asleep = false;
                     discarded += 1;
@@ -477,6 +487,7 @@ impl Browser {
         }
         self.next += 1;
         t.id = self.next;
+        t.media=Default::default();
         t.web = None;
         t.asleep = false;
         trim_working_set();

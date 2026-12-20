@@ -1096,12 +1096,14 @@ pub fn verify_runtime(
     let rules = Shared::default();
     rules.borrow_mut().lists.ads.insert("localhost".into());
     rules.borrow_mut().cfg.cookies = true;
+    let media_key = passwords::random_nonce();
     let ready = Arc::new(AtomicBool::new(false));
     let flag = ready.clone();
     let view = WebViewBuilder::new_with_web_context(context)
         .with_additional_browser_args(WEB_ARGS)
         .with_visible(false)
         .with_browser_extensions_enabled(true)
+        .with_initialization_script_for_main_only(media::script(&media_key), false)
         .with_navigation_handler(navigation_handler(p, rules.clone()))
         .with_on_page_load_handler(move |e, _| {
             flag.store(matches!(e, wry::PageLoadEvent::Finished), SeqCst)
@@ -1109,6 +1111,7 @@ pub fn verify_runtime(
         .build_as_child(&Host(h))
         .unwrap();
     attach(&view, h, page.clone(), rules.clone()).unwrap();
+    media::attach(&view, h, 1, media_key);
     for n in 0..8 {
         let exempt = n % 2 == 1;
         let mut r = rules.borrow_mut();
@@ -1284,6 +1287,7 @@ pub fn verify_runtime(
         rules.borrow_mut().cfg.mode = Mode::Strict;
         rules.borrow_mut().lists = download().unwrap();
         ready.store(false, SeqCst);
+        let start = Instant::now();
         view.load_url("https://www.youtube.com/watch?v=aqz-KE-bpKQ")
             .unwrap();
         wait(&ready);
@@ -1302,7 +1306,17 @@ pub fn verify_runtime(
             if n % 3 == 0 {
                 println!("video {state} blocked={:?}", page.borrow().domains)
             }
-            if eval("!!document.querySelector('#movie_player:not(.ad-showing) video') && document.querySelector('#movie_player video').currentTime>2 && document.querySelector('#movie_player video').duration>600 && !!document.getElementById('avello-youtube-filter')")== "true"{assert_eq!(eval("!!document.getElementById('avello-youtube-filter')"),"true");println!("playing {state}");return}
+            if eval("!!document.querySelector('#movie_player:not(.ad-showing) video') && document.querySelector('#movie_player video').currentTime>2 && document.querySelector('#movie_player video').duration>600 && !!document.getElementById('avello-youtube-filter')") == "true" {
+                let mut media = media::State::default();
+                while let Some(event) = QUEUE.with(|q| q.borrow_mut().pop_front()) {
+                    if let Event::Media(1, u) = event {
+                        media.update(u);
+                    }
+                }
+                println!("playing {state} after {:?}, {:?}", start.elapsed(), media.info());
+                assert!(media.video() && media.protected());
+                return;
+            }
         }
         panic!("Live video did not start")
     }

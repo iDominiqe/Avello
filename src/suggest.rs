@@ -18,6 +18,10 @@ pub struct Entry {
 pub struct Popup {
     pub window: HWND,
     pub downloads: bool,
+    pub media: bool,
+    pub media_id: Option<u64>,
+    pub media_hover: Option<media::Control>,
+    pub volume_drag: bool,
     pub list: Vec<Entry>,
     pub selected: Option<usize>,
     pub hover: Option<usize>,
@@ -89,7 +93,13 @@ impl Browser {
         p.hover = None;
         p.queued = false;
         unsafe {
-            if std::mem::take(&mut p.downloads) && GetCapture()==p.window {ReleaseCapture();}
+            let captured=p.downloads || p.media;
+            p.downloads=false;
+            p.media=false;
+            p.media_id=None;
+            p.media_hover=None;
+            p.volume_drag=false;
+            if captured && GetCapture()==p.window {ReleaseCapture();}
             KillTimer(self.h, 3);
             ShowWindow(p.window, SW_HIDE);
         }
@@ -123,7 +133,9 @@ impl Browser {
     }
     pub fn position_popup(&mut self) {
         let download_height=self.compact_height();
-        let (left,top,width)=if self.popup.downloads {
+        let (left,top,width)=if self.popup.media {
+            (self.w-456,75,414)
+        }else if self.popup.downloads {
             (self.w-420,75,400)
         }else if self.home_input {
             let R(x,y,w,h)=self.search_box();(x,y+h+6,w)
@@ -136,12 +148,12 @@ impl Browser {
             p.selected = None
         }
         unsafe {
-            if !p.downloads && (p.list.is_empty() || width < 245 || GetFocus() != self.edit) {
+            if !p.downloads && !p.media && (p.list.is_empty() || width < 245 || GetFocus() != self.edit) {
                 ShowWindow(p.window, SW_HIDE);
                 return;
             }
             let hwnd = p.window;
-            let height = if p.downloads {download_height} else {12 + 46 * p.list.len() as i32};
+            let height = if p.media {322} else if p.downloads {download_height} else {12 + 46 * p.list.len() as i32};
             let w = self.px(width);
             let h = self.px(height);
             let clip = CreateRoundRectRgn(0, 0, w + 1, h + 1, self.px(26), self.px(26));
@@ -313,6 +325,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                     if let Some(b) = state.as_ref() {
                         if h == b.preview.window {
                             b.draw_preview(dc)
+                        } else if b.popup.media {
+                            b.draw_media_panel(dc)
                         } else if b.popup.downloads {
                             b.draw_download_popup(dc)
                         } else {
@@ -327,7 +341,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
         WM_CAPTURECHANGED => {
             APP.with(|a| {
                 if let Ok(mut state)=a.try_borrow_mut() {
-                    if let Some(b)=state.as_mut().filter(|b|b.popup.window==h && b.popup.downloads) {
+                    if let Some(b)=state.as_mut().filter(|b|b.popup.window==h && (b.popup.downloads || b.popup.media)) {
                         b.hide_popup();
                         b.redraw();
                     }
@@ -339,6 +353,25 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 if let Ok(mut state) = a.try_borrow_mut() {
                     if let Some(b) = state.as_mut() {
                         if h == b.preview.window {
+                            return;
+                        }
+                        if b.popup.media {
+                            let x=(l as i16 as f32 / b.scale).floor() as i32;
+                            let y=((l>>16) as i16 as f32 / b.scale).floor() as i32;
+                            let mut action=b.media_hit(x,y);
+                            if m==WM_MOUSEMOVE {
+                                if w & 1 == 0 { b.popup.volume_drag=false; }
+                                if b.popup.volume_drag {
+                                    let op=Browser::media_volume_at(x);
+                                    action=Some(op);
+                                    if action!=b.popup.media_hover {send(b.h,Event::Act(A::Media(op)));}
+                                }
+                                if action!=b.popup.media_hover {b.popup.media_hover=action;InvalidateRect(h,null(),0);}
+                            }else if m==WM_LBUTTONDOWN || action==Some(media::Control::Panel) {
+                                b.popup.volume_drag=matches!(action,Some(media::Control::Volume(_)));
+                                b.popup.media_hover=action;
+                                if let Some(op)=action {send(b.h,Event::Act(A::Media(op)));}
+                            }
                             return;
                         }
                         if b.popup.downloads {

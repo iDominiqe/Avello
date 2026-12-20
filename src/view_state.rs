@@ -162,7 +162,7 @@ impl Tab {
 
     pub fn memory_target(&mut self, low: bool) {
         if let Some(v) = &self.web {
-            self.view_state.memory(v, low);
+            self.view_state.memory(v, low && !self.media.protected() && !self.audible);
         }
     }
 
@@ -174,6 +174,8 @@ impl Tab {
     }
 
     pub fn hide(&mut self, saver: bool, prefs: &Prefs) {
+        if self.media.floating.is_some(){return;}
+        let saver=saver && !self.media.playing() && !self.audible;
         if self.view_state.visible == Some(false) && (!saver || self.view_state.low == Some(true)) {
             return;
         }

@@ -88,7 +88,7 @@ impl Browser {
                         if self.effective_mode().saves_memory()
                             && i != self.active && !self.split.is_some_and(|p|p.has(t.id))
                             && t.web.is_some()
-                            && !t.asleep
+                            && !t.asleep && !t.media.protected() && !t.audible
                             && !t.pinned
                         {
                             A::Release(i, false)
@@ -98,7 +98,7 @@ impl Browser {
                     ),
                     (
                         "Выгрузить",
-                        if i != self.active && !self.split.is_some_and(|p|p.has(t.id)) && t.web.is_some() && !t.pinned {
+                        if i != self.active && !self.split.is_some_and(|p|p.has(t.id)) && t.web.is_some() && !t.pinned && !t.media.protected() && !t.audible {
                             A::Release(i, true)
                         } else {
                             A::None
@@ -200,6 +200,7 @@ impl Browser {
             (15, "Исключения", self.prefs.exceptions.len().to_string()),
             (16, "Подсказки Google", check(self.prefs.google_tips)),
             (22, "Предпросмотр вкладок", check(self.prefs.preview)),
+            (42, "Мини-плеер при смене вкладки", check(self.prefs.auto_pip)),
             (24, "Пароли и формы", "Открыть".into()),
             (25, "Расширения", "Открыть".into()),
             (26, "Профили", "Открыть".into()),
@@ -393,6 +394,7 @@ impl Browser {
                 self.download_threads
                     .store(next, std::sync::atomic::Ordering::Relaxed);
             }
+            42 => p.auto_pip=!p.auto_pip,
             22 => {
                 p.preview = !p.preview;
                 if !p.preview {self.preview.images.clear();self.preview.capture=None;}

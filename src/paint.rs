@@ -118,6 +118,7 @@ impl Drop for BackBuffer {
     }
 }
 mod download_ui;
+mod media_ui;
 #[path="cyber.rs"]
 mod cyber;
 #[path="anime.rs"]
@@ -366,6 +367,7 @@ impl Browser {
                 A::Page(7),
                 b.internal_page == 7 || b.shield.enabled(t),
             );
+            c.btn(R(w-226,43,28,28),"\u{e8d6}",A::Media(media::Control::Panel),b.popup.media || b.tabs.iter().any(|t|t.media.playing() || t.audible));
             c.btn(R(w-196,43,28,28),"\u{e896}", A::DownloadPopup, b.popup.downloads || b.internal_page==pages::DOWNLOADS);
             if b.downloads.iter().any(|d|d.running) {c.fill(R(w-175,46,6,6),3,accent);}
             c.btn(
@@ -549,7 +551,7 @@ impl Browser {
                         true,
                     );
                 }
-                let has_audio = t.audible || t.muted;
+                let has_audio = t.audible || t.muted || t.media.playing();
                 c.text(
                     R(x + 28, 4, tw - if has_audio { 80 } else { 56 }, 28),
                     &t.title,
@@ -566,7 +568,7 @@ impl Browser {
                     }
                     c.icon(
                         audio,
-                        if t.muted { "\u{e74f}" } else { "\u{e767}" },
+                        if t.muted { "\u{e74f}" } else if t.media.video() {"\u{e714}"} else { "\u{e767}" },
                         11,
                         if t.muted {
                             mix(dim, 0xe56b6f, 0.45)
@@ -1543,7 +1545,7 @@ impl Browser {
                             dim,
                         );
                     }
-                    let has_audio = tab.audible || tab.muted;
+                    let has_audio = tab.audible || tab.muted || tab.media.playing();
                     c.text(
                         R(99, y, if has_audio { 125 } else { 155 } + extra, 39),
                         title,
@@ -1560,7 +1562,7 @@ impl Browser {
                         }
                         c.icon(
                             audio,
-                            if tab.muted { "\u{e74f}" } else { "\u{e767}" },
+                            if tab.muted { "\u{e74f}" } else if tab.media.video() {"\u{e714}"} else { "\u{e767}" },
                             13,
                             if tab.muted {
                                 mix(dim, 0xe56b6f, 0.45)

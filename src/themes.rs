@@ -1,9 +1,82 @@
+mod backdrop;
 mod catalog;
+mod video;
+pub use backdrop::{Backdrop, TIMER};
+mod preview;
+mod style;
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path, sync::mpsc};
+pub use style::{Applied, Layout, Style};
 pub const IMPORTED: usize = start::CUSTOM + 1;
 pub type Job = mpsc::Receiver<Result<Bundle, String>>;
+
+// Keep ordinary keyboard-accessible buttons while painting them with the
+// same palette as their surrounding window.
+unsafe fn button_face(
+    l: isize,
+    palette: design::Colors,
+    font: HFONT,
+    footer: bool,
+    active: usize,
+) -> isize {
+    if l == 0 {
+        return 0;
+    }
+    let item = &*(l as *const DRAWITEMSTRUCT);
+    let id = item.CtlID as usize;
+    let dc = item.hDC;
+    let saved = SaveDC(dc);
+    let mut r = item.rcItem;
+    let mut label = [0u16; 128];
+    GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32);
+    let c = palette;
+    let background = if footer || id >= 10 { c.field } else { c.base };
+    let brush = GetStockObject(DC_BRUSH);
+    SetDCBrushColor(dc, rgb(background));
+    FillRect(dc, &r, brush);
+    let focus = item.itemState & ODS_FOCUS != 0;
+    let down = item.itemState & ODS_SELECTED != 0;
+    let disabled = item.itemState & ODS_DISABLED != 0;
+    let highlight = id == active || (footer && id == 1);
+    let color = if down || (footer && id == 1) {
+        c.accent
+    } else if highlight || focus {
+        landscape::mix(c.surface, c.accent, 0.23)
+    } else {
+        c.surface
+    };
+    SelectObject(dc, brush);
+    SelectObject(dc, GetStockObject(NULL_PEN));
+    SetDCBrushColor(dc, rgb(color));
+    let d = (r.bottom - r.top) / 2;
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, d, d);
+    SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT as i32);
+    let text = if disabled {
+        c.dim
+    } else if down || (footer && id == 1) {
+        c.base
+    } else if id >= 10 || highlight {
+        c.accent
+    } else {
+        c.ink
+    };
+    SetTextColor(dc, rgb(text));
+    DrawTextW(
+        dc,
+        label.as_ptr(),
+        -1,
+        &mut r,
+        DT_VCENTER | DT_CENTER | DT_SINGLELINE | DT_NOPREFIX,
+    );
+    if focus {
+        InflateRect(&mut r, -3, -3);
+        DrawFocusRect(dc, &r);
+    }
+    RestoreDC(dc, saved);
+    1
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Theme {
@@ -14,6 +87,8 @@ struct Theme {
     accent: usize,
     #[serde(default)]
     dim: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    style: Option<Style>,
 }
 impl Theme {
     // The shared catalog keeps a light fallback for older clients.
@@ -75,6 +150,8 @@ fn parse(bytes: &[u8]) -> Result<Theme, String> {
         || t.palette >= design::THEMES.len()
         || t.accent >= design::ACCENTS
         || t.dim > 75
+        || t.style
+            .is_some_and(|s| !s.valid(design::THEMES[t.ui_palette()].6))
         || (!t.image.is_empty()
             && (!safe_part(&t.image) || !(t.image.ends_with(".jpg") || t.image.ends_with(".png"))))
     {
@@ -117,6 +194,12 @@ pub fn image(id: &str) -> Option<Vec<u32>> {
     }
     start::decode(&root().join(id).join("image.jpg"))
 }
+fn read_manifest(p: &Path) -> Option<Theme> {
+    if !fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= 8192) {
+        return None;
+    }
+    parse(&fs::read(p).ok()?).ok()
+}
 fn installed() -> Vec<(Theme, PathBuf)> {
     let mut entries = vec![];
     if let Ok(files) = fs::read_dir(root()) {
@@ -125,7 +208,7 @@ fn installed() -> Vec<(Theme, PathBuf)> {
             if valid_id(&file.file_name().to_string_lossy())
                 && fs::metadata(&p).is_ok_and(|m| m.len() <= 8192)
             {
-                if let Some(t) = fs::read(&p).ok().and_then(|b| parse(&b).ok()) {
+                if let Some(t) = read_manifest(&p) {
                     entries.push((t, p));
                 }
             }
@@ -135,15 +218,37 @@ fn installed() -> Vec<(Theme, PathBuf)> {
     entries
 }
 impl Browser {
-    pub fn cyber_preset(&mut self, light: bool) {
-        let palette = if light { 6 } else { 7 };
-        if let Some((_, file)) = installed().into_iter().find(|(t, _)| t.palette == palette) {
-            if let Err(err) = local(&file).and_then(|b| self.install_theme(b)) {
-                self.notify(&err)
-            }
-        } else {
-            self.theme_gallery();
+    fn remove_theme(&mut self, file: &Path) -> Result<(), String> {
+        let id = file
+            .parent()
+            .and_then(|d| d.file_name())
+            .and_then(|v| v.to_str())
+            .filter(|s| valid_id(s))
+            .ok_or("Неверная папка")?;
+        let dir = root().join(id);
+        if dir.join("theme.json") != file
+            || !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && !m.is_symlink())
+        {
+            return Err("Не удалось проверить папку темы".into());
         }
+        if unsafe {
+            MessageBoxW(self.h,wide("Удалить установленную тему и её фон? Для активной темы вернётся стандартное оформление.").as_ptr(),wide("Avello · Мои темы").as_ptr(),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)
+        } != IDYES
+        {
+            return Ok(());
+        }
+        fs::remove_file(file).map_err(|_| "Не удалось удалить тему")?;
+        if self.prefs.theme_id == id {
+            self.act(A::Palette(usize::from(self.prefs.light)));
+            self.dirty = true;
+            self.save();
+        }
+        if dir.join("image.jpg").exists() {
+            fs::remove_file(dir.join("image.jpg")).map_err(|_| "Не удалось удалить фон")?;
+        }
+        let _ = fs::remove_dir(dir);
+        self.notify("Тема удалена");
+        Ok(())
     }
     fn fetch_theme(&mut self, fetch: impl FnOnce() -> Result<Bundle, String> + Send + 'static) {
         let (tx, rx) = mpsc::channel();
@@ -166,6 +271,7 @@ impl Browser {
         match unsafe { catalog::open(self.h, &self.prefs) } {
             catalog::Choice::Close => {}
             catalog::Choice::Library => self.local_themes(),
+            catalog::Choice::Native(i) => self.act(A::Palette(i)),
             catalog::Choice::Pick(card) => {
                 if let Some(file) = card.installed() {
                     if let Err(e) = local(&file).and_then(|b| self.install_theme(b)) {
@@ -209,7 +315,19 @@ impl Browser {
             return;
         }
         let file = if let Some((_, file)) = entries.get(i) {
-            file.clone()
+            match actions::choose(
+                self.h,
+                &[("Примерить", A::Item(1)), ("Удалить тему…", A::Item(2))],
+            ) {
+                A::Item(1) => file.clone(),
+                A::Item(2) => {
+                    if let Err(e) = self.remove_theme(file) {
+                        self.notify(&e)
+                    }
+                    return;
+                }
+                _ => return,
+            }
         } else {
             let Some(p) =
                 transfer::pick_open_file(self.h, "Тема Avello\0*.json\0\0", "Выберите тему")
@@ -235,12 +353,7 @@ impl Browser {
     }
     fn install_theme(&mut self, Bundle { mut theme, data }: Bundle) -> Result<(), String> {
         let mut prefs = self.prefs.clone();
-        prefs.palette = theme.ui_palette();
-        prefs.light = design::THEMES[prefs.palette].6;
-        prefs.accent = theme.accent;
-        prefs.dim_percent = theme.dim;
-        prefs.blur_radius = 0;
-        prefs.wallpaper = start::PLAIN;
+        theme.configure(&mut prefs);
         prefs.theme_id.clear();
         let mut pixels = vec![];
         if !theme.image.is_empty() {
@@ -255,7 +368,7 @@ impl Browser {
             prefs.wallpaper = IMPORTED;
             theme.image = "image.jpg".into();
         }
-        if !unsafe { preview(self.h, &theme.name, &prefs, &pixels) } {
+        if !unsafe { preview::show(self, &mut prefs, &mut pixels) } {
             return Ok(());
         }
         let json = serde_json::to_vec(&theme).map_err(|_| "Ошибка темы")?;
@@ -270,6 +383,9 @@ impl Browser {
         prefs.theme_id = id;
         let old = self.active_colors();
         self.prefs = prefs;
+        self.backdrop.clear(self.h);
+        self.settings_cache = None;
+        self.layout(true);
         self.scene = pixels;
         self.motion.start_theme(self.h, self.prefs.motion, old);
         self.theme();
@@ -281,224 +397,6 @@ impl Browser {
     }
 }
 
-unsafe fn preview(parent: HWND, name: &str, p: &Prefs, pixels: &[u32]) -> bool {
-    let instance = GetModuleHandleW(null());
-    let cls = wide("AvelloThemePreview");
-    RegisterClassW(&WNDCLASSW {
-        lpfnWndProc: Some(preview_proc),
-        hInstance: instance,
-        lpszClassName: cls.as_ptr(),
-        ..Default::default()
-    });
-    let mut rect = RECT::default();
-    GetWindowRect(parent, &mut rect);
-    let scale = (GetDpiForWindow(parent) as f32 / 96.)
-        .min((rect.right - rect.left) as f32 / 560.)
-        .min((rect.bottom - rect.top) as f32 / 425.)
-        .max(0.65);
-    let px = |v: i32| (v as f32 * scale).round() as i32;
-    let mut state = Preview {
-        cyber: design::cyber(p),
-        palette: design::colors(p),
-        pixels,
-        choice: 0,
-    };
-    let h = CreateWindowExW(
-        WS_EX_DLGMODALFRAME,
-        cls.as_ptr(),
-        wide(&format!("Предпросмотр · {name}")).as_ptr(),
-        WS_POPUP | WS_CAPTION | WS_SYSMENU,
-        (rect.left + rect.right - px(530)) / 2,
-        (rect.top + rect.bottom - px(400)) / 2,
-        px(530),
-        px(400),
-        parent,
-        null_mut(),
-        instance,
-        (&mut state as *mut Preview).cast(),
-    );
-    if h.is_null() {
-        return false;
-    }
-    let mut r = RECT::default();
-    GetClientRect(h, &mut r);
-    let font = paint::font(px(14), 500, "Segoe UI");
-    for (id, title, x) in [
-        (1, "Применить", r.right - px(250)),
-        (2, "Отмена", r.right - px(126)),
-    ] {
-        let button = CreateWindowExW(
-            0,
-            wide("BUTTON").as_ptr(),
-            wide(title).as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-            x,
-            r.bottom - px(45),
-            px(112),
-            px(32),
-            h,
-            id as HMENU,
-            instance,
-            null(),
-        );
-        SendMessageW(button, WM_SETFONT, font as usize, 1);
-    }
-    EnableWindow(parent, 0);
-    ShowWindow(h, SW_SHOW);
-    let mut msg = MSG::default();
-    while state.choice == 0 {
-        if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
-            PostQuitMessage(msg.wParam as i32);
-            break;
-        }
-        if msg.message == WM_KEYDOWN && msg.wParam == 27 {
-            break;
-        }
-        if IsDialogMessageW(h, &msg) == 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-    EnableWindow(parent, 1);
-    SetActiveWindow(parent);
-    DestroyWindow(h);
-    DeleteObject(font);
-    state.choice == 1
-}
-struct Preview<'a> {
-    cyber: bool,
-    palette: design::Colors,
-    pixels: &'a [u32],
-    choice: usize,
-}
-unsafe extern "system" fn preview_proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
-    if m == WM_NCCREATE {
-        SetWindowLongPtrW(
-            h,
-            GWLP_USERDATA,
-            (*(l as *const CREATESTRUCTW)).lpCreateParams as isize,
-        );
-    }
-    let ptr = GetWindowLongPtrW(h, GWLP_USERDATA) as *mut Preview;
-    if !ptr.is_null() {
-        if m == WM_COMMAND && matches!(w & 65535, 1 | 2) {
-            (*ptr).choice = w & 65535;
-            return 0;
-        }
-        if m == WM_CLOSE {
-            (*ptr).choice = 2;
-            return 0;
-        }
-        if m == WM_PAINT {
-            let mut ps = PAINTSTRUCT::default();
-            let dc = BeginPaint(h, &mut ps);
-            let mut r = RECT::default();
-            GetClientRect(h, &mut r);
-            let c = (*ptr).palette;
-            let cyber = (*ptr).cyber;
-            let brush = GetStockObject(DC_BRUSH);
-            SetDCBrushColor(dc, rgb(c.base));
-            FillRect(dc, &r, brush);
-            let width = r.right;
-            let height = r.bottom * 72 / 100;
-            let top = r.bottom / 8;
-            let pixels = (*ptr).pixels;
-            if pixels.len() == landscape::W * landscape::H {
-                let mut info = BITMAPINFO::default();
-                info.bmiHeader = BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: landscape::W as i32,
-                    biHeight: -(landscape::H as i32),
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    ..Default::default()
-                };
-                SetStretchBltMode(dc, HALFTONE as i32);
-                StretchDIBits(
-                    dc,
-                    0,
-                    top,
-                    width,
-                    height,
-                    0,
-                    0,
-                    landscape::W as i32,
-                    landscape::H as i32,
-                    pixels.as_ptr().cast(),
-                    &info,
-                    DIB_RGB_COLORS,
-                    SRCCOPY,
-                );
-            }
-            SelectObject(dc, brush);
-            SelectObject(dc, GetStockObject(NULL_PEN));
-            SetDCBrushColor(dc, rgb(c.field));
-            RoundRect(dc, 10, 5, width / 3, top - 4, 8, 8);
-            let mid = if cyber { width * 3 / 10 } else { width / 2 };
-            RoundRect(
-                dc,
-                mid - width / 4,
-                top + height / 2 - 14,
-                mid + width / 4,
-                top + height / 2 + 14,
-                if cyber { 2 } else { 26 },
-                if cyber { 2 } else { 26 },
-            );
-            SetDCBrushColor(dc, rgb(c.accent));
-            RoundRect(dc, 16, top - 5, width / 3 - 6, top - 2, 2, 2);
-            SetBkMode(dc, TRANSPARENT as i32);
-            SetTextColor(dc, rgb(c.ink));
-            let f = paint::font((top / 3).max(11), 500, "Segoe UI");
-            let old = SelectObject(dc, f);
-            let mut tab = RECT {
-                left: 10,
-                top: 4,
-                right: width / 3,
-                bottom: top - 5,
-            };
-            DrawTextW(
-                dc,
-                wide("Avello").as_ptr(),
-                -1,
-                &mut tab,
-                DT_SINGLELINE | DT_CENTER | DT_VCENTER,
-            );
-            if cyber {
-                let mut brand = RECT {
-                    left: mid - width / 4,
-                    top: top + height / 2 - 50,
-                    right: mid + width / 4,
-                    bottom: top + height / 2 - 17,
-                };
-                DrawTextW(
-                    dc,
-                    wide("AV / 06    +    CYBER").as_ptr(),
-                    -1,
-                    &mut brand,
-                    DT_SINGLELINE | DT_VCENTER,
-                );
-            }
-            let mut search = RECT {
-                left: mid - width / 4,
-                top,
-                right: mid + width / 4,
-                bottom: top + height,
-            };
-            DrawTextW(
-                dc,
-                wide("Поиск или адрес сайта").as_ptr(),
-                -1,
-                &mut search,
-                DT_SINGLELINE | DT_CENTER | DT_VCENTER,
-            );
-            SelectObject(dc, old);
-            DeleteObject(f);
-            EndPaint(h, &ps);
-            return 0;
-        }
-    }
-    DefWindowProcW(h, m, w, l)
-}
 #[test]
 fn theme_sources() {
     assert_eq!(

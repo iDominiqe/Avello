@@ -167,7 +167,7 @@ impl Browser {
         vec![
             (0,
                 "Тема интерфейса",
-                design::THEMES[design::theme_index(&self.prefs)].0.into(),
+                self.prefs.theme_name().into(),
             ),
             (1, "Восстанавливать вкладки", check(self.prefs.restore)),
             (2, "Поисковая система", ENGINES[self.prefs.engine].0.into()),
@@ -185,7 +185,7 @@ impl Browser {
             (11, "Стекло", check(self.prefs.glass)),
             (12,
                 "Фон вкладки",
-                start::name(self.prefs.wallpaper).into(),
+                if self.prefs.video_path.is_empty(){start::name(self.prefs.wallpaper).into()}else{"Видео".into()},
             ),
             (13,
                 "Сон вкладок",
@@ -227,11 +227,12 @@ impl Browser {
             (33, "Лимит памяти",limits::ram_label(self.prefs.ram_gb)),
             (34, "Виджет CPU и RAM", check(self.prefs.resource_widget)),
             (35, "Автоматический игровой режим", check(self.prefs.gaming)),
-            (36, "Затемнение", format!("{}%", self.prefs.dim_percent)),
+            (36, "Затемнение", format!("{}%", if self.prefs.video_path.is_empty(){self.prefs.dim_percent}else{self.prefs.video_dim})),
             (37, "Размытие", format!("{} пкс", self.prefs.blur_radius)),
             (38, "Avello Shield", "Открыть".into()),
             (41, "Оформление сайтов",["Светлое","Системное","Тёмное"][self.prefs.site_scheme as usize%3].into()),
             (40, "Галерея тем","Открыть".into()),
+            (43, "Параллакс фона",check(self.prefs.parallax)),
             (39, "Диспетчер задач", "Открыть".into()),
         ]
     }
@@ -246,6 +247,7 @@ impl Browser {
                 p.site_scheme=next;
             }
             40 => {self.theme_gallery();return;}
+            43 => p.parallax=!p.parallax,
             0 => self.act(A::Theme),
             1 => {
                 p.restore = !p.restore;

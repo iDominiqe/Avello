@@ -4,8 +4,8 @@ use std::cell::Cell;
 
 // Name, window, raised field, text, secondary text, hover, light mode.
 pub const THEMES:[(&str,u32,u32,u32,u32,u32,bool);9]=[
-    ("Полночь",0x121725,0x242c40,0xf1f5ff,0xb3bfd7,0x333e55,false),
-    ("Облако",0xeaf0f8,0xffffff,0x15203b,0x485a74,0xd6e1ef,true),
+    ("Avello Dark",0x121725,0x242c40,0xf1f5ff,0xb3bfd7,0x333e55,false),
+    ("Avello Light",0xeaf0f8,0xffffff,0x15203b,0x485a74,0xd6e1ef,true),
     ("Графит",0x141416,0x252528,0xf6f5f8,0xbdbcc5,0x37373b,false),
     ("Океан",0x081d29,0x113346,0xe9fbff,0xa1c8d7,0x1c465a,false),
     ("Шалфей",0xe3ede7,0xf8fcf9,0x152f27,0x415e53,0xcddfd5,true),
@@ -15,7 +15,7 @@ pub const THEMES:[(&str,u32,u32,u32,u32,u32,bool);9]=[
     ("Сакура",0xf5eaff,0xffffff,0x412861,0x705389,0xf9cfe9,true),
 ];
 pub const ROOM:usize=8;
-pub fn cyber(p:&Prefs)->bool{matches!(p.palette,6|7)}
+pub fn cyber(p:&Prefs)->bool{p.skin().map_or(matches!(p.palette,6|7),|s|s.layout==themes::Layout::Arcade)}
 pub fn theme_index(p:&Prefs)->usize{
     if p.palette<2 || p.palette>=THEMES.len(){usize::from(p.light)}else{p.palette}
 }
@@ -52,14 +52,20 @@ pub fn colors(p: &Prefs) -> Colors {
     }else{
         [0x78ead5, 0xc6a7ff, 0x80caff, 0xffb493, 0x5eeea0, 0xff9bc2, 0xf4fa24]
     };
-    Colors {
+    let mut palette=Colors {
         base,
         field,
         ink,
         dim,
         surface,
         accent: if p.palette==ROOM && p.accent==5 {0xb32678}else{accents[p.accent % ACCENTS]},
+    };
+    if let Some(style)=p.skin(){
+        let mut styled=style.palette();
+        if p.accent!=p.applied.accent {styled.accent=palette.accent;}
+        palette=styled;
     }
+    palette
 }
 pub unsafe fn apply_dwm(h: HWND, light: bool, border_rgb: u32) {
     let dark = (!light) as i32;
@@ -72,10 +78,14 @@ pub unsafe fn apply_dwm(h: HWND, light: bool, border_rgb: u32) {
 // EDIT asks for its colours synchronously during EM_SETSEL and WM_SETTEXT.
 // Never borrow APP here: it is already borrowed by the command dispatcher.
 thread_local! {
+ static STYLE:Cell<Option<themes::Style>>=const{Cell::new(None)};
  static PALETTE:Cell<Colors>=Cell::new(colors(&Prefs::default()));
  static LABELS:RefCell<Vec<(String,char)>>=const{RefCell::new(Vec::new())};
 }
+pub fn style()->Option<themes::Style>{STYLE.with(Cell::get)}
+pub fn family()->&'static str{style().map_or("Segoe UI",|s|s.font.family())}
 pub fn set_theme(p: &Prefs) {
+    STYLE.with(|v|v.set(p.skin()));
     PALETTE.with(|v| v.set(colors(p)))
 }
 pub unsafe fn page_brush(dc: HDC) -> isize {
@@ -201,14 +211,14 @@ pub unsafe fn menu_event(h: HWND, m: u32, l: isize) -> bool {
                 r.top + 1,
                 r.right - px(4),
                 r.bottom - 1,
-                px(14),
-                px(14),
+                px(style().map_or(14, |s|i32::from(s.radius))),
+                px(style().map_or(14, |s|i32::from(s.radius))),
             );
         }
         let (title, hint) = label.split_once('\t').unwrap_or((&label, ""));
         r.left += px(16);
         r.right -= px(16);
-        let f = paint::font(px(14), 500, "Segoe UI");
+        let f = paint::font(px(14), 500, family());
         let old = SelectObject(dc, f);
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(
@@ -551,7 +561,7 @@ mod tests {
     #[test]
     fn old_profiles_keep_their_theme() {
         let p: Prefs = serde_json::from_str(r#"{"light":true}"#).unwrap();
-        assert!(p.motion && p.glass);
+        assert!(p.motion && !p.glass);
         assert_eq!(colors(&p).field, 0xffffff)
     }
     #[test]

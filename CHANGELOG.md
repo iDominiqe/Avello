@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.15.0 · Themes 2.0 and live backgrounds
+
+- Added plain Avello Light and Dark presets, a versioned GitHub gallery, optional style tokens and a native preview of both the start page and appearance settings.
+- Added Avello Vision, updated six gallery themes, and kept older manifests and the original catalog available. Users can remove installed packages and check for updated designs.
+- Added pointer parallax with a settling timer and optional local muted MP4 loops. The native decoder loads on demand and stops when leaving the start page. Static themes remain usable without Media Foundation.
+
 ## 1.14.0 · Media controls and video
 
 - Added a toolbar panel and Ctrl+Shift+M for selecting media tabs, playback controls, ten-second skips, volume and diagnostics.

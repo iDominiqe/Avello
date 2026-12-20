@@ -1,7 +1,10 @@
+param([switch]$V2, [string]$Directory = (Join-Path $PSScriptRoot Themes))
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
-$dir = Join-Path $PSScriptRoot Themes
-$items = foreach ($slug in 'cyber-light','cyber-dark','coast','room','office','gaming') {
+$dir = (Resolve-Path -LiteralPath $Directory).Path
+$names = if ($V2) { 'vision','room-v2','cyber-dark-v2','cyber-light-v2','coast-v2','office-v2','gaming-v2' } else { 'cyber-light','cyber-dark','coast','room','office','gaming' }
+$output = if ($V2) { 'catalog-v2.json' } else { 'catalog.json' }
+$items = foreach ($slug in $names) {
     $theme = Get-Content -LiteralPath "$dir/$slug.json" -Raw -Encoding UTF8 | ConvertFrom-Json
     $hash = ''
     $size = 0
@@ -31,4 +34,4 @@ $items = foreach ($slug in 'cyber-light','cyber-dark','coast','room','office','g
     }
     [ordered]@{theme=$theme;sha256=$hash;size=$size;preview=$preview}
 }
-[IO.File]::WriteAllText("$dir/catalog.json", (ConvertTo-Json -InputObject $items -Depth 5 -Compress))
+[IO.File]::WriteAllText("$dir/$output", (ConvertTo-Json -InputObject $items -Depth 8 -Compress))

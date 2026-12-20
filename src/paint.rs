@@ -24,13 +24,14 @@ pub unsafe fn font(sz: i32, weight: i32, family: &str) -> HFONT {
 }
 
 thread_local! {
-    static FONT_CACHE: RefCell<HashMap<(i32, i32, bool), HFONT>> = RefCell::new(HashMap::new());
+    static FONT_CACHE: RefCell<HashMap<(i32, i32, &'static str), HFONT>> = RefCell::new(HashMap::new());
 }
 
 pub unsafe fn cached_font(sz: i32, weight: i32, icon: bool) -> HFONT {
     FONT_CACHE.with(|cache| {
         let mut map = cache.borrow_mut();
-        if let Some(&f) = map.get(&(sz, weight, icon)) {
+        let family=if icon { "Segoe MDL2 Assets" } else { design::family() };
+        if let Some(&f) = map.get(&(sz, weight, family)) {
             return f;
         }
         if map.len() > 96 {
@@ -38,8 +39,8 @@ pub unsafe fn cached_font(sz: i32, weight: i32, icon: bool) -> HFONT {
                 DeleteObject(f);
             }
         }
-        let f = font(sz, weight, if icon { "Segoe MDL2 Assets" } else { "Segoe UI" });
-        map.insert((sz, weight, icon), f);
+        let f = font(sz, weight, family);
+        map.insert((sz, weight, family), f);
         f
     })
 }
@@ -119,6 +120,7 @@ impl Drop for BackBuffer {
 }
 mod download_ui;
 mod media_ui;
+mod skin;
 #[path="cyber.rs"]
 mod cyber;
 #[path="anime.rs"]
@@ -160,7 +162,7 @@ impl Canvas {
             let b = GetStockObject(DC_BRUSH);
             SetDCBrushColor(self.dc, rgb(col));
             let rr = self.rect(r);
-            let d = self.p(rad * 2);
+            let d = self.p(self.surface_radius(r,rad) * 2);
             if self.cyber && rad>=5 && r.2>=26 && r.3>=20 && r.2>r.3 {
                 let cut=self.p(rad.min(9)).max(1);
                 let (x,y,u,v)=(rr.left,rr.top,rr.right,rr.bottom);
@@ -251,6 +253,9 @@ impl Browser {
         let w=content.0-x-16;
         let mut y=content.1;
         let step=pages::nav_step(content.3);
+        if self.prefs.glass_skin() {
+            c.card(R(x-9,y-6,w+12,content.3+10),14,mix(c.base,c.surf,0.23),mix(c.base,c.accent,0.2));
+        }
         c.text(R(x+10,y,w-10,32),"Мой Avello",20,c.ink,600,false);
         y+=40;
         let mut item=|label:&str,icon:&str,action:A,active:bool,section:bool|{
@@ -324,7 +329,7 @@ impl Browser {
             base,
             hits: vec![],
         };
-        let room_style=self.prefs.palette==design::ROOM;
+        let room_style=self.prefs.room();
         let glass = self.prefs.glass && !c.cyber && !room_style;
         let edge = mix(base, accent, 0.2);
         let draw_addr_strip = |c: &mut Canvas, b: &Browser| {
@@ -419,6 +424,7 @@ impl Browser {
             && dirty.bottom <= self.px(76)
         {
             c.fill(R(0, 38, w + 2, 38), 0, base);
+            if self.prefs.glass_skin(){c.glass_strip(w,h,self.internal_page!=0);}
             if glass && self.prefs.wallpaper<landscape::WALLPAPERS {
                 const SKY: [[u32; 48]; landscape::WALLPAPERS] =
                     include!(concat!(env!("OUT_DIR"), "/glass.rs"));
@@ -480,6 +486,7 @@ impl Browser {
                 c.fill(R(0, y, w + 2, (i + 1) * h / 48 - y + 1), 0, tint);
             }
         }
+        if self.prefs.glass_skin(){c.glass_strip(w,h,self.internal_page!=0);}
         let geo = self.geometry();
         c.hit(R(0, 0, w, 38), A::Drag);
         if room_style {c.pixel_heart(15,13,2,0xf052a6);}
@@ -1465,9 +1472,12 @@ impl Browser {
                     let action=A::Option(*key);
                     let row=R(64,y,228+extra,stride-5);
                     c.hit(row,action);
-                    c.fill(row,11,if self.hover==action{surf}else{mix(base,field,0.78)});
+                    if self.prefs.glass_skin(){
+                        let hot=self.hover==action;
+                        c.card(row,10,if hot{mix(field,surf,hover_t)}else{mix(base,field,0.81)},mix(field,accent,if hot{0.61}else{0.16}));
+                    }else{c.fill(row,11,if self.hover==action{surf}else{mix(base,field,0.78)});}
                     let samples=*key==0 && dw>=680;
-                    let label_width=53+extra-if samples{231}else{0};
+                    let label_width=53+extra-if samples{58}else{0};
                     let center=y+row.3/2;
                     if stride>44{
                         c.text(R(80,y+4,label_width,26),name,15,ink,600,false);
@@ -1476,16 +1486,16 @@ impl Browser {
                         c.text(R(80,y,label_width,row.3),name,14,ink,500,false);
                     }
                     if samples {
-                        for (i,theme) in design::THEMES.iter().enumerate(){
-                            let x=extra-99+i as i32*25;
+                        for (i,theme) in design::THEMES[..2].iter().enumerate(){
+                            let x=extra+74+i as i32*25;
                             let a=A::Palette(i);
                             c.hit(R(x,center-14,25,28),a);
-                            c.fill(R(x+1,center-11,22,22),11,if design::theme_index(&self.prefs)==i{accent}else if self.hover==a{ink}else{dim});
+                            c.fill(R(x+1,center-11,22,22),11,if self.prefs.theme_id.is_empty() && design::theme_index(&self.prefs)==i{accent}else if self.hover==a{ink}else{dim});
                             c.fill(R(x+3,center-9,18,18),9,theme.1);
                             c.fill(R(x+8,center-4,8,8),4,theme.2);
                         }
                     }
-                    if matches!(key,1|4|5|7|10|11|16|22|27|34|35) {
+                    if matches!(key,1|4|5|7|10|11|16|22|27|34|35|42|43) {
                         let on=value=="Вкл.";
                         c.fill(R(237+extra,center-10,40,20),10,if on{accent}else{mix(surf,dim,0.45)});
                         c.fill(R(extra+if on{259}else{240},center-7,14,14),7,if on{base}else{ink});
@@ -1847,7 +1857,7 @@ impl Browser {
         let count=(self.prefs.tiles.len()-(self.tile_page%pages)*cap).min(cap);
         let two=self.prefs.shortcuts && count+1>((pw-32)/86).clamp(2,6) as usize;
         let cy=top+(ph*43/100).min(ph-if two{305}else{208}).max(166);
-        let span=600.min((pw-32).max(120));
+        let span=self.prefs.skin().map_or(600,|s|i32::from(s.search_width)).min((pw-32).max(120));
         R(left+pw/2-span/2,cy,span,58)
     }
     unsafe fn home(&self, c: &mut Canvas, dirty: RECT) {
@@ -1867,29 +1877,23 @@ impl Browser {
             biCompression: BI_RGB,
             ..Default::default()
         };
-        let sw = ((width as f32 / height as f32) * H as f32).min(W as f32) as i32;
-        let sh = ((height as f32 / width as f32) * W as f32).min(H as f32) as i32;
         SetStretchBltMode(c.dc, COLORONCOLOR);
         let cyber=self.cyber_home_enabled();
-        let plain=self.prefs.wallpaper==start::PLAIN;
+        let frame=self.backdrop.frame.as_ref();
+        let plain=self.prefs.wallpaper==start::PLAIN && frame.is_none();
         let light=plain && self.prefs.light;
+        let (sw,sh,data)=if let Some(f)=frame{
+            (f.width,f.dib_height,f.pixels.as_slice())
+        }else{(W as i32,-(H as i32),self.scene.as_slice())};
         if plain{let R(l,t,w,h)=self.geometry().page;c.fill(R(l,t,w,h),0,c.base);}
-        else if dirty.right > x && dirty.bottom > y && self.scene.len()==W*H {
-            StretchDIBits(
-                c.dc,
-                x,
-                y,
-                width,
-                height,
-                if cyber{(W as i32-sw)*3/5}else{(W as i32-sw)/2},
-                (H as i32 - sh) / 2,
-                sw,
-                sh,
-                self.scene.as_ptr() as _,
-                &info,
-                DIB_RGB_COLORS,
-                SRCCOPY,
-            );
+        else if dirty.right>x && dirty.bottom>y && data.len()==(sw*sh.abs()) as usize{
+            let (sx,sy,cw,ch)=skin::crop(sw,sh.abs(),width,height,self.depth(),self.backdrop.offset,cyber);
+            info.bmiHeader.biWidth=sw;
+            info.bmiHeader.biHeight=sh;
+            StretchDIBits(c.dc,x,y,width,height,sx,sy,cw,ch,data.as_ptr().cast(),&info,DIB_RGB_COLORS,SRCCOPY);
+            if frame.is_some() && self.prefs.video_dim>0{
+                c.tint(RECT{left:x,top:y,right:x+width,bottom:y+height},0x070e1c,(u16::from(self.prefs.video_dim)*255/100) as u8);
+            }
         }
         if cyber {
             self.cyber_home(c);
@@ -1935,12 +1939,15 @@ impl Browser {
         let count=(self.prefs.tiles.len()-offset).min(cap);
         let cols=((pw-32)/86).clamp(2,6);
         let R(_,cy,span,_)=self.search_box();
-        let room=self.prefs.palette==design::ROOM;
+        let room=self.prefs.room();
+        {
+        let mid=mid-(self.backdrop.offset.0*0.38).round() as i32;
+        let cy=cy-(self.backdrop.offset.1*0.38).round() as i32;
         if room {c.room_clock(mid,cy,&now,&date);}else{
         c.text(
             R(mid - 200, cy - 165, 400, 108),
             &format!("{:02}:{:02}", now.wHour, now.wMinute),
-            88,
+            self.prefs.skin().map_or(88,|s|i32::from(s.clock_size)),
             if light{c.base}else{0x0b1224},
             500,
             true,
@@ -1948,7 +1955,7 @@ impl Browser {
         c.text(
             R(mid - 200, cy - 167, 400, 108),
             &format!("{:02}:{:02}", now.wHour, now.wMinute),
-            88,
+            self.prefs.skin().map_or(88,|s|i32::from(s.clock_size)),
             if light{c.ink}else{0xffffff},
             500,
             true,
@@ -1970,26 +1977,31 @@ impl Browser {
             true,
         );
         }
+        }
+        let themed_field=plain || frame.is_some() || self.prefs.skin().is_some() || self.prefs.wallpaper==themes::IMPORTED;
         let search = R(mid - span / 2, cy, span, 58);
         c.hit(search, A::HomeSearch);
-        if room {c.room_search(search,self.home_input);}else{
+        if room {c.room_search(search,self.home_input);}
+        else if self.prefs.glass_skin() && !self.home_input {
+            c.lens(search,design::colors(&self.prefs).field,if c.hover==A::HomeSearch{229}else{200},20);
+        }else{
         c.fill(R(search.0 - 2, cy - 2, span + 4, 62), 26, 0x162038);
         c.fill(
             search,
             24,
-            if self.home_input || self.prefs.wallpaper==themes::IMPORTED {design::colors(&self.prefs).field} else if c.hover == A::HomeSearch {
+            if self.home_input || themed_field {design::colors(&self.prefs).field} else if c.hover == A::HomeSearch {
                 mix(0xf1f3fc, 0xffffff, c.hover_t)
             } else {
                 0xf1f3fc
             },
         );
         }
-        c.icon(R(search.0 + 10, cy, 46, 58), "\u{e721}", 19, if self.home_input || self.prefs.wallpaper==themes::IMPORTED{c.dim}else{0x485572});
+        c.icon(R(search.0 + 10, cy, 46, 58), "\u{e721}", 19, if self.home_input || themed_field{c.dim}else{0x485572});
         c.text(
             R(search.0 + 59, cy - 1, span - 148, 58),
             if self.home_input {""} else {"Поиск или адрес сайта"},
             16,
-            if self.prefs.wallpaper==themes::IMPORTED{c.dim}else{0x525b76},
+            if themed_field{c.dim}else{0x525b76},
             400,
             false,
         );
@@ -2031,11 +2043,14 @@ impl Browser {
                 let dark=favicon.is_some_and(|icon|icon.1);
                 let tile_bg=match (dark,hover){(true,true)=>0x35445f,(true,false)=>0x212d43,(false,true)=>0xffffff,_=>0xe8ebf7};
                 if room {c.room_tile(xx,yy,col,dark,hover);}
+                else if self.prefs.glass_skin() {
+                    c.lens(R(xx-26,yy-2,52,52),if favicon.is_some(){tile_bg}else{c.base},if hover{248}else{183},12);
+                }
                 else {c.card(R(xx-24,yy,48,48),16,tile_bg,if hover{c.accent}else if dark{0x65708a}else{0xc7cde1});}
                 if let Some(icon)=favicon{
                     DrawIconEx(c.dc,c.p(xx-13),c.p(yy+11),icon.0,c.p(26),c.p(26),0,null_mut(),DI_NORMAL);
                 }else{
-                    c.text(R(xx-24,yy-1,48,48),&letter,if letter.len()==2{17}else{22},color,700,true);
+                    c.text(R(xx-24,yy-1,48,48),&letter,if letter.len()==2{17}else{22},if self.prefs.glass_skin(){c.ink}else{color},700,true);
                 }
                 if room {
                     let rect=R(xx-step/2+5,yy+55,step-10,22);
@@ -2056,7 +2071,7 @@ impl Browser {
         }
         let foot=top+ph-40;
         if pw>420 && ph>445 && (pages==1 || !self.prefs.shortcuts){
-            c.text(R(left+16,foot,224,28),"✦   A V E L L O    /    N A T I V E",11,if light{c.dim}else{0xe5eafe},600,false);
+            c.text(R(left+16,foot,224,28),if self.prefs.glass_skin(){"✦   A V E L L O    /    V I S I O N"}else{"✦   A V E L L O"},11,if light{c.dim}else{0xe5eafe},600,false);
         }
         if pages>1 && self.prefs.shortcuts{
             let rect=R(left+12,foot,100,28);
@@ -2066,7 +2081,7 @@ impl Browser {
         let wp_rect=R(left+pw-164,foot,150,28);
         c.hit(wp_rect,A::Option(12));
         c.fill(wp_rect,12,if c.hover==A::Option(12){0x374764}else{0x212c45});
-        c.text(wp_rect,&format!("{}    ▾",start::name(self.prefs.wallpaper)),13,0xe5eafe,500,true);
+        c.text(wp_rect,&format!("{}    ▾",if !self.prefs.video_path.is_empty(){"Видео"}else if self.prefs.wallpaper==themes::IMPORTED{"Оформление"}else{start::name(self.prefs.wallpaper)}),13,0xe5eafe,500,true);
         SelectClipRgn(c.dc, null_mut());
     }
 }

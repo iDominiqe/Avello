@@ -6,6 +6,7 @@ const PAGE: usize = 6;
 pub(super) enum Choice {
     Close,
     Library,
+    Native(usize),
     Pick(Card),
 }
 #[derive(Deserialize)]
@@ -89,7 +90,7 @@ fn parse_catalog(bytes: &[u8]) -> Option<Vec<Card>> {
 }
 type Listing = (Vec<Card>, &'static str);
 fn load(refresh: bool) -> Listing {
-    let cache = root().join("catalog.json");
+    let cache = root().join("catalog-v2.json");
     let metadata = fs::metadata(&cache)
         .ok()
         .filter(|m| m.len() <= LIMIT as u64);
@@ -101,14 +102,14 @@ fn load(refresh: bool) -> Listing {
         .is_some_and(|age| age.as_secs() < 21600);
     if !refresh && fresh {
         if let Some(items) = cached {
-            return (items, "GitHub  /  Сохранённые превью");
+            return (items, "Галерея тем   ·   Сохранённые превью");
         }
     }
-    if let Ok(bytes) = fetch("catalog.json", LIMIT) {
+    if let Ok(bytes) = fetch("catalog-v2.json", LIMIT) {
         if let Some(items) = parse_catalog(&bytes) {
             let _ = fs::create_dir_all(root());
             let _ = fs::write(cache, bytes);
-            return (items, "GitHub  /  Каталог обновлён");
+            return (items, "Галерея тем   ·   GitHub");
         }
     }
     match cached {
@@ -148,6 +149,7 @@ impl Gallery {
     }
     unsafe fn populate(&mut self, h: HWND) {
         self.thumbs.clear();
+        let existing = installed();
         let tmp = path().join(format!("gallery-{}.tmp", std::process::id()));
         for i in 0..PAGE {
             let button = GetDlgItem(h, 10 + i as i32);
@@ -172,6 +174,8 @@ impl Gallery {
                 "Текущая тема".into()
             } else if card.installed().is_some() {
                 "Открыть".into()
+            } else if existing.iter().any(|(t, _)| t.name == card.theme.name) {
+                "Обновить…".into()
             } else if card.size == 0 {
                 "Применить…".into()
             } else {
@@ -225,9 +229,7 @@ impl Gallery {
             let card = &self.cards[self.page * PAGE + i];
             let t = &card.theme;
             let mut p = Prefs::default();
-            p.palette = t.ui_palette();
-            p.light = design::THEMES[p.palette].6;
-            p.accent = t.accent;
+            t.configure(&mut p);
             let tc = design::colors(&p);
             let x = 20 + (i % 3) as i32 * 276;
             let y = 48 + (i / 3) as i32 * 240;
@@ -261,7 +263,7 @@ impl Gallery {
                     SRCCOPY,
                 );
             }
-            if p.palette == design::ROOM {
+            if p.room() {
                 panel(x + 99, y + 46, 66, 35, 2, 0x62438f);
                 panel(x + 100, y + 47, 64, 33, 2, 0xfff8ff);
                 panel(x + 101, y + 48, 62, 6, 0, 0xffa5d7);
@@ -275,26 +277,35 @@ impl Gallery {
                 y + 86,
                 120,
                 16,
-                if cyber || p.palette == design::ROOM {
-                    2
-                } else {
-                    16
-                },
+                if cyber || p.room() { 2 } else { 16 },
                 tc.field,
             );
+            if !p.room() && !cyber {
+                label(
+                    mid - 18,
+                    y + 51,
+                    60,
+                    30,
+                    "12:00",
+                    if pixels.is_empty() { tc.ink } else { 0xffffff },
+                );
+            }
             panel(mid - 54, y + 91, 6, 6, 6, tc.accent);
             for k in 0..4 {
                 panel(mid - 34 + k * 19, y + 109, 12, 12, 4, tc.field)
             }
             panel(x + 12, y + 172, 5, 14, 2, tc.accent);
-            label(x + 24, y + 164, 232, 28, &t.name, c.ink);
+            label(x + 24, y + 164, 220, 28, &t.name, c.ink);
+            if card.id() == self.active {
+                label(x + 236, y + 164, 25, 28, "✓", c.accent);
+            }
         }
         label(
             20,
             522,
             810,
             27,
-            "Выберите тему для предпросмотра. Изменения вступят в силу после нажатия «Применить».",
+            "Откройте тему, чтобы примерить её на новой вкладке и в настройках.",
             c.dim,
         );
         if !self.cards.is_empty() {
@@ -323,6 +334,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
     let ptr = GetWindowLongPtrW(h, GWLP_USERDATA) as *mut Gallery;
     if !ptr.is_null() {
         match m {
+            WM_DRAWITEM => return button_face(l, (*ptr).colors, (*ptr).font, false, 0),
+            WM_ERASEBKGND => return 1,
             WM_TIMER if w == 1 => {
                 let state = &mut *ptr;
                 if let Some(rx) = &state.rx {
@@ -352,7 +365,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             WM_COMMAND if w >> 16 == 0 => {
                 let s = &mut *ptr;
                 match w & 65535 {
-                    2 | 6 | 10..=15 => s.result = w & 65535,
+                    2 | 6..=8 | 10..=15 => s.result = w & 65535,
                     3 if s.rx.is_none() => s.request(h, true),
                     4 if s.page > 0 => {
                         s.page -= 1;
@@ -424,7 +437,7 @@ pub(super) unsafe fn open(parent: HWND, prefs: &Prefs) -> Choice {
             0,
             wide("BUTTON").as_ptr(),
             wide(title).as_ptr(),
-            WS_CHILD | WS_TABSTOP | if show { WS_VISIBLE } else { 0 },
+            WS_CHILD | WS_TABSTOP | BS_OWNERDRAW as u32 | if show { WS_VISIBLE } else { 0 },
             px(x),
             px(y),
             px(width),
@@ -447,6 +460,8 @@ pub(super) unsafe fn open(parent: HWND, prefs: &Prefs) -> Choice {
         );
     }
     button(6, "Мои темы и импорт…", 20, 555, 200, true);
+    button(7, "Avello Dark", 252, 555, 132, true);
+    button(8, "Avello Light", 394, 555, 132, true);
     button(3, "Обновить", 722, 8, 114, true);
     button(4, "‹", 648, 555, 50, true);
     button(5, "›", 786, 555, 50, true);
@@ -475,6 +490,7 @@ pub(super) unsafe fn open(parent: HWND, prefs: &Prefs) -> Choice {
     DeleteObject(state.font);
     match state.result {
         6 => Choice::Library,
+        7 | 8 => Choice::Native(state.result - 7),
         10..=15 => state
             .cards
             .into_iter()
@@ -486,6 +502,27 @@ pub(super) unsafe fn open(parent: HWND, prefs: &Prefs) -> Choice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "Requires a checkout of codex/themes in AVELLO_THEME_CATALOG"]
+    fn published_assets() {
+        let dir = PathBuf::from(std::env::var_os("AVELLO_THEME_CATALOG").unwrap());
+        let items = parse_catalog(&fs::read(dir.join("catalog-v2.json")).unwrap()).unwrap();
+        assert!(items.len() >= 7);
+        for card in items {
+            let t = &card.theme;
+            assert!(t.style.is_some());
+            let mut p = Prefs::default();
+            t.configure(&mut p);
+            assert_eq!(design::colors(&p), t.style.unwrap().palette());
+            assert_eq!(p.theme_name(), t.name);
+            if !t.image.is_empty() {
+                let image = fs::read(dir.join(&t.image)).unwrap();
+                assert_eq!(card.size, image.len());
+                assert_eq!(card.sha256, updater::sha256_hex(&image));
+            }
+            assert!(valid_id(&card.id()));
+        }
+    }
     #[test]
     fn gallery_assets() {
         let bytes = fs::read("Themes/catalog.json").unwrap();
@@ -510,7 +547,8 @@ mod tests {
     #[test]
     #[ignore = "Live GitHub integration"]
     fn github_gallery() {
-        let items = parse_catalog(&fetch("catalog.json", LIMIT).unwrap()).unwrap();
+        let items = parse_catalog(&fetch("catalog-v2.json", LIMIT).unwrap()).unwrap();
+        assert!(items.iter().any(|c| c.theme.name == "Avello Vision"));
         for c in items {
             c.download().unwrap();
         }

@@ -176,8 +176,14 @@ impl Browser {
         }
         items.insert(0,("Галерея тем…",A::Option(40)));
         items.push(("Выбрать изображение…", A::Item(CUSTOM + 1)));
+        items.push(("Видео с компьютера…", A::Item(CUSTOM+2)));
+        if !self.prefs.video_path.is_empty(){
+            items.push(("Затемнение видео…",A::Option(36)));
+            items.push(("Отключить видео",A::Item(CUSTOM+3)));
+        }
         items.push(("", A::None));
-        if self.prefs.wallpaper != PLAIN {
+        if self.prefs.wallpaper != PLAIN && self.prefs.video_path.is_empty() {
+            items.push((if self.prefs.parallax{"Параллакс   ✓"}else{"Параллакс"},A::Option(43)));
             items.push(("Затемнение…", A::Option(36)));
             items.push(("Размытие…", A::Option(37)));
         }
@@ -189,6 +195,20 @@ impl Browser {
             return;
         }
         let A::Item(index) = pick else { return };
+        if index==CUSTOM+2 || index==CUSTOM+3{
+            self.prefs.video_path=if index==CUSTOM+2{
+                let Some(file)=transfer::pick_open_file(self.h,"MP4 (до 1080p)\0*.mp4\0\0","Видео без звука для новой вкладки") else{return;};
+                file.to_string_lossy().to_string()
+            }else{String::new()};
+            self.backdrop.clear(self.h);
+            self.dirty=true;
+            self.save();
+            if !self.prefs.video_path.is_empty() && (!self.prefs.motion || matches!(self.effective_mode(),policy::Mode::Gaming|policy::Mode::Eco)){
+                self.notify("Включите анимации и сбалансированный режим");
+            }
+            self.redraw();
+            return;
+        }
         if index > CUSTOM {
             let Some(file) = transfer::pick_open_file(
                 self.h,
@@ -214,6 +234,8 @@ impl Browser {
         } else {
             self.scene = vec![]
         }
+        self.prefs.video_path.clear();
+        self.backdrop.clear(self.h);
         self.prefs.wallpaper = index.min(CUSTOM);
         self.dirty = true;
         self.save();
@@ -407,12 +429,14 @@ pub fn effects(mut pixels: Vec<u32>, prefs: &Prefs) -> Vec<u32> {
 }
 impl Browser {
     pub fn effect_menu(&mut self, dim: bool) {
-        if self.prefs.wallpaper == PLAIN {
+        let video=!self.prefs.video_path.is_empty();
+        if video && !dim {self.notify("Размытие доступно для изображений");return;}
+        if !video && self.prefs.wallpaper == PLAIN {
             self.notify("Сначала выберите фон вкладки");
             return;
         }
         let (values, selected, unit) = if dim {
-            ([0, 10, 20, 30, 45, 60, 75], self.prefs.dim_percent, "%")
+            ([0, 10, 20, 30, 45, 60, 75], if video{self.prefs.video_dim}else{self.prefs.dim_percent}, "%")
         } else {
             ([0, 2, 4, 8, 12, 16, 24], self.prefs.blur_radius, " пкс")
         };
@@ -433,7 +457,9 @@ impl Browser {
             .map(|(n, v)| (n.as_str(), A::Item(v as usize)))
             .collect();
         if let A::Item(n) = actions::choose(self.h, &menu) {
-            if dim {
+            if video {
+                self.prefs.video_dim=n as u8
+            } else if dim {
                 self.prefs.dim_percent = n as u8
             } else {
                 self.prefs.blur_radius = n as u8

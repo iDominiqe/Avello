@@ -86,6 +86,11 @@ pub struct Prefs {
     pub glass: bool,
     pub wallpaper: usize,
     pub theme_id:String,
+    #[serde(skip)]
+    pub applied:themes::Applied,
+    pub video_path:String,
+    pub video_dim:u8,
+    pub parallax:bool,
     pub auto_update: bool,
     pub target_hz: u32,
     pub download_threads: usize,
@@ -163,8 +168,12 @@ impl Default for Prefs {
             sleep_minutes: 5,
             accent: 0,
             motion: true,
-            glass: true,
-            wallpaper: 0,
+            glass: false,
+            wallpaper: start::PLAIN,
+            applied: Default::default(),
+            video_path: String::new(),
+            video_dim:30,
+            parallax:true,
             theme_id:String::new(),
             auto_update: true,
             target_hz: 0,
@@ -205,6 +214,7 @@ impl Profile {
             data.prefs.wallpaper = 0
         }
         data.prefs.dim_percent = data.prefs.dim_percent.min(75);
+        data.prefs.video_dim=data.prefs.video_dim.min(75);
         data.prefs.blur_radius = data.prefs.blur_radius.min(24);
         data.prefs.tiles.retain(start::valid);
         data.prefs.tiles.truncate(start::MAX);

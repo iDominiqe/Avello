@@ -446,6 +446,7 @@ struct Browser {
     history: Links,
     marks: Links,
     scene: Vec<u32>,
+    backdrop:themes::Backdrop,
     tile_page:usize,
     tile_drag: Option<(usize,i32,i32)>,
     tile_icons: start::Icons,
@@ -739,6 +740,7 @@ impl Browser {
             }
         }
         self.shown_id = self.tabs[i].id;
+        self.sync_backdrop();
         if self.has_find_bar() && !self.find.query.is_empty() && switched {
             self.run_find(0);
         }
@@ -1316,6 +1318,7 @@ impl Browser {
                 return;
             }
             Event::Hover(x, y) => {
+                self.home_pointer(x,y);
                 if self.split.is_some_and(|p|p.dragging){
                     if x>=0 && y>=0 {
                         let area=self.geometry().page;
@@ -1659,15 +1662,19 @@ impl Browser {
                 PostQuitMessage(0);
             },
             A::Theme => {
-                let entries:Vec<_>=design::THEMES.iter().enumerate().map(|(i,t)|(t.0,A::Palette(i))).collect();
-                if let A::Palette(i)=actions::choose(self.h,&entries){self.act(A::Palette(i));}
+                let entries:Vec<_>=design::THEMES[..2].iter().enumerate().map(|(i,t)|(t.0,A::Palette(i))).chain([("",A::None),("Галерея тем…",A::Option(40))]).collect();
+                let choice=actions::choose(self.h,&entries);
+                if choice!=A::None { self.act(choice); }
                 return;
             }
-            A::Palette(i @ (6|7))=>self.cyber_preset(i==6),
-            A::Palette(i) if i<design::THEMES.len()=>{
+            A::Palette(i) if i<2=>{
                 let old=self.active_colors();
-                self.prefs.palette=i;
-                self.prefs.light=design::THEMES[i].6;
+                self.backdrop.clear(self.h);
+                self.prefs.native_theme(i);
+                self.dirty=true;
+                self.settings_cache=None;
+                self.save();
+                self.scene=vec![];
                 self.motion.start_theme(self.h, self.prefs.motion, old);
                 self.theme();
             }
@@ -1883,6 +1890,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             APP.with(|a| {
                 if let Ok(mut state) = a.try_borrow_mut() {
                     if let Some(b) = state.as_mut() {
+                        b.backdrop.clear(h);
                         b.motion.stop_timer(h);
                         b.paint_buf.release();
                         b.scene.clear();
@@ -1909,6 +1917,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             }
             return 0;
         }
+        WM_ACTIVATEAPP if w != 0 => {InvalidateRect(h,null(),0);}
         WM_MOVE | WM_ENTERSIZEMOVE | WM_ACTIVATEAPP if m != WM_ACTIVATEAPP || w == 0 => {
             APP.with(|a| {
                 if let Ok(mut state) = a.try_borrow_mut() {
@@ -1983,6 +1992,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             let deferred = APP.with(|a| {
                 let Ok(mut state) = a.try_borrow_mut() else { return true };
                 if let Some(b) = state.as_mut() {
+                    b.sync_backdrop();
                     b.paint(dc, ps.rcPaint);
                 }
                 false
@@ -2168,6 +2178,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 SetCursor(LoadCursorW(null_mut(),if vertical{IDC_SIZENS}else{IDC_SIZEWE}));return 1;
             }
         }
+        WM_TIMER if w==themes::TIMER=>{
+            APP.with(|a|if let Ok(mut state)=a.try_borrow_mut(){
+                if let Some(b)=state.as_mut(){b.backdrop_step();}
+            });
+            return 0;
+        }
         WM_TIMER if w==media::full::TIMER=>{
             KillTimer(h,w);
             APP.with(|a|if let Ok(mut state)=a.try_borrow_mut(){
@@ -2338,6 +2354,7 @@ fn main() {
         );
         let (vault, vault_error) = passwords::load_vault(&path());
         let (recovery, mut profile, marks) = Recovery::open(path(), active_ctx.guest);
+        profile.prefs.restore_theme();
         let budget=limits::Budget::apply(&mut profile.prefs);
         let (mut tabs, active) = recovery.restore(&mut profile);
         let next = tabs.iter().map(|t| t.id).max().unwrap_or(1);
@@ -2387,6 +2404,7 @@ fn main() {
             offset: 0,
             scroll: Default::default(),
             scene: vec![],
+            backdrop:Default::default(),
             tile_page:0,budget,
             tile_drag: None,
             tile_icons: start::Icons::default(),

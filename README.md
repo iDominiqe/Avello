@@ -1,4 +1,13 @@
-# Avello Native 1.14.0 · Windows x64
+# Avello Native 1.15.0 · Windows x64
+
+### Themes 2.0 and live backgrounds
+
+New profiles start with Avello Dark and no wallpaper. Choose Avello Light or Avello Dark under Settings → Appearance to reset the browser's look. Installed packages and website color preferences are preserved.
+
+- Open the gallery and try Avello Vision. Compare the native start page and appearance settings with the arrow keys. Apply or press Esc. This preview is static.
+- Refresh the gallery to check for new versions. Manage previous copies under My themes and import. The gallery only downloads full artwork when requested.
+- Enable pointer parallax in New tab settings. Select a local silent-loop background through the bottom-right wallpaper menu. Use an MP4 supported by Windows Media Foundation up to 1080p, preferably H.264 at 24–30 fps. Avello stores only its path. The video dimmer defaults to 30%.
+- Video stops when switching away from the start page, minimizing or losing focus. Returning restarts the loop. Motion requires animations and Balanced or Turbo mode.
 
 ### Media controls
 

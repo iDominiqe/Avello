@@ -176,6 +176,8 @@ pub fn attach(view: &WebView, h: HWND, id: u64, threads: Arc<AtomicUsize>) {
                     args.ProcessFailedKind(&mut kind)?;
                     if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
                         send(h, Event::RendererExited(id));
+                    } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE {
+                        send(h, Event::RendererStalled(id));
                     }
                 }
                 Ok(())

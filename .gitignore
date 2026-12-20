@@ -1,4 +1,6 @@
 /target/
+/.avello-previous/
+/.avello-rescue-*/
 /*.exe
 /*.dll
 /*.log

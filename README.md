@@ -1,4 +1,11 @@
-# Avello Native 1.11.0 · Windows x64
+# Avello Native 1.12.0 · Windows x64
+
+### Stability and recovery
+
+- Each regular profile keeps local copies of settings, saved tabs, history and bookmarks. Invalid files fall back to the validated copy. Passwords, extensions, themes and WebView2 data are outside this backup.
+- After an early crash, the native tab list lets you choose which saved site to load first. Session restore respects the profile preferences. Unsaved form input and scroll positions are not restored.
+- **Ctrl+Shift+T** reopens up to 25 closed tabs across launches when both history and session restore are enabled. Clearing history also clears this list. Guest sessions never persist it.
+- **Shift+Esc** distinguishes a page loading for over 30 seconds from a renderer reported as unresponsive by WebView2.
 
 ### Avello Shield 2.0
 
@@ -116,7 +123,7 @@ The CPU and RAM options in Performance control logical processors and committed 
   - Run multiple profiles simultaneously in separate windows (`instance.lock` per profile), switch profiles from the Profiles page (`Ctrl+Shift+U`), launch directly with `--profile <id>`, or start a temporary auto-cleaned session via `--guest`.
 - **🔄 Automatic Browser Updates**
   - Background GitHub Releases check (`native-vX.Y.Z`, 24-hour cooldown) with non-blocking update banner and dedicated Updates page (`… → Обновление браузера`).
-  - Strict FIPS 180-4 SHA-256 checksum verification against GitHub asset digests, ZIP validation, transactional replacement with `.bak` rollback, and automatic relaunch into the active profile.
+  - SHA-256 verification against GitHub asset digests, ZIP validation, transactional replacement and relaunch into the active profile. The built-in updater restores the previous binaries on replacement or launch failure, including a nonzero exit within ten seconds. The Updates page offers manual rollback when the installer or updater has saved a previous version in `.avello-previous`. The current profile stays in place.
 - **⚡ Memory Management, Multi-Threaded Downloads & Task Manager**
   - Segmented HTTP/HTTPS multi-threaded downloader (`4`/`6`/`8` parallel WinHTTP range threads for files `>= 2 MiB` with automatic WebView2 fallback, Pause/Resume/Cancel, speed & progress bar).
   - Three sleep policies (**Balanced**, **Economy**, **Maximum**) with Windows low-memory adaptation (`85%+` memory load or `< 1 GiB` free), form/media/camera/mic protection, and one-click **Освободить RAM** working-set trim in **Task Manager** (`Shift+Esc`).

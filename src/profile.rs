@@ -1,6 +1,9 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::fs;
+mod recovery;
+pub use recovery::Recovery;
+pub const CLOSED_LIMIT: usize = 25;
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 #[serde(default)]
 pub struct Saved {
@@ -175,19 +178,11 @@ pub struct Profile {
     pub tabs: Vec<Saved>,
     pub active: usize,
     pub history: Links,
+    pub closed: VecDeque<(Saved, usize)>,
 }
 impl Profile {
-    pub fn load() -> Self {
-        let f = path().join("profile.json");
-        let mut data: Self = fs::read(&f)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_else(|| {
-                if f.exists() {
-                    let _ = fs::copy(&f, path().join("profile.invalid.json"));
-                }
-                Self::default()
-            });
+    fn normalize(&mut self) {
+        let data = self;
         data.prefs.site_scheme%=3;
         data.prefs.palette=design::theme_index(&data.prefs);
         data.prefs.light=design::THEMES[data.prefs.palette].6;
@@ -211,7 +206,14 @@ impl Profile {
         data.prefs.migrate_mode();
         data.history.retain(|(_, s)| safe_url(s));
         data.history.truncate(500);
-        data
+        if !data.prefs.history || !data.prefs.restore {
+            data.closed.clear();
+        } else {
+            data.closed.retain(|(t, _)| safe_url(&t.url) || pages::route(&t.url) != 0);
+            while data.closed.len() > CLOSED_LIMIT {
+                data.closed.pop_front();
+            }
+        }
     }
     pub fn restore(&mut self) -> (Vec<Tab>, usize) {
         let mut tabs: Vec<Tab> = std::mem::take(&mut self.tabs)
@@ -230,11 +232,14 @@ impl Profile {
     }
 }
 pub fn write_json(file: &str, value: &impl Serialize) -> std::io::Result<()> {
+    write_atomic(&path(), file, &serde_json::to_vec(value)?)
+}
+fn write_atomic(dir: &std::path::Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let dest = path().join(file);
+    let dest = dir.join(file);
     let temp = dest.with_extension("tmp");
     let mut out = fs::File::create(&temp)?;
-    out.write_all(&serde_json::to_vec(value)?)?;
+    out.write_all(bytes)?;
     out.sync_all()?;
     drop(out);
     fs::rename(temp, dest)
@@ -244,9 +249,18 @@ impl Browser {
         if !self.dirty {
             return;
         }
+        if self.profiles.guest {
+            self.dirty = false;
+            return;
+        }
         let snapshot = Profile {
             prefs: self.prefs.clone(),
             history: self.history.clone(),
+            closed: if self.prefs.history && self.prefs.restore {
+                self.closed.clone()
+            } else {
+                VecDeque::new()
+            },
             active: if self.prefs.restore { self.active } else { 0 },
             tabs: self
                 .tabs
@@ -255,11 +269,12 @@ impl Browser {
                 .map(Saved::of)
                 .collect(),
         };
-        if write_json("profile.json", &snapshot).is_ok() {
-            self.dirty = false
-        } else {
-            self.notify("Ошибка сохранения профиля");
-            self.redraw()
+        match self.recovery.save(&snapshot) {
+            Ok(()) => self.dirty = false,
+            Err(msg) => {
+                self.notify(msg);
+                self.redraw()
+            }
         }
     }
     pub fn remember(&mut self, j: usize) {

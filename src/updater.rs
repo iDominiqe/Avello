@@ -17,6 +17,10 @@ const MAX_ARCHIVE_BYTES: usize = 104_857_600;
 const AUTO_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 const STATE_FILE: &str = "update-state.json";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+mod rollback;
+#[cfg(test)]
+mod transaction_test;
+use rollback::{Package, Previous};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseInfo {
@@ -38,7 +42,7 @@ pub enum Status {
     Downloading(ReleaseInfo),
     Ready {
         info: ReleaseInfo,
-        stage_dir: PathBuf,
+        package: Package,
     },
     Error(String),
 }
@@ -50,7 +54,7 @@ pub enum BgResult {
     },
     Staged {
         info: ReleaseInfo,
-        res: Result<PathBuf, String>,
+        res: Result<Package, String>,
     },
 }
 
@@ -61,6 +65,7 @@ pub enum UpdateRow {
     PrimaryAction,
     OpenRelease,
     ToggleAuto,
+    Rollback(String),
     Status(String),
     Notes(String),
 }
@@ -78,6 +83,7 @@ pub struct Manager {
     pub dismissed_version: String,
     pub last_check: u64,
     pub inbox: Arc<Mutex<Option<BgResult>>>,
+    previous: Option<Previous>,
 }
 
 impl Manager {
@@ -87,6 +93,7 @@ impl Manager {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         Self {
+            previous: Previous::installed(),
             last_check: state.last_check,
             dismissed_version: state.skipped_version,
             ..Default::default()
@@ -391,7 +398,7 @@ fn fetch_latest_release(current: &str) -> Result<Option<ReleaseInfo>, String> {
     parse_release_json(&bytes, current)
 }
 
-fn download_and_stage(info: &ReleaseInfo, root: &Path) -> Result<PathBuf, String> {
+fn download_and_stage(info: &ReleaseInfo, root: &Path) -> Result<Package, String> {
     let path_str = format!(
         "/iDominiqe/Avello/releases/download/{}/{}",
         info.tag, ARCHIVE_NAME
@@ -440,7 +447,7 @@ fn download_and_stage(info: &ReleaseInfo, root: &Path) -> Result<PathBuf, String
         let _ = fs::remove_dir_all(&stage_dir);
         return Err("В архиве отсутствуют обязательные файлы Avello".into());
     }
-    Ok(stage_dir)
+    Package::inspect(stage_dir)
 }
 
 fn ps_quote(p: &Path) -> String {
@@ -448,102 +455,71 @@ fn ps_quote(p: &Path) -> String {
 }
 
 /// Builds a transactional PowerShell updater script with rollback and auto-relaunch.
-pub fn build_apply_script(
+fn build_apply_script(
     pid: u32,
-    stage_dir: &Path,
+    package: &Package,
     target_dir: &Path,
     version: &str,
     profile_id: Option<&str>,
+    rollback: bool,
 ) -> String {
-    let stage_q = ps_quote(stage_dir);
+    let stage_q = ps_quote(&package.dir);
     let target_q = ps_quote(target_dir);
     let ver_q = format!("'{}'", version.replace('\'', "''"));
-    let args_line = match profile_id {
-        Some(id) if profiles::is_valid_id(id) => {
-            format!("@('--profile', '{}')", id.replace('\'', "''"))
-        }
-        _ => "@()".to_string(),
-    };
+    let mut args = Vec::new();
+    if let Some(id) = profile_id.filter(|id| profiles::is_valid_id(id)) {
+        args.push(format!("'--profile', '{id}'"));
+    }
+    if std::env::args().any(|arg| arg == "--test-profile") {
+        args.push("'--test-profile'".to_owned());
+    }
+    let args_line = args.join(", ");
+    let [exe, dll] = &package.hashes;
+    let body = include_str!("updater/apply.ps1");
     format!(
         r#"$ErrorActionPreference = 'Stop'
 $pidToWait = {pid}
 $stage = {stage_q}
 $target = {target_q}
+$currentVersion = '{CURRENT_VERSION}'
 $version = {ver_q}
-$launchArgs = {args_line}
-for ($i = 0; $i -lt 75; $i++) {{
-    if (!(Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
-    Start-Sleep -Milliseconds 200
-}}
-Start-Sleep -Milliseconds 400
-$files = @('AvelloNative.exe', 'WebView2Loader.dll', 'README.md')
-$backed = @()
-try {{
-    foreach ($name in $files) {{
-        $src = Join-Path $stage $name
-        if (!(Test-Path -LiteralPath $src)) {{ continue }}
-        $dst = Join-Path $target $name
-        $bak = $dst + '.bak'
-        if (Test-Path -LiteralPath $dst) {{
-            Copy-Item -LiteralPath $dst -Destination $bak -Force
-            $backed += $name
-        }}
-        Copy-Item -LiteralPath $src -Destination $dst -Force
-    }}
-}} catch {{
-    foreach ($name in $backed) {{
-        $dst = Join-Path $target $name
-        $bak = $dst + '.bak'
-        if (Test-Path -LiteralPath $bak) {{
-            Copy-Item -LiteralPath $bak -Destination $dst -Force -ErrorAction SilentlyContinue
-        }}
-    }}
-    exit 1
-}}
-foreach ($name in $backed) {{
-    Remove-Item -LiteralPath (Join-Path $target ($name + '.bak')) -Force -ErrorAction SilentlyContinue
-}}
-Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
-$progRoot = Join-Path $env:LOCALAPPDATA 'Programs\AvelloNative'
-if ($target.TrimEnd('\') -ieq $progRoot.TrimEnd('\')) {{
-    $reg = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AvelloNative'
-    if (Test-Path $reg) {{
-        Set-ItemProperty -Path $reg -Name 'DisplayVersion' -Value $version -ErrorAction SilentlyContinue
-    }}
-}}
-$exe = Join-Path $target 'AvelloNative.exe'
-if ($launchArgs.Count -gt 0) {{
-    Start-Process -FilePath $exe -ArgumentList $launchArgs -WorkingDirectory $target
-}} else {{
-    Start-Process -FilePath $exe -WorkingDirectory $target
-}}
-Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+$launchArgs = @({args_line})
+$rollback = ${rollback}
+$expectedHashes = @('{exe}', '{dll}')
+{body}
 "#
     )
 }
 
 fn launch_apply_and_relaunch(
-    stage_dir: &Path,
+    package: &Package,
     version: &str,
     profile_id: Option<&str>,
+    rollback: bool,
 ) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|_| "Не удалось определить путь Avello".to_string())?;
+    let exe =
+        std::env::current_exe().map_err(|_| "Не удалось определить путь Avello".to_string())?;
     let target_dir = exe
         .parent()
         .ok_or_else(|| "Некорректная папка программы".to_string())?;
     let probe = target_dir.join(".avello-update-test");
     fs::write(&probe, b"ok").map_err(|_| {
-        "Нет прав на запись в папку программы (закройте другие окна или переместите папку)".to_string()
+        "Нет прав на запись в папку программы (закройте другие окна или переместите папку)"
+            .to_string()
     })?;
     let _ = fs::remove_file(&probe);
 
     let pid = std::process::id();
-    let script = build_apply_script(pid, stage_dir, target_dir, version, profile_id);
+    if Package::inspect(package.dir.clone())? != *package {
+        return Err("Файлы обновления изменились. Повторите загрузку".into());
+    }
+    let script = build_apply_script(pid, package, target_dir, version, profile_id, rollback);
     let script_path = std::env::temp_dir().join(format!("avello-update-{pid}.ps1"));
     let mut payload = Vec::with_capacity(3 + script.len());
     payload.extend_from_slice(&[0xEF, 0xBB, 0xBF]); // UTF-8 BOM for Windows PowerShell 5.1
     payload.extend_from_slice(script.as_bytes());
-    fs::write(&script_path, payload).map_err(|e| format!("Ошибка записи скрипта обновления: {e}"))?;
+    fs::write(&script_path, payload)
+        .map_err(|e| format!("Ошибка записи скрипта обновления: {e}"))?;
 
     Command::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
         .args([
@@ -634,9 +610,9 @@ impl Browser {
                 }
             }
             BgResult::Staged { info, res } => match res {
-                Ok(stage_dir) => {
+                Ok(package) => {
                     let ver = info.version.clone();
-                    self.updater.status = Status::Ready { info, stage_dir };
+                    self.updater.status = Status::Ready { info, package };
                     self.layout(false);
                     self.notify(&format!("Avello v{ver} готов к установке"));
                 }
@@ -692,6 +668,11 @@ impl Browser {
             }
         }
         rows.push(UpdateRow::ToggleAuto);
+        if !self.profiles.guest {
+            if let Some(previous) = &self.updater.previous {
+                rows.push(UpdateRow::Rollback(previous.previous.clone()));
+            }
+        }
         rows
     }
 
@@ -714,18 +695,41 @@ impl Browser {
                     }
                 });
             }
-            2 => {
-                let Status::Ready { info, stage_dir } = self.updater.status.clone() else {
+            2 | 6 => {
+                if self.profiles.guest {
+                    self.notify("Для обновления откройте обычный профиль");
                     return;
+                }
+                let rollback = op == 6;
+                let (package, version, question) = if rollback {
+                    if matches!(
+                        self.updater.status,
+                        Status::Checking | Status::Downloading(_)
+                    ) {
+                        self.notify("Дождитесь завершения проверки или загрузки");
+                        return;
+                    }
+                    let Some(old) = &self.updater.previous else {
+                        return;
+                    };
+                    let Ok(package) = old.verify() else {
+                        self.notify("Не удалось проверить файлы предыдущей версии");
+                        return;
+                    };
+                    (package, old.previous.clone(), format!(
+                        "Вернуть Avello Native {} и перезапустить браузер? Профиль останется текущим. Закройте другие окна Avello.", old.previous))
+                } else {
+                    let Status::Ready { info, package } = self.updater.status.clone() else {
+                        return;
+                    };
+                    let question = format!(
+                        "Установить Avello Native {} и перезапустить браузер? Перед заменой файлов закройте другие окна Avello.", info.version);
+                    (package, info.version, question)
                 };
                 if unsafe {
                     MessageBoxW(
                         self.h,
-                        wide(&format!(
-                            "Установить Avello Native {} и перезапустить браузер? Перед заменой файлов закройте другие окна Avello.",
-                            info.version
-                        ))
-                        .as_ptr(),
+                        wide(&question).as_ptr(),
                         wide("Avello · Обновление").as_ptr(),
                         MB_YESNO | MB_ICONQUESTION,
                     )
@@ -733,11 +737,19 @@ impl Browser {
                 {
                     return;
                 }
-                let profile_arg = (!self.profiles.guest && self.profiles.current_id != "default")
-                    .then(|| self.profiles.current_id.clone());
+                self.recovery.force_backup();
                 self.dirty = true;
                 self.save();
-                match launch_apply_and_relaunch(&stage_dir, &info.version, profile_arg.as_deref()) {
+                if self.dirty {
+                    self.notify("Обновление отменено. Не удалось сохранить профиль");
+                    return;
+                }
+                match launch_apply_and_relaunch(
+                    &package,
+                    &version,
+                    Some(&self.profiles.current_id),
+                    rollback,
+                ) {
                     Ok(()) => unsafe {
                         PostQuitMessage(0);
                     },
@@ -757,8 +769,7 @@ impl Browser {
                 self.save();
             }
             5 => {
-                if let Status::Available(info) | Status::Ready { info, .. } = &self.updater.status
-                {
+                if let Status::Available(info) | Status::Ready { info, .. } = &self.updater.status {
                     self.updater.dismissed_version = info.version.clone();
                     self.updater.save_state(&profiles::active_root());
                     self.layout(false);
@@ -846,10 +857,14 @@ mod tests {
 
         let script = build_apply_script(
             4242,
-            Path::new(r"C:\Temp\stage"),
+            &Package {
+                dir: PathBuf::from(r"C:\Temp\stage"),
+                hashes: ["a".repeat(64), "b".repeat(64)],
+            },
             Path::new(r"C:\Users\O'Connor\Avello"),
             "1.0.0",
             Some("p-2"),
+            false,
         );
         assert!(script.contains("$pidToWait = 4242"));
         assert!(script.contains("O''Connor"));

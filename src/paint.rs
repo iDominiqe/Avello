@@ -851,6 +851,14 @@ impl Browser {
                                 false,
                             );
                         }
+                        updater::UpdateRow::Rollback(version) => {
+                            let a = A::Update(6);
+                            c.hit(row, a);
+                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.icon(R(70, y, 28, 39), "\u{e7a7}", 14, accent);
+                            c.text(R(104,y,180+extra,21), &format!("Вернуться к версии {version}"), 13, ink, 500, false);
+                            c.text(R(104,y+19,180+extra,18), "С перезапуском браузера. Профиль сохранится", 11, dim, 400, false);
+                        }
                         updater::UpdateRow::ToggleAuto => {
                             let a = A::Update(4);
                             let on = self.prefs.auto_update;
@@ -1416,7 +1424,9 @@ impl Browser {
                             R(74, y + 19, 170 + extra, 18),
                             status,
                             12,
-                            if tab.asleep { accent } else { dim },
+                            if tab.health.warning().is_some() {
+                                if self.prefs.light { 0x9a4800 } else { 0xffbf72 }
+                            } else if tab.asleep { accent } else { dim },
                             400,
                             false,
                         );
@@ -1424,6 +1434,7 @@ impl Browser {
                             && !tab.pinned
                             && tab.web.is_some()
                             && !tab.busy
+                            && tab.health.warning().is_none()
                             && !tab.pending
                             && !tab.asleep
                             && self.effective_mode().saves_memory()

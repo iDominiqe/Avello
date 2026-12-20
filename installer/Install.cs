@@ -10,6 +10,8 @@ partial class Setup {
     static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\AvelloNative");
     static readonly string Self = Assembly.GetExecutingAssembly().Location;
     static readonly string[] Files = { App, "WebView2Loader.dll", "README.md", Installer };
+    static readonly string[] Binaries = { App, "WebView2Loader.dll" };
+    static readonly string Previous = Path.Combine(Root, ".avello-previous");
     static readonly string[] Links = {
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Avello Native.lnk"),
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Avello Native.lnk")
@@ -28,6 +30,33 @@ partial class Setup {
             link.Save();
         }
     }
+    static string FileDigest(string path) {
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+        using (var input = File.OpenRead(path))
+            return BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "");
+    }
+    // Use the same manifest as the built-in updater. Keep user data separate.
+    static void SavePrevious(string dir, string version, string destination) {
+        string old = Path.Combine(dir, App+".old");
+        if (!File.Exists(old) || !File.Exists(Path.Combine(dir, Binaries[1]+".old"))) return;
+        string previous = System.Diagnostics.FileVersionInfo.GetVersionInfo(old).ProductVersion;
+        Version before, after;
+        if (!Version.TryParse(previous, out before) || !Version.TryParse(version, out after) || before >= after) return;
+        Directory.CreateDirectory(destination);
+        if ((File.GetAttributes(destination) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Недопустимая папка резервной копии.");
+        string[] hashes = new string[Binaries.Length];
+        for (int i = 0; i < Binaries.Length; i++) {
+            string source = Path.Combine(dir, Binaries[i]+".old");
+            string copy = Path.Combine(destination, Binaries[i]);
+            hashes[i] = FileDigest(source);
+            File.Copy(source, copy, true);
+            if (FileDigest(copy) != hashes[i]) throw new IOException("Ошибка проверки резервной копии.");
+        }
+        var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+        File.WriteAllText(Path.Combine(destination,"manifest.json"),
+            json.Serialize(new {installed=version, previous=previous, hashes=hashes}));
+    }
     static void Install(string dir, string version, bool desktop) {
         Report(90,"Устанавливаем файлы и создаём ярлыки…");
         Directory.CreateDirectory(Root);
@@ -41,6 +70,7 @@ partial class Setup {
                 changed.Push(name);
                 File.Move(Path.Combine(dir,name),path);
             }
+            SavePrevious(dir,version,Previous);
             using (var reg = Registry.CurrentUser.CreateSubKey(Registration)) {
                 reg.SetValue("DisplayName","Avello Native");
                 reg.SetValue("DisplayVersion",version);
@@ -62,6 +92,11 @@ partial class Setup {
         if (!String.Equals(Self,Path.Combine(Root,Installer),StringComparison.OrdinalIgnoreCase)) return;
         if (MessageBox.Show("Удалить Avello Native? Профиль и закладки сохранятся.","Avello",MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         foreach (string name in Files) if (name != Installer) File.Delete(Path.Combine(Root,name));
+        if (Directory.Exists(Previous) && (File.GetAttributes(Previous) & FileAttributes.ReparsePoint) == 0) {
+            foreach (string name in Binaries) File.Delete(Path.Combine(Previous,name));
+            File.Delete(Path.Combine(Previous,"manifest.json"));
+            if (Directory.GetFileSystemEntries(Previous).Length == 0) Directory.Delete(Previous);
+        }
         foreach (string path in Links) Shortcut(path,true);
         File.Move(Self,Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".tmp"));
         Registry.CurrentUser.DeleteSubKeyTree(Registration,false);

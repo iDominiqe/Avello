@@ -1147,14 +1147,16 @@ pub fn verify_runtime(
     let eval = |script: &str| {
         let out = Arc::new(std::sync::Mutex::new(String::new()));
         let result = out.clone();
-        let done = ready.clone();
-        ready.store(false, SeqCst);
+        // A cancelled navigation can finish while this script is still
+        // queued. Only the callback for this evaluation may wake the test.
+        let evaluated = Arc::new(AtomicBool::new(false));
+        let done = evaluated.clone();
         view.evaluate_script_with_callback(script, move |v| {
             *result.lock().unwrap() = v;
             done.store(true, SeqCst)
         })
         .unwrap();
-        wait(&ready);
+        wait(&evaluated);
         let value = out.lock().unwrap().clone();
         value
     };

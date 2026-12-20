@@ -243,6 +243,8 @@ enum Event {
     Capture(u64),
     Checked(u64, Instant, bool),
     RendererExited(u64),
+    RendererStalled(u64),
+    RendererResponsive(u64, Instant),
     EnvReady(Option<ICoreWebView2Environment>),
     Favicon(u64),
     Icon(u64, String, web::Icon,Vec<u8>),
@@ -342,6 +344,7 @@ struct Tab {
     pending: bool,
     asleep: bool,
     last_crash: Option<Instant>,
+    health: resources::Health,
     pinned: bool,
     audible: bool,
     muted: bool,
@@ -368,6 +371,7 @@ impl Tab {
             pending: false,
             asleep: false,
             last_crash: None,
+            health: Default::default(),
             pinned: false,
             audible: false,
             muted: false,
@@ -417,6 +421,7 @@ struct Browser {
     find: find::State,
     extensions: extensions::Manager,
     profiles: profiles::Manager,
+    recovery: Recovery,
     updater: updater::Manager,
     prefs: Prefs,
     dirty: bool,
@@ -912,6 +917,7 @@ impl Browser {
         let t = &mut self.tabs[index];
         t.url = url;
         t.busy = true;
+        t.health.loading(true);
         if t.zoom != 10 {
             let _ = view.zoom(t.zoom as f64 / 10.);
         }
@@ -1055,12 +1061,21 @@ impl Browser {
             Event::UpdateResult => self.on_update_result(),
             Event::AdvanceBatch => {self.advance_batch(); return;}
             Event::Background(urls) => {self.queue_background(urls); return;}
+            Event::RendererStalled(id) => self.check_stalled_renderer(id),
+            Event::RendererResponsive(id, epoch) => {
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    if t.health.responded(epoch) && self.tabs[self.active].id == id {
+                        self.notify("Страница снова отвечает");
+                    }
+                }
+            }
             Event::RendererExited(id) => {
                 let Some(i) = self.tabs.iter().position(|t| t.id == id) else {
                     return;
                 };
                 let t = &mut self.tabs[i];
                 t.busy = false;
+                t.health = Default::default();
                 t.asleep = false;
                 t.pending = false;
                 t.audible = false;
@@ -1286,6 +1301,7 @@ impl Browser {
             Event::Resize => self.layout(false),
             Event::Repaint => {}
             Event::Tick => {
+                self.recovery.tick();
                 self.shield.poll();
                 if self.internal_page == 7 {
                     self.redraw()
@@ -1368,6 +1384,7 @@ impl Browser {
                     if let Event::Busy(_, busy) = e {
                         preconnect::record_first_busy(self.first.elapsed(), busy);
                         t.busy = busy;
+                        t.health.loading(busy);
                         if !busy { t.batch = batch::State::Idle; }
                         if busy {
                             self.preview.images.retain(|(key, _, _)| *key != id);
@@ -1510,7 +1527,7 @@ impl Browser {
                 let closed = Saved::of(&self.tabs[j]);
                 if !closed.url.is_empty() {
                     self.closed.push_back((closed, j));
-                    if self.closed.len() > 25 {
+                    if self.closed.len() > CLOSED_LIMIT {
                         self.closed.pop_front();
                     }
                 }
@@ -1663,7 +1680,7 @@ impl Browser {
                     self.notify("Добавлено в закладки")
                 }
                 self.link_search.invalidate(1);
-                if write_json("bookmarks.json", &self.marks).is_err() {
+                if self.recovery.save_marks(&self.marks).is_err() {
                     self.notify("Ошибка записи закладок")
                 }
             }
@@ -2276,13 +2293,9 @@ fn main() {
             wide("Найти на странице...").as_ptr() as isize,
         );
         let (vault, vault_error) = passwords::load_vault(&path());
-        let marks = std::fs::read(path().join("bookmarks.json"))
-            .ok()
-            .and_then(|d| serde_json::from_slice(&d).ok())
-            .unwrap_or_default();
-        let mut profile = Profile::load();
+        let (recovery, mut profile, marks) = Recovery::open(path(), active_ctx.guest);
         let budget=limits::Budget::apply(&mut profile.prefs);
-        let (mut tabs, active) = profile.restore();
+        let (mut tabs, active) = recovery.restore(&mut profile);
         let next = tabs.iter().map(|t| t.id).max().unwrap_or(1);
         for t in &mut tabs {
             if t.url.is_empty() {
@@ -2336,11 +2349,12 @@ fn main() {
             find: find::State::new(find_edit),
             extensions: extensions::Manager::load(&path()),
             profiles: profiles::Manager::new(active_ctx),
+            recovery,
             updater: updater::Manager::load(&profiles::active_root()),
             shield: shield::Engine::new(profile.prefs.shield.clone()),
             prefs: profile.prefs,
             dirty: false,
-            closed: VecDeque::new(),
+            closed: profile.closed,
             downloads: vec![],
             download_threads: dl_threads,
             drag: None,
@@ -2357,6 +2371,11 @@ fn main() {
         b.dirty = false;
         b.theme();
         b.update_window_title();
+        if std::env::args().any(|s| s == "--update-reverted") {
+            b.notify("Обновление не удалось. Возвращена предыдущая версия");
+        } else if let Some(message) = b.recovery.notice {
+            b.notify(message);
+        }
         let start_auto_update = !active_ctx.guest && b.prefs.auto_update;
         APP.with(|a| *a.borrow_mut() = Some(b));
         ShowWindow(h, SW_SHOWMAXIMIZED);
@@ -2450,7 +2469,12 @@ fn main() {
             }
         }
         let mut b = APP.with(|a| a.borrow_mut().take()).unwrap();
+        b.recovery.force_backup();
+        b.dirty = true;
         b.save();
+        if !b.dirty {
+            b.recovery.clean_exit();
+        }
         passwords::maybe_clear_clipboard(h, &mut b.passwords.clipboard_seq);
         let font = b.font;
         drop(b);

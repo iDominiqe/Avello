@@ -246,7 +246,10 @@ impl Browser {
             }
             40 => {self.theme_gallery();return;}
             0 => self.act(A::Theme),
-            1 => p.restore = !p.restore,
+            1 => {
+                p.restore = !p.restore;
+                self.recovery.force_backup();
+            }
             2 => p.engine = (p.engine + 1) % ENGINES.len(),
             3 => {
                 p.zoom = match p.zoom {
@@ -275,9 +278,16 @@ impl Browser {
             }
             7 => {
                 p.history = !p.history;
+                self.closed.clear();
+                self.recovery.force_backup();
             }
             8 => unsafe {
-                if MessageBoxW(self.h,wide("Удалить список посещений Avello Native? Закладки и данные сайтов сохранятся.").as_ptr(),wide("История").as_ptr(),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES{self.history.clear();self.link_search.invalidate(2);}
+                if MessageBoxW(self.h,wide("Очистить историю и список закрытых вкладок? Закладки и данные сайтов сохранятся.").as_ptr(),wide("История").as_ptr(),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES{
+                    self.history.clear();
+                    self.closed.clear();
+                    self.recovery.clear_history();
+                    self.link_search.invalidate(2);
+                }
             },
             9 => {
                 let old = self.active_colors();

@@ -3,6 +3,60 @@ use std::collections::HashMap;
 use windows::core::Interface;
 use windows_sys::Win32::System::{ProcessStatus::*, Threading::*};
 
+#[derive(Default)]
+pub struct Health {
+    loading_since: Option<Instant>,
+    stalled: Option<Instant>,
+}
+
+impl Health {
+    pub fn loading(&mut self, active: bool) {
+        self.loading_since = active.then(Instant::now);
+        self.stalled = None;
+    }
+
+    pub fn responded(&mut self, epoch: Instant) -> bool {
+        if self.stalled != Some(epoch) {
+            return false;
+        }
+        self.stalled = None;
+        true
+    }
+
+    pub fn warning(&self) -> Option<&'static str> {
+        if self.stalled.is_some() {
+            Some("Не отвечает · выберите вкладку и нажмите F5")
+        } else if self.loading_since.is_some_and(|t| t.elapsed().as_secs() >= 30) {
+            Some("Долгая загрузка · более 30 секунд")
+        } else {
+            None
+        }
+    }
+}
+
+impl Browser {
+    // WebView2 reports unresponsive renderers. Only then queue one asynchronous
+    // round trip, so normal browsing never requires periodic script probes.
+    pub fn check_stalled_renderer(&mut self, id: u64) {
+        let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) else { return };
+        let Some(view) = &t.web else { return };
+        if t.asleep || t.pending || t.health.stalled.is_some() {
+            return;
+        }
+        let hwnd = self.h as usize;
+        let epoch = Instant::now();
+        t.health.stalled = Some(epoch);
+        let _ = view.evaluate_script_with_callback("1", move |value| {
+            if value == "1" {
+                send(hwnd as HWND, Event::RendererResponsive(id, epoch));
+            }
+        });
+        if self.current().id == id || self.split.is_some_and(|p| p.has(id)) {
+            self.notify("Страница не отвечает · подождите или нажмите F5");
+        }
+    }
+}
+
 pub fn trim_working_set() {
     unsafe {
         let proc = GetCurrentProcess();
@@ -145,7 +199,7 @@ impl Tab {
         unsafe { core.IsDocumentPlayingAudio(&mut playing).is_ok() && !playing.as_bool() }
     }
     pub fn suspend(&mut self, h: HWND) -> bool {
-        if self.capture || self.pending || self.asleep || self.busy || self.pinned || !self.silent()
+        if self.capture || self.pending || self.asleep || self.busy || self.health.stalled.is_some() || self.pinned || !self.silent()
         {
             return false;
         }
@@ -174,7 +228,9 @@ impl Tab {
         unsafe { core.IsSuspended(&mut value).is_ok() && value.as_bool() }
     }
     pub fn state(&self, active: bool) -> &'static str {
-        if active {
+        if let Some(warning) = self.health.warning() {
+            warning
+        } else if active {
             "Активна"
         } else if self.url.is_empty() {
             "Стартовая"
@@ -211,7 +267,9 @@ impl Tab {
         saving_mode: bool,
         download_running: bool,
     ) -> &'static str {
-        if active {
+        if let Some(warning) = self.health.warning() {
+            warning
+        } else if active {
             "Выбрана · не усыпляется"
         } else if visible_in_split {
             "Отображается рядом"
@@ -328,6 +386,7 @@ impl Browser {
                 || t.capture
                 || t.web.is_none()
                 || t.busy
+                || t.health.stalled.is_some()
                 || t.pinned
                 || t.pending
                 || self.prefs.protected(&t.url)
@@ -395,6 +454,7 @@ impl Browser {
             || t.capture
             || t.pinned
             || t.busy
+            || t.health.stalled.is_some()
             || t.pending
             || !t.silent()
             || self.downloads.iter().any(|d| d.running)
@@ -489,6 +549,24 @@ mod tests {
             tab.sleep_reason(false, false, false, true, false),
             "В фоне · ждёт таймер сна"
         );
+    }
+
+    #[test]
+    fn renderer_warning_is_distinct_from_a_slow_load_and_ignores_late_replies() {
+        let mut h = Health::default();
+        h.loading(true);
+        assert!(h.warning().is_none());
+        let old = Instant::now() - std::time::Duration::from_secs(45);
+        h.loading_since = Some(old);
+        assert!(h.warning().unwrap().starts_with("Долгая"));
+        let latest = Instant::now();
+        h.stalled = Some(latest);
+        assert!(!h.responded(old));
+        assert!(h.warning().unwrap().starts_with("Не отвечает"));
+        assert!(h.responded(latest));
+        assert!(!h.responded(latest));
+        h.loading(false);
+        assert!(h.warning().is_none());
     }
 
     #[test]

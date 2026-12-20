@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.12.0 · Stability and recovery
+
+- Added per-profile recovery copies of settings, tabs, history and bookmarks. Startup checks file structure and values and can recover valid fields when a backup is unavailable.
+- Added a startup crash guard and persistent Ctrl+Shift+T history for regular profiles with history and session restore enabled.
+- Task Manager distinguishes a slow load from an unresponsive renderer. A stalled page stays open for the user to decide when to reload.
+- The installer and in-app updater keep the previous browser binaries for manual rollback. The updater also handles launch failures and early crashes. The WebView2 test waits for each script callback separately from navigation events.
+
 ## 1.11.0 · Avello Shield 2.0
 
 - Added a per-page in-memory log of the last 64 blocked requests and windows. Entries show the time, domain, resource type and reason.

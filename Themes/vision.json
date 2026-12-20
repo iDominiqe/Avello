@@ -1,0 +1,23 @@
+{
+  "name": "Avello Vision",
+  "image": "vision.jpg",
+  "palette": 0,
+  "accent": 2,
+  "dim": 9,
+  "style": {
+    "layout": "glass",
+    "font": "rounded",
+    "radius": 17,
+    "depth": 21,
+    "search_width": 638,
+    "clock_size": 92,
+    "colors": {
+      "window": 1382445,
+      "field": 2567753,
+      "text": 16185599,
+      "secondary": 12765670,
+      "hover": 3687266,
+      "accent": 11135743
+    }
+  }
+}

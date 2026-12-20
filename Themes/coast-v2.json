@@ -1,0 +1,23 @@
+{
+  "name": "Аниме · Поезд у моря",
+  "image": "coast.jpg",
+  "palette": 0,
+  "accent": 5,
+  "dim": 12,
+  "style": {
+    "layout": "classic",
+    "font": "rounded",
+    "radius": 22,
+    "depth": 18,
+    "search_width": 560,
+    "clock_size": 78,
+    "colors": {
+      "window": 1386818,
+      "field": 2377065,
+      "text": 16382719,
+      "secondary": 13298943,
+      "hover": 3297908,
+      "accent": 16764636
+    }
+  }
+}

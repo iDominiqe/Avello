@@ -1,0 +1,23 @@
+{
+  "name": "Киберпанк · Вольт",
+  "image": "cyber-dark.jpg",
+  "palette": 7,
+  "accent": 6,
+  "dim": 0,
+  "style": {
+    "layout": "arcade",
+    "font": "mono",
+    "radius": 4,
+    "depth": 8,
+    "search_width": 640,
+    "clock_size": 82,
+    "colors": {
+      "window": 526603,
+      "field": 1579292,
+      "text": 16185076,
+      "secondary": 11777723,
+      "hover": 2961460,
+      "accent": 16054820
+    }
+  }
+}

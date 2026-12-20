@@ -1,0 +1,23 @@
+{
+  "name": "Киберпанк · Арктика",
+  "image": "cyber-light.jpg",
+  "palette": 6,
+  "accent": 6,
+  "dim": 0,
+  "style": {
+    "layout": "arcade",
+    "font": "mono",
+    "radius": 4,
+    "depth": 8,
+    "search_width": 640,
+    "clock_size": 82,
+    "colors": {
+      "window": 15132649,
+      "field": 16777215,
+      "text": 1118742,
+      "secondary": 4672597,
+      "hover": 13817562,
+      "accent": 11415556
+    }
+  }
+}

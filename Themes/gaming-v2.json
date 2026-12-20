@@ -1,0 +1,23 @@
+{
+  "name": "Игры · Неон",
+  "image": "",
+  "palette": 2,
+  "accent": 1,
+  "dim": 0,
+  "style": {
+    "layout": "classic",
+    "font": "mono",
+    "radius": 3,
+    "depth": 6,
+    "search_width": 620,
+    "clock_size": 82,
+    "colors": {
+      "window": 1250335,
+      "field": 2171703,
+      "text": 16184824,
+      "secondary": 12631520,
+      "hover": 3617871,
+      "accent": 13479935
+    }
+  }
+}

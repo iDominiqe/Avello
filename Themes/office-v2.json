@@ -1,0 +1,23 @@
+{
+  "name": "Офис · Облако",
+  "image": "",
+  "palette": 1,
+  "accent": 2,
+  "dim": 0,
+  "style": {
+    "layout": "classic",
+    "font": "system",
+    "radius": 6,
+    "depth": 0,
+    "search_width": 672,
+    "clock_size": 68,
+    "colors": {
+      "window": 15594232,
+      "field": 16777215,
+      "text": 1384507,
+      "secondary": 4741748,
+      "hover": 14082543,
+      "accent": 1398678
+    }
+  }
+}

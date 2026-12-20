@@ -1,0 +1,23 @@
+{
+  "name": "Аниме · Комната",
+  "image": "room.jpg",
+  "palette": 1,
+  "accent": 5,
+  "dim": 0,
+  "style": {
+    "layout": "sakura",
+    "font": "rounded",
+    "radius": 9,
+    "depth": 14,
+    "search_width": 582,
+    "clock_size": 80,
+    "colors": {
+      "window": 16116479,
+      "field": 16775935,
+      "text": 4270177,
+      "secondary": 7361417,
+      "hover": 16371689,
+      "accent": 11740792
+    }
+  }
+}

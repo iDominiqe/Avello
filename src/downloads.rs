@@ -5,6 +5,24 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use windows_sys::Win32::Networking::WinHttp::*;
+use std::os::windows::fs::MetadataExt;
+use std::time::Duration;
+mod manager;
+#[cfg(test)]
+#[path = "downloads/tests.rs"]
+mod transfer_tests;
+mod history;
+pub use manager::{category,rate_label,Control,Manager,PARALLEL,RATES,STATES,TYPES};
+
+pub fn eta(total:u64, got:u64, rate:u64) -> Option<String> {
+    if rate == 0 || total <= got { return None; }
+    let secs = (total - got).div_ceil(rate);
+    Some(match secs {
+        0..=59 => format!("{secs} с"),
+        60..=3599 => format!("{} мин {} с", secs/60, secs%60),
+        _ => format!("{} ч {} мин",secs/3600,secs/60%60),
+    })
+}
 
 pub const MIN_MULTI_SIZE: u64 = 2 * 1024 * 1024;
 
@@ -13,6 +31,43 @@ const STATE_PAUSED: u8 = 1;
 const STATE_COMPLETED: u8 = 2;
 const STATE_FAILED: u8 = 3;
 const STATE_CANCELLED: u8 = 4;
+const STATE_FINISHING: u8 = 5;
+
+// A single bucket is shared by every range worker in the profile.
+pub struct Limiter {
+    rate: AtomicUsize,
+    bucket: Mutex<(Instant, f64)>,
+}
+impl Limiter {
+    pub fn new(kib: usize) -> Arc<Self> {
+        Arc::new(Self {
+            rate: AtomicUsize::new(kib * 1024),
+            bucket: Mutex::new((Instant::now(), 0.0)),
+        })
+    }
+    pub fn set(&self, kib: usize) {
+        let mut bucket = self.bucket.lock().unwrap();
+        *bucket = (Instant::now(), 0.0);
+        self.rate.store(kib * 1024, Ordering::Relaxed);
+    }
+    fn consume(&self, bytes: u32, state: &AtomicU8) -> bool {
+        let mut need = f64::from(bytes);
+        while state.load(Ordering::Relaxed) == STATE_RUNNING {
+            let rate = self.rate.load(Ordering::Relaxed) as f64;
+            if rate == 0.0 { return true; }
+            let mut bucket = self.bucket.lock().unwrap();
+            let now = Instant::now();
+            let credit = (bucket.1 + now.duration_since(bucket.0).as_secs_f64() * rate).min(rate * 0.15);
+            let spent = credit.min(need);
+            *bucket = (now, credit - spent);
+            drop(bucket);
+            need -= spent;
+            if need <= 0.0 { return true; }
+            std::thread::sleep(Duration::from_secs_f64((need / rate).clamp(0.002, 0.025)));
+        }
+        false
+    }
+}
 
 struct WinHttpHandle(*mut core::ffi::c_void);
 impl WinHttpHandle {
@@ -28,7 +83,7 @@ impl Drop for WinHttpHandle {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct ChunkState {
     cursor: u64,
     end: u64,
@@ -43,6 +98,8 @@ pub struct Snapshot {
     pub completed: bool,
     pub progress: f32,
     pub path: PathBuf,
+    pub got: u64,
+    pub total: u64,
 }
 
 const MAX_REDIRECTS: usize = 5;
@@ -56,6 +113,8 @@ pub struct ProbeInfo {
 }
 
 pub struct Job {
+    limiter: Arc<Limiter>,
+    created: u64,
     url: String,
     cookies: String,
     validator: Option<String>,
@@ -67,8 +126,6 @@ pub struct Job {
     downloaded: AtomicU64,
     state: AtomicU8,
     active_workers: AtomicUsize,
-    started_at: Mutex<Instant>,
-    base_bytes: AtomicU64,
     final_name: Mutex<String>,
     final_path: Mutex<PathBuf>,
     err: Mutex<Option<String>>,
@@ -196,7 +253,7 @@ fn same_cookie_scope(a: &url::Url, b: &url::Url) -> bool {
 }
 
 fn validator_header(etag: Option<String>, last_modified: Option<String>) -> Option<String> {
-    etag.filter(|s| !s.trim().is_empty())
+    etag.filter(|s| !s.trim().is_empty() && !s.starts_with("W/"))
         .or_else(|| last_modified.filter(|s| !s.trim().is_empty()))
 }
 
@@ -262,6 +319,10 @@ fn open_range_request(
                 u32::MAX,
                 WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
             );
+            if let Some(tag)=expected_validator.filter(|t|!t.chars().any(char::is_control)) {
+                let hdr=wide(&format!("If-Range: {tag}\r\n"));
+                WinHttpAddRequestHeaders(req.0,hdr.as_ptr(),u32::MAX,WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+            }
             if !active_cookies.is_empty() {
                 let cookie_hdr = wide(&format!("Cookie: {active_cookies}\r\n"));
                 WinHttpAddRequestHeaders(
@@ -305,7 +366,7 @@ fn open_range_request(
                 current_url = next_url;
                 continue;
             }
-            if status == 412 {
+            if status == 412 || (status == 200 && expected_validator.is_some()) {
                 return Err("Файл на сервере изменился".into());
             }
             if status != 206 {
@@ -325,12 +386,8 @@ fn open_range_request(
                 query_header_string(req.0, WINHTTP_QUERY_ETAG),
                 query_header_string(req.0, WINHTTP_QUERY_LAST_MODIFIED),
             );
-            if let Some(exp) = expected_validator {
-                if let Some(actual) = validator.as_deref() {
-                    if actual != exp {
-                        return Err("Файл на сервере изменился".into());
-                    }
-                }
+            if expected_validator.is_some() && validator.as_deref() != expected_validator {
+                return Err("Файл на сервере изменился".into());
             }
             return Ok(OpenedRange {
                 _session: session,
@@ -362,7 +419,6 @@ pub fn probe_range(url: &str, cookies: &str) -> Option<u64> {
 }
 
 fn spawn_workers(job: Arc<Job>) {
-    let chunk_count = job.chunks.lock().unwrap().len();
     let mut to_run = Vec::new();
     {
         let chunks = job.chunks.lock().unwrap();
@@ -379,7 +435,6 @@ fn spawn_workers(job: Arc<Job>) {
     job.active_workers.store(to_run.len(), Ordering::SeqCst);
     for idx in to_run {
         let job_ref = Arc::clone(&job);
-        let _ = chunk_count;
         std::thread::spawn(move || {
             worker_loop(&job_ref, idx);
             if job_ref.active_workers.fetch_sub(1, Ordering::SeqCst) == 1 {
@@ -487,6 +542,9 @@ fn worker_loop(job: &Arc<Job>, idx: usize) {
                 }
                 break;
             }
+            if !job.limiter.consume(n, &job.state) {
+                break;
+            }
             let mut written = 0usize;
             let slice = &buf[..n as usize];
             while written < slice.len() {
@@ -509,6 +567,7 @@ fn worker_loop(job: &Arc<Job>, idx: usize) {
                 }
             }
             pos += slice.len() as u64;
+            job.chunks.lock().unwrap()[idx].cursor = pos;
             job.downloaded.fetch_add(slice.len() as u64, Ordering::Relaxed);
             retries = 0;
         }
@@ -541,7 +600,7 @@ fn worker_loop(job: &Arc<Job>, idx: usize) {
 fn finalize_job(job: &Arc<Job>) {
     let st = job.state.load(Ordering::SeqCst);
     if st == STATE_CANCELLED {
-        let _ = fs::remove_file(&job.part_path);
+        if job.valid_part() { let _ = fs::remove_file(&job.part_path); }
         return;
     }
     if st != STATE_RUNNING {
@@ -560,10 +619,16 @@ fn finalize_job(job: &Arc<Job>) {
         );
         return;
     }
+    if job.state.compare_exchange(STATE_RUNNING, STATE_FINISHING, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        return;
+    }
     let final_dest = unique_dest_path(&job.dest);
-    if let Err(e) = fs::rename(&job.part_path, &final_dest) {
+    // Windows MoveFileW fails if another download won the filename race.
+    #[link(name="kernel32")]
+    extern "system" { fn MoveFileW(existing: *const u16, new_name: *const u16) -> i32; }
+    if unsafe { MoveFileW(wide(&job.part_path.to_string_lossy()).as_ptr(), wide(&final_dest.to_string_lossy()).as_ptr()) } == 0 {
+        let e = std::io::Error::last_os_error();
         *job.err.lock().unwrap() = Some(format!("Не удалось сохранить файл: {e}"));
-        let _ = fs::remove_file(&job.part_path);
         job.state.store(STATE_FAILED, Ordering::SeqCst);
         return;
     }
@@ -577,12 +642,15 @@ fn finalize_job(job: &Arc<Job>) {
 static PART_SEQ: OnceLock<AtomicU64> = OnceLock::new();
 
 impl Job {
+    #[cfg(test)]
     pub fn start_from_probe(
         info: ProbeInfo,
         dest: PathBuf,
         threads: usize,
     ) -> Result<Arc<Self>, String> {
-        Self::start_with_validator(info.final_url, info.cookies, info.validator, dest, info.total, threads)
+        let job = Self::prepare(info, dest, threads, Limiter::new(0))?;
+        job.resume()?;
+        Ok(job)
     }
 
     #[cfg(test)]
@@ -593,17 +661,16 @@ impl Job {
         total: u64,
         threads: usize,
     ) -> Result<Arc<Self>, String> {
-        Self::start_with_validator(url, cookies, None, dest, total, threads)
+        Self::start_from_probe(ProbeInfo {final_url:url, cookies, validator:None,total}, dest, threads)
     }
 
-    fn start_with_validator(
-        url: String,
-        cookies: String,
-        validator: Option<String>,
+    pub fn prepare(
+        info: ProbeInfo,
         dest: PathBuf,
-        total: u64,
         threads: usize,
+        limiter: Arc<Limiter>,
     ) -> Result<Arc<Self>, String> {
+        let ProbeInfo { final_url:url, cookies, validator, total } = info;
         if total == 0 {
             return Err("Нулевой размер файла".into());
         }
@@ -628,13 +695,23 @@ impl Job {
             .join(part_name);
 
         let file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .write(true)
             .open(&part_path)
             .map_err(|e| format!("Ошибка создания временного файла: {e}"))?;
-        file.set_len(total)
-            .map_err(|e| format!("Недостаточно места на диске: {e}"))?;
+        if let Err(e) = file.set_len(total) {
+            drop(file);
+            let _ = fs::remove_file(&part_path);
+            return Err(format!("Недостаточно места на диске: {e}"));
+        }
+        let created = match file.metadata() {
+            Ok(meta) => meta.creation_time(),
+            Err(e) => {
+                drop(file);
+                let _ = fs::remove_file(&part_path);
+                return Err(e.to_string());
+            }
+        };
         drop(file);
 
         let mut chunks = Vec::with_capacity(threads);
@@ -659,6 +736,8 @@ impl Job {
 
         let dest_init = dest.clone();
         let job = Arc::new(Self {
+            limiter,
+            created,
             url,
             cookies,
             validator,
@@ -668,15 +747,12 @@ impl Job {
             threads,
             chunks: Mutex::new(chunks),
             downloaded: AtomicU64::new(0),
-            state: AtomicU8::new(STATE_RUNNING),
+            state: AtomicU8::new(STATE_PAUSED),
             active_workers: AtomicUsize::new(0),
-            started_at: Mutex::new(Instant::now()),
-            base_bytes: AtomicU64::new(0),
             final_name: Mutex::new(name),
             final_path: Mutex::new(dest_init),
             err: Mutex::new(None),
         });
-        spawn_workers(Arc::clone(&job));
         Ok(job)
     }
 
@@ -690,32 +766,45 @@ impl Job {
     }
 
     pub fn resume(self: &Arc<Self>) -> Result<(), String> {
-        if self.state.load(Ordering::SeqCst) != STATE_PAUSED {
+        if !matches!(self.state.load(Ordering::SeqCst), STATE_PAUSED | STATE_FAILED) {
             return Err("Возобновление недоступно".into());
-        }
-        // Wait briefly if previous paused workers are still unwinding
-        for _ in 0..20 {
-            if self.active_workers.load(Ordering::SeqCst) == 0 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(25));
         }
         if self.active_workers.load(Ordering::SeqCst) != 0 {
             return Err("Потоки ещё останавливаются".into());
         }
-        self.base_bytes
-            .store(self.downloaded.load(Ordering::Relaxed), Ordering::Relaxed);
-        *self.started_at.lock().unwrap() = Instant::now();
+        if !self.valid_part() {
+            return Err("Частичный файл отсутствует или заменён".into());
+        }
+        *self.err.lock().unwrap() = None;
         self.state.store(STATE_RUNNING, Ordering::SeqCst);
         spawn_workers(Arc::clone(self));
         Ok(())
     }
 
     pub fn cancel(&self) {
-        let prev = self.state.swap(STATE_CANCELLED, Ordering::SeqCst);
-        if prev != STATE_RUNNING || self.active_workers.load(Ordering::SeqCst) == 0 {
+        if self.state.try_update(Ordering::SeqCst, Ordering::SeqCst, |s| {
+            matches!(s,STATE_RUNNING | STATE_PAUSED | STATE_FAILED).then_some(STATE_CANCELLED)
+        }).is_err() { return; }
+        // Rust opens files with FILE_SHARE_DELETE. Mark cancelled data for
+        // removal even if the browser exits before a blocked worker returns.
+        if self.valid_part() {
             let _ = fs::remove_file(&self.part_path);
         }
+    }
+
+    fn valid_part(&self) -> bool {
+        self.part_path.symlink_metadata().is_ok_and(|m|
+            m.is_file() && m.len() == self.total && m.creation_time() == self.created
+                && m.file_attributes() & 0x400 == 0)
+    }
+
+    pub fn segments(&self)->Vec<f32> {
+        let mut start=0;
+        self.chunks.lock().unwrap().iter().map(|c|{
+            let fraction=(c.cursor-start) as f32/(c.end+1-start) as f32;
+            start=c.end+1;
+            fraction
+        }).collect()
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -732,25 +821,13 @@ impl Job {
             0
         };
         let name = self.final_name.lock().unwrap().clone();
-        let running = st == STATE_RUNNING;
-        let resumable = st == STATE_PAUSED;
+        let running = matches!(st, STATE_RUNNING | STATE_FINISHING);
+        let resumable = matches!(st, STATE_PAUSED | STATE_FAILED);
         let status = match st {
             STATE_RUNNING => {
-                let elapsed = self.started_at.lock().unwrap().elapsed().as_secs_f64();
-                let delta = got.saturating_sub(self.base_bytes.load(Ordering::Relaxed));
-                let speed = if elapsed > 0.25 && delta > 0 {
-                    let mbps = (delta as f64 / 1_048_576.0) / elapsed;
-                    format!(" · {mbps:.1} МБ/с")
-                } else {
-                    String::new()
-                };
-                format!(
-                    "{pct}% · {} / {}{speed} · {} пот.",
-                    format_size(got),
-                    format_size(self.total),
-                    self.threads
-                )
+                format!("{pct}% · {} / {} · {} пот.",format_size(got),format_size(self.total),self.threads)
             }
+            STATE_FINISHING => "Сохранение файла…".into(),
             STATE_COMPLETED => format!("Готово · {} · {} пот.", format_size(self.total), self.threads),
             STATE_PAUSED => format!("Пауза · {pct}% · {} пот.", self.threads),
             STATE_CANCELLED => "Отменено".into(),
@@ -762,6 +839,8 @@ impl Job {
                 .unwrap_or_else(|| "Прервано".into()),
         };
         Snapshot {
+            got,
+            total: self.total,
             name,
             status,
             running,

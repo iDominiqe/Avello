@@ -205,6 +205,9 @@ pub fn attach(view: &WebView, h: HWND, id: u64, threads: Arc<AtomicUsize>) {
                             String::new()
                         };
                         let _ = op.TotalBytesToReceive(&mut total);
+                        if !dest_str.is_empty() {
+                            let _ = args.SetHandled(true);
+                        }
 
                         if tcount > 1
                             && allowed(&url)
@@ -404,9 +407,17 @@ fn display_sizes() {
 pub enum DownloadKind {
     WebView(ICoreWebView2DownloadOperation),
     Multi(Arc<downloads::Job>),
+    Past,
 }
 
+static TRANSFER_SEQ: AtomicUsize = AtomicUsize::new(1);
+
 pub struct Download {
+    pub id: usize,
+    pub queued: Option<u64>,
+    pub got: u64,
+    pub total: u64,
+    sample: (Instant, u64, f64),
     pub kind: DownloadKind,
     pub name: String,
     pub status: String,
@@ -417,16 +428,28 @@ pub struct Download {
     pub path: PathBuf,
 }
 impl Download {
+    pub fn past(path: PathBuf, status: String, completed: bool) -> Self {
+        Self {
+            id: TRANSFER_SEQ.fetch_add(1, Ordering::Relaxed),
+            queued: None,
+            got: 0,
+            total: 0,
+            sample: (Instant::now(), 0, 0.0),
+            name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            path,
+            status,
+            completed,
+            kind: DownloadKind::Past,
+            running: false,
+            resumable: false,
+            progress: if completed { 1.0 } else { 0.0 },
+        }
+    }
     pub fn new(op: ICoreWebView2DownloadOperation) -> Self {
         let mut d = Self {
             kind: DownloadKind::WebView(op),
             name: "Загрузка".into(),
-            status: String::new(),
-            running: true,
-            resumable: false,
-            completed: false,
-            progress: 0.0,
-            path: PathBuf::new(),
+            ..Self::past(PathBuf::new(),String::new(),false)
         };
         d.refresh();
         d
@@ -435,6 +458,11 @@ impl Download {
         let snap = job.snapshot();
         Self {
             kind: DownloadKind::Multi(job),
+            sample: (Instant::now(),snap.got,0.0),
+            got: snap.got,
+            total: snap.total,
+            id: TRANSFER_SEQ.fetch_add(1, Ordering::Relaxed),
+            queued: None,
             name: snap.name,
             status: snap.status,
             running: snap.running,
@@ -444,10 +472,15 @@ impl Download {
             path: snap.path,
         }
     }
+    pub fn speed(&self)->u64 { if self.running { self.sample.2 as u64 } else { 0 } }
+
     pub fn refresh(&mut self) {
         match &self.kind {
+            DownloadKind::Past => return,
             DownloadKind::Multi(job) => {
                 let snap = job.snapshot();
+                self.got = snap.got;
+                self.total = snap.total;
                 self.name = snap.name;
                 self.status = snap.status;
                 self.running = snap.running;
@@ -476,7 +509,9 @@ impl Download {
                 self.running = state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
                 self.completed = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
                 self.resumable = can_resume.as_bool() && !self.running;
-                self.progress = if self.running && total > 0 {
+                self.got = got.max(0) as u64;
+                self.total = total.max(0) as u64;
+                self.progress = if !self.completed && total > 0 {
                     (got as f64 / total as f64).clamp(0.0, 1.0) as f32
                 } else if self.completed {
                     1.0
@@ -495,6 +530,31 @@ impl Download {
                     "Прервано".into()
                 };
             },
+        }
+        if self.completed || (!self.running && !self.resumable) {
+            self.queued = None;
+            self.kind = DownloadKind::Past;
+        }
+        if self.queued.is_some() && !self.running {
+            self.status = format!("В очереди · {}", downloads::format_size(self.total));
+        }
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.sample.0).as_secs_f64();
+        if !self.running {
+            self.sample = (now,self.got,0.0);
+        } else {
+            if elapsed >= 0.5 {
+                let speed = self.got.saturating_sub(self.sample.1) as f64 / elapsed;
+                let smooth = if self.sample.2 == 0.0 || speed == 0.0 { speed } else { speed * 0.45 + self.sample.2 * 0.55 };
+                self.sample = (now, self.got, smooth);
+            }
+            let speed = self.sample.2 as u64;
+            if speed > 0 {
+                self.status.push_str(&format!(" · {}/с", downloads::format_size(speed)));
+                if let Some(eta) = downloads::eta(self.total,self.got,speed) {
+                    self.status.push_str(&format!(" · осталось {eta}"));
+                }
+            }
         }
     }
 }

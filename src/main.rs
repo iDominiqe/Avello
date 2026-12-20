@@ -199,6 +199,8 @@ enum A {
     Protect(usize),
     Option(usize),
     Download(usize, u8),
+    Downloads(downloads::Control),
+    DownloadPopup,
     Mute(usize),
     Find(u8),
     TrimRam,
@@ -427,6 +429,7 @@ struct Browser {
     dirty: bool,
     closed: VecDeque<(Saved, usize)>,
     downloads: Vec<web::Download>,
+    transfers: downloads::Manager,
     download_threads: Arc<AtomicUsize>,
     drag: Option<usize>,
     history: Links,
@@ -506,7 +509,7 @@ impl Browser {
         }
     }
     fn layout(&mut self, force: bool) {
-        if !self.popup.list.is_empty() {
+        if self.popup.downloads || !self.popup.list.is_empty() {
             self.hide_popup();
         }
         unsafe {
@@ -552,15 +555,15 @@ impl Browser {
             } else {R(
                 self.px(166),
                 self.px(48),
-                (r.right - self.px(336)).max(40),
+                (r.right - self.px(366)).max(40),
                 self.px(18),
             )};
-            let search_rect = R(
-                self.px(geo.content.0 + 104),
-                self.px(geo.content.1 + 56),
-                self.px((geo.content.2 - 126).max(40)),
-                self.px(22),
-            );
+            let search_rect = if self.internal_page==pages::DOWNLOADS {
+                R(self.px(geo.content.0+geo.content.2-187),self.px(geo.content.1+66),self.px(160),self.px(20))
+            } else {
+                R(self.px(geo.content.0+104),self.px(geo.content.1+56),
+                  self.px((geo.content.2-126).max(40)),self.px(22))
+            };
             let fw = 340.min(geo.page.2);
             let fx = geo.page.0 + geo.page.2 - fw;
             let fy = geo.page.1 - 36;
@@ -570,7 +573,7 @@ impl Browser {
                 self.px((fw - 178).max(40)),
                 self.px(18),
             );
-            let search_shown = matches!(self.internal_page,1|2|5|8);
+            let search_shown = matches!(self.internal_page,1|2|4|5|8);
             let find_shown = self.has_find_bar();
             let place_child =
                 |slot: &mut Option<(bool, R)>, hwnd: HWND, shown: bool, rect: R| {
@@ -1024,6 +1027,7 @@ impl Browser {
                     let n = GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32);
                     let input=String::from_utf16_lossy(&buf[..n.max(0) as usize]);
                     match self.internal_page {
+                        4=>self.transfers.query=input,
                         5=>self.settings_query=input,
                         8=>self.passwords.query=input,
                         1|2=>self.link_search.set_query(self.internal_page,input),
@@ -1143,8 +1147,7 @@ impl Browser {
             }
             Event::DropTab(i, j) => reorder(&mut self.tabs, &mut self.active, i, j),
             Event::Download(op) => {
-                self.downloads.insert(0, web::Download::new(op));
-                self.notify("Загрузка начата   ·   Ctrl + J");
+                self.add_download(web::Download::new(op));
             }
             Event::DownloadProbe => {
                 for res in web::take_probe_results() {
@@ -1152,26 +1155,25 @@ impl Browser {
                         continue;
                     };
                     if let Some(info) = res.probe {
-                        if let Ok(job) = downloads::Job::start_from_probe(
+                        if let Ok(job) = downloads::Job::prepare(
                             info,
                             pending.dest,
                             res.threads,
+                            self.transfers.limiter.clone(),
                         ) {
                             unsafe {
                                 let _ = pending.args.SetCancel(true);
                                 let _ = pending.args.SetHandled(true);
                                 let _ = pending.deferral.Complete();
                             }
-                            self.downloads.insert(0, web::Download::multi(job));
-                            self.notify(&format!("Загрузка в {} пот.   ·   Ctrl + J", res.threads));
+                            self.add_download(web::Download::multi(job));
                             continue;
                         }
                     }
                     unsafe {
                         let _ = pending.deferral.Complete();
                     }
-                    self.downloads.insert(0, web::Download::new(pending.op));
-                    self.notify("Загрузка начата   ·   Ctrl + J");
+                    self.add_download(web::Download::new(pending.op));
                 }
             }
             Event::Favicon(id) => {
@@ -1228,7 +1230,7 @@ impl Browser {
                 return;
             }
             Event::Blur => {
-                self.hide_popup();
+                if !self.popup.downloads {self.hide_popup();}
                 if unsafe { GetFocus() } != self.edit {
                     if std::mem::take(&mut self.home_input){self.layout(true);}
                     self.address();
@@ -1239,7 +1241,7 @@ impl Browser {
                     0 => return,
                     1|2 => self.link_rows().len(),
                     3 => self.tabs.len(),
-                    4 => self.downloads.len(),
+                    4 => self.download_rows().len(),
                     5 => self.settings_rows().len(),
                     6 => self.tabs.len() + 4,
                     7 => self.shield_rows().len(),
@@ -1249,7 +1251,7 @@ impl Browser {
                     11 => self.update_rows().len(),
                     _ => self.items().len(),
                 };
-                let header = if matches!(self.internal_page,1|2|5|8) { 98 } else { 58 };
+                let header = if self.internal_page==pages::DOWNLOADS { 186 } else if matches!(self.internal_page,1|2|5|8) { 98 } else { 58 };
                 let limit =
                     len.saturating_sub(((self.geometry().content.3 - header) / self.row_height()).max(1) as usize);
                 if self.scroll.wheel(lines, limit, self.prefs.motion) {
@@ -1327,17 +1329,7 @@ impl Browser {
                     self.scene = vec![];
                 }
                 self.save();
-                let mut changed = false;
-                for d in &mut self.downloads {
-                    if d.running || d.resumable {
-                        let was = d.status.clone();
-                        d.refresh();
-                        changed |= was != d.status;
-                    }
-                }
-                if changed && self.internal_page == 4 {
-                    self.redraw()
-                }
+                self.tick_downloads();
                 let mut st = SYSTEMTIME::default();
                 unsafe {
                     GetLocalTime(&mut st);
@@ -1430,6 +1422,10 @@ impl Browser {
     fn act(&mut self, a: A) {
         self.settings_cache = None;
         self.clear_preview();
+        if a==A::DownloadPopup {
+            if self.popup.downloads {self.hide_popup();} else {self.show_download_popup();}
+            return;
+        }
         if let A::Tip(key, index) = a {
             self.tip_key(key, index);
             return;
@@ -1462,6 +1458,7 @@ impl Browser {
             A::CopyClean(j)=>self.copy_clean(j),
             A::Menu(tab) => self.menu(tab),
             A::Download(j, op) => self.download_action(j, op),
+            A::Downloads(control) => self.download_control(control),
             A::Mute(j) => {
                 let idx = if j == usize::MAX { i } else { j };
                 if let Some(t) = self.tabs.get_mut(idx) {
@@ -1478,7 +1475,7 @@ impl Browser {
                     }
                 }
             }
-            A::Find(3) if matches!(self.internal_page,1|2|5|8)=> unsafe{
+            A::Find(3) if matches!(self.internal_page,1|2|4|5|8)=> unsafe{
                 SetFocus(self.passwords.search_edit);
                 SendMessageW(self.passwords.search_edit,EM_SETSEL,0,-1);
             },
@@ -2303,6 +2300,7 @@ fn main() {
             }
         }
         let dl_threads = Arc::new(AtomicUsize::new(profile.prefs.valid_threads()));
+        let (transfers,downloads)=downloads::Manager::new(&profile.prefs,active_ctx.guest);
         let mut b = Browser {
             first_frame: None,
             split:None,
@@ -2355,7 +2353,8 @@ fn main() {
             prefs: profile.prefs,
             dirty: false,
             closed: profile.closed,
-            downloads: vec![],
+            downloads,
+            transfers,
             download_threads: dl_threads,
             drag: None,
             history: profile.history,
@@ -2444,6 +2443,7 @@ fn main() {
                                 .is_some_and(|b| !b.popup.list.is_empty())
                         });
                     action = match msg.wParam {
+                        27 if APP.with(|a|a.borrow().as_ref().is_some_and(|b|b.popup.downloads))=>A::DownloadPopup,
                         38 | 40 | 27 if tips => A::Tip(msg.wParam as u32, None),
                         9 if tips && GetKeyState(VK_CONTROL as i32) >= 0 => A::Tip(9, None),
                         46 if tips && GetKeyState(VK_SHIFT as i32) < 0 => A::Tip(46, None),
@@ -2469,6 +2469,7 @@ fn main() {
             }
         }
         let mut b = APP.with(|a| a.borrow_mut().take()).unwrap();
+        b.finish_downloads();
         b.recovery.force_backup();
         b.dirty = true;
         b.save();

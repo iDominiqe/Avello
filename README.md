@@ -1,4 +1,14 @@
-# Avello Native 1.12.0 · Windows x64
+# Avello Native 1.13.0 · Windows x64
+
+### Download Manager 2.0
+
+Open **Ctrl+J** for the full list, then press **Ctrl+F** to search by filename. Combine the search with file type and status filters. The toolbar arrow shows the four most recent downloads. You can pause, resume or reveal a finished file from that panel.
+
+- The graph shows combined throughput. The individual bars in a segmented download track its ranges. An ETA appears when both size and speed are known.
+- Choose 1, 2, 3, 4 or 6 simultaneous files. The default is three. Lower limits apply to new starts. Pause all and resume all include filtered items.
+- Optional rate limits from 256 KiB/s to 10 MiB/s apply to all Avello range workers combined. WebView2 handles smaller files, servers without range support and single-connection mode. WebView2 controls which operations are available for these transfers and the Avello rate limit does not apply.
+- After restarting Avello, select ▶ to resume an eligible segmented file. This requires at least 2 MiB, the original `.avpart` file, a valid cookie-independent URL, matching byte ranges and a matching ETag or Last-Modified value. Restart other interrupted downloads from the website.
+- Each regular profile stores up to 200 finished entries and its unfinished transfers in a Windows DPAPI-protected `downloads.dat` file. Guest sessions skip this file. Clearing past entries keeps downloaded files on disk. The × button cancels an active transfer or removes a finished entry from the list.
 
 ### Stability and recovery
 

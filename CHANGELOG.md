@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.13.0 · Download Manager 2.0
+
+- Added a four-item toolbar panel, filename search, file and status filters, combined speed history, per-range progress, and remaining time estimates.
+- Added a first-in, first-out queue with configurable concurrency and group controls. The optional live speed cap is shared by Avello workers. WebView2 retains control of fallback transfer rates.
+- Saved up to 200 past entries per regular profile with Windows DPAPI. Guest sessions skip persistence. Removing history keeps completed files.
+- Added manual restart recovery for eligible segmented downloads. File data is flushed before saving range offsets. Resume checks the partial file, byte ranges, total size and server validator. Completion never overwrites an existing destination.
+
+The [Prism download manager](https://github.com/FortoGraphy/prism-download-manager) inspired the progress display, queue controls and checkpoint design. Avello uses its own native Rust implementation.
+
 ## 1.12.0 · Stability and recovery
 
 - Added per-profile recovery copies of settings, tabs, history and bookmarks. Startup checks file structure and values and can recover valid fields when a backup is unavailable.

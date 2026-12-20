@@ -88,6 +88,8 @@ pub struct Prefs {
     pub auto_update: bool,
     pub target_hz: u32,
     pub download_threads: usize,
+    pub parallel_downloads: usize,
+    pub download_kib: usize,
 }
 impl Prefs {
     pub fn valid_threads(&self) -> usize {
@@ -109,6 +111,12 @@ impl Prefs {
         self.saver = self.mode.saves_memory();
         self.sleep_minutes = self.delay();
         self.download_threads = self.valid_threads();
+        if !downloads::PARALLEL.contains(&self.parallel_downloads) {
+            self.parallel_downloads = 3;
+        }
+        if !downloads::RATES.contains(&self.download_kib) {
+            self.download_kib = 0;
+        }
     }
     pub fn reset_performance(&mut self) {
         self.mode = policy::Mode::Balanced;
@@ -119,6 +127,8 @@ impl Prefs {
         self.ram_gb = 0;
         self.target_hz = 0;
         self.download_threads = 6;
+        self.parallel_downloads = 3;
+        self.download_kib = 0;
     }
 }
 impl Default for Prefs {
@@ -157,6 +167,8 @@ impl Default for Prefs {
             auto_update: true,
             target_hz: 0,
             download_threads: 6,
+            parallel_downloads: 3,
+            download_kib: 0,
         }
     }
 }
@@ -234,7 +246,7 @@ impl Profile {
 pub fn write_json(file: &str, value: &impl Serialize) -> std::io::Result<()> {
     write_atomic(&path(), file, &serde_json::to_vec(value)?)
 }
-fn write_atomic(dir: &std::path::Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(dir: &std::path::Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let dest = dir.join(file);
     let temp = dest.with_extension("tmp");
@@ -388,12 +400,16 @@ mod tests {
         modified.ram_gb = 4;
         modified.target_hz = 144;
         modified.download_threads = 8;
+        modified.parallel_downloads = 6;
+        modified.download_kib = 1024;
         modified.sleep_minutes = 30;
         modified.reset_performance();
         let defaults = Prefs::default();
         assert_eq!(modified.mode, defaults.mode);
         assert_eq!(modified.saver, defaults.saver);
         assert_eq!(modified.gaming, defaults.gaming);
+        assert_eq!(modified.parallel_downloads, defaults.parallel_downloads);
+        assert_eq!(modified.download_kib, defaults.download_kib);
         assert_eq!(
             (
                 modified.cpu_count,

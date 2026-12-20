@@ -17,6 +17,7 @@ pub struct Entry {
 #[derive(Default)]
 pub struct Popup {
     pub window: HWND,
+    pub downloads: bool,
     pub list: Vec<Entry>,
     pub selected: Option<usize>,
     pub hover: Option<usize>,
@@ -88,6 +89,7 @@ impl Browser {
         p.hover = None;
         p.queued = false;
         unsafe {
+            if std::mem::take(&mut p.downloads) && GetCapture()==p.window {ReleaseCapture();}
             KillTimer(self.h, 3);
             ShowWindow(p.window, SW_HIDE);
         }
@@ -110,8 +112,20 @@ impl Browser {
         }
         self.position_popup();
     }
+    pub fn show_download_popup(&mut self) {
+        self.hide_popup();
+        self.popup.downloads=true;
+        self.position_popup();
+        unsafe { SetCapture(self.popup.window); }
+    }
+    pub fn compact_height(&self)->i32 {
+        84+56*self.downloads.len().clamp(1,4) as i32
+    }
     pub fn position_popup(&mut self) {
-        let (left,top,width)=if self.home_input {
+        let download_height=self.compact_height();
+        let (left,top,width)=if self.popup.downloads {
+            (self.w-420,75,400)
+        }else if self.home_input {
             let R(x,y,w,h)=self.search_box();(x,y+h+6,w)
         }else{(132,75,self.w-208)};
         let room = ((self.hgt - top - 15) / 46).clamp(0,7) as usize;
@@ -122,12 +136,12 @@ impl Browser {
             p.selected = None
         }
         unsafe {
-            if p.list.is_empty() || width < 245 || GetFocus() != self.edit {
+            if !p.downloads && (p.list.is_empty() || width < 245 || GetFocus() != self.edit) {
                 ShowWindow(p.window, SW_HIDE);
                 return;
             }
             let hwnd = p.window;
-            let height = 12 + 46 * p.list.len() as i32;
+            let height = if p.downloads {download_height} else {12 + 46 * p.list.len() as i32};
             let w = self.px(width);
             let h = self.px(height);
             let clip = CreateRoundRectRgn(0, 0, w + 1, h + 1, self.px(26), self.px(26));
@@ -299,6 +313,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                     if let Some(b) = state.as_ref() {
                         if h == b.preview.window {
                             b.draw_preview(dc)
+                        } else if b.popup.downloads {
+                            b.draw_download_popup(dc)
                         } else {
                             b.draw_tips(dc)
                         }
@@ -308,13 +324,47 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             EndPaint(h, &ps);
             return 0;
         }
-        WM_MOUSEMOVE | WM_LBUTTONDOWN => {
+        WM_CAPTURECHANGED => {
+            APP.with(|a| {
+                if let Ok(mut state)=a.try_borrow_mut() {
+                    if let Some(b)=state.as_mut().filter(|b|b.popup.window==h && b.popup.downloads) {
+                        b.hide_popup();
+                        b.redraw();
+                    }
+                }
+            });
+        }
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
             APP.with(|a| {
                 if let Ok(mut state) = a.try_borrow_mut() {
                     if let Some(b) = state.as_mut() {
                         if h == b.preview.window {
                             return;
                         }
+                        if b.popup.downloads {
+                            let x=(l as i16 as f32 / b.scale).floor() as i32;
+                            let y=((l>>16) as i16 as f32 / b.scale).floor() as i32;
+                            let height=b.compact_height();
+                            let inside=(0..b.popup.width).contains(&x) && (0..height).contains(&y);
+                            let row=(inside && (42..height-42).contains(&y)).then(||((y-42)/56) as usize)
+                                .filter(|&i| i<b.downloads.len());
+                            if m==WM_MOUSEMOVE {
+                                if row!=b.popup.hover {b.popup.hover=row;InvalidateRect(h,null(),0);}
+                            } else {
+                                let action=if !inside || m==WM_RBUTTONDOWN || y<42 {
+                                    A::DownloadPopup
+                                } else if let Some(i)=row {
+                                    let d=&b.downloads[i];
+                                    if x<b.popup.width-52 {A::Page(pages::DOWNLOADS)}
+                                    else if d.running || d.resumable {A::Download(d.id,0)}
+                                    else if d.completed {A::Download(d.id,3)}
+                                    else {A::Page(pages::DOWNLOADS)}
+                                } else {A::Page(pages::DOWNLOADS)};
+                                send(b.h,Event::Act(action));
+                            }
+                            return;
+                        }
+                        if m==WM_RBUTTONDOWN {return;}
                         let y = ((l >> 16) as i16 as f32 / b.scale) as i32 - 6;
                         let i = (y >= 0)
                             .then_some((y / 46) as usize)

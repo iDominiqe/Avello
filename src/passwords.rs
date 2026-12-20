@@ -228,19 +228,23 @@ fn zeroize(buf: &mut [u8]) {
 }
 
 fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, ()> {
+    protect_local(plain, VAULT_ENTROPY, "AvelloVault")
+}
+
+pub(crate) fn protect_local(plain: &[u8], context: &[u8], label: &str) -> Result<Vec<u8>, ()> {
     let mut in_blob = CRYPT_INTEGER_BLOB {
         cbData: u32::try_from(plain.len()).map_err(|_| ())?,
         pbData: plain.as_ptr() as *mut u8,
     };
     let mut entropy = CRYPT_INTEGER_BLOB {
-        cbData: VAULT_ENTROPY.len() as u32,
-        pbData: VAULT_ENTROPY.as_ptr() as *mut u8,
+        cbData: context.len() as u32,
+        pbData: context.as_ptr() as *mut u8,
     };
     let mut out_blob = CRYPT_INTEGER_BLOB::default();
     unsafe {
         if CryptProtectData(
             &mut in_blob,
-            wide("AvelloVault").as_ptr(),
+            wide(label).as_ptr(),
             &mut entropy,
             null(),
             null(),
@@ -257,13 +261,17 @@ fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, ()> {
 }
 
 fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, ()> {
+    unprotect_local(cipher, VAULT_ENTROPY)
+}
+
+pub(crate) fn unprotect_local(cipher: &[u8], context: &[u8]) -> Result<Vec<u8>, ()> {
     let mut in_blob = CRYPT_INTEGER_BLOB {
         cbData: u32::try_from(cipher.len()).map_err(|_| ())?,
         pbData: cipher.as_ptr() as *mut u8,
     };
     let mut entropy = CRYPT_INTEGER_BLOB {
-        cbData: VAULT_ENTROPY.len() as u32,
-        pbData: VAULT_ENTROPY.as_ptr() as *mut u8,
+        cbData: context.len() as u32,
+        pbData: context.as_ptr() as *mut u8,
     };
     let mut out_blob = CRYPT_INTEGER_BLOB::default();
     unsafe {

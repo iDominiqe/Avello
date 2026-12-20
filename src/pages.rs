@@ -129,9 +129,10 @@ impl Browser {
         self.scroll = Default::default();
         self.offset = 0;
         self.passwords.revealed = None;
-        if matches!(page, 1 | 2 | 5 | 8) {
+        if matches!(page, 1 | 2 | 4 | 5 | 8) {
             let text = match page {
                 1 | 2 => self.link_search.query(page),
+                4 => &self.transfers.query,
                 5 => &self.settings_query,
                 _ => &self.passwords.query,
             };
@@ -140,6 +141,7 @@ impl Browser {
                 let cue = match page {
                     1 => "Поиск закладок",
                     2 => "Поиск по истории",
+                    4 => "Поиск по имени файла",
                     5 => "Поиск по всем настройкам",
                     _ => "Поиск паролей",
                 };
@@ -148,11 +150,7 @@ impl Browser {
             }
         }
         match page {
-            4 => {
-                for d in &mut self.downloads {
-                    d.refresh();
-                }
-            }
+            4 => self.tick_downloads(),
             6 => self.monitor.update(&self.tabs),
             9 if !self.extensions.synced => self.sync_extensions(),
             10 => self.refresh_profiles(),
@@ -160,7 +158,9 @@ impl Browser {
         }
     }
     pub fn row_height(&self) -> i32 {
-        if self.internal_page == 5 && self.geometry().content.3 >= 550 {
+        if self.internal_page == DOWNLOADS {
+            68
+        } else if self.internal_page == 5 && self.geometry().content.3 >= 550 {
             64
         } else {
             44

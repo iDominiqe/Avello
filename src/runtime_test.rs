@@ -6,7 +6,7 @@ use std::{
     },
     time::Duration,
 };
-fn pump(mut ready: impl FnMut() -> bool) {
+pub(crate) fn pump(mut ready: impl FnMut() -> bool) {
     let start = Instant::now();
     while !ready() {
         assert!(

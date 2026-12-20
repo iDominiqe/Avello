@@ -117,6 +117,7 @@ impl Drop for BackBuffer {
         }
     }
 }
+mod download_ui;
 #[path="cyber.rs"]
 mod cyber;
 #[path="anime.rs"]
@@ -365,6 +366,8 @@ impl Browser {
                 A::Page(7),
                 b.internal_page == 7 || b.shield.enabled(t),
             );
+            c.btn(R(w-196,43,28,28),"\u{e896}", A::DownloadPopup, b.popup.downloads || b.internal_page==pages::DOWNLOADS);
+            if b.downloads.iter().any(|d|d.running) {c.fill(R(w-175,46,6,6),3,accent);}
             c.btn(
                 R(w - 166, 43, 28, 28),
                 "\u{ea86}",
@@ -657,6 +660,10 @@ impl Browser {
                 A::Close(self.active),
                 false,
             );
+            let dl_rows=if self.internal_page==pages::DOWNLOADS {
+                self.draw_download_header(&mut c,228+extra,field);
+                self.download_rows()
+            }else{Vec::new()};
             let tabs = self.internal_page == 3;
             let settings = if self.internal_page == 5 {
                 self.settings_rows()
@@ -730,7 +737,7 @@ impl Browser {
             } else if self.internal_page == 6 {
                 4 + self.tabs.len()
             } else if self.internal_page == 4 {
-                self.downloads.len()
+                dl_rows.len()
             } else if self.internal_page == 5 {
                 settings.len()
             } else if matches!(self.internal_page, 1 | 2) {
@@ -740,10 +747,12 @@ impl Browser {
             } else {
                 self.items().len()
             };
-            if len == 0 {
+            if len==0 && self.internal_page==pages::DOWNLOADS {
+                self.draw_download_empty(&c,228+extra,field);
+            }else if len == 0 {
                 c.text(R(72, if matches!(self.internal_page,1|2|5|8){196}else{155}, 206+extra, 32), if self.internal_page==5 || matches!(self.internal_page,1|2) && !self.link_search.query(self.internal_page).trim().is_empty(){"Ничего не найдено"}else{"Здесь пока пусто"}, 14, dim, 400, false);
             }
-            let y_base = if matches!(self.internal_page,1|2|5|8) { 190 } else { 150 };
+            let y_base = if self.internal_page==pages::DOWNLOADS { 278 } else if matches!(self.internal_page,1|2|5|8) { 190 } else { 150 };
             let stride=self.row_height();
             let rows = ((h - (y_base + 8)) / stride).max(1) as usize;
             let max_offset=len.saturating_sub(rows) as f32;
@@ -1485,52 +1494,7 @@ impl Browser {
                     continue;
                 }
                 if self.internal_page == 4 {
-                    let d = &self.downloads[i];
-                    c.fill(row, 9, field);
-                    let len = if d.running || d.resumable || d.completed { 144 } else { 202 };
-                    c.text(R(74, y + 1, len + extra, 20), &d.name, 13, ink, 600, false);
-                    c.text(
-                        R(74, y + 19, len + extra, 18),
-                        &d.status,
-                        12,
-                        accent,
-                        400,
-                        false,
-                    );
-                    if d.running || d.resumable {
-                        if d.progress > 0.0 {
-                            c.fill(R(68, y + 35, 220 + extra, 3), 1, surf);
-                            let fw = ((220 + extra) as f32 * d.progress.clamp(0.0, 1.0)).round() as i32;
-                            if fw > 0 {
-                                c.fill(R(68, y + 35, fw, 3), 1, accent);
-                            }
-                        }
-                        c.btn(
-                            R(222 + extra, y + 3, 32, 32),
-                            if d.running { "\u{e769}" } else { "\u{e768}" },
-                            A::Download(i, 0),
-                            false,
-                        );
-                        c.btn(
-                            R(256 + extra, y + 3, 32, 32),
-                            "\u{e711}",
-                            A::Download(i, 1),
-                            false,
-                        );
-                    } else if d.completed {
-                        c.btn(
-                            R(222 + extra, y + 3, 32, 32),
-                            "\u{e8e5}",
-                            A::Download(i, 2),
-                            false,
-                        );
-                        c.btn(
-                            R(256 + extra, y + 3, 32, 32),
-                            "\u{e8b7}",
-                            A::Download(i, 3),
-                            false,
-                        );
-                    }
+                    self.draw_download_card(&mut c,&self.downloads[dl_rows[i]],y,228+extra,field);
                     continue;
                 }
                 if matches!(self.internal_page, 1 | 2) {

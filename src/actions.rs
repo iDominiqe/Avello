@@ -402,59 +402,6 @@ impl Browser {
         self.dirty = true;
         self.save();
     }
-    pub fn download_action(&mut self, j: usize, op: u8) {
-        let Some(d) = self.downloads.get_mut(j) else {
-            return;
-        };
-        let mut msg: Option<String> = None;
-        match op {
-            2 => {
-                if !d.completed || !web::open_download_file(self.h, &d.path) {
-                    msg = Some("Файл не найден".into());
-                }
-            }
-            3 => {
-                if d.path.as_os_str().is_empty() || !web::reveal_in_folder(self.h, &d.path) {
-                    msg = Some("Папка недоступна".into());
-                }
-            }
-            _ => {
-                let cancel = op == 1;
-                match &d.kind {
-                    web::DownloadKind::Multi(job) => {
-                        if cancel {
-                            job.cancel();
-                        } else if d.running {
-                            job.pause();
-                        } else if d.resumable {
-                            if let Err(e) = job.resume() {
-                                msg = Some(e);
-                            }
-                        }
-                        d.refresh();
-                    }
-                    web::DownloadKind::WebView(wop) => unsafe {
-                        let res = if cancel {
-                            wop.Cancel()
-                        } else if d.running {
-                            wop.Pause()
-                        } else if d.resumable {
-                            wop.Resume()
-                        } else {
-                            return;
-                        };
-                        d.refresh();
-                        if res.is_err() {
-                            msg = Some("Действие недоступно".into());
-                        }
-                    },
-                }
-            }
-        }
-        if let Some(m) = msg {
-            self.notify(&m);
-        }
-    }
     pub fn profile_mode_menu(&mut self) {
         let modes = [
             (policy::Mode::Eco, "Экономия  ·  сон до 60 с, минимум ОЗУ"),
@@ -499,6 +446,7 @@ impl Browser {
     }
     pub fn reset_performance_defaults(&mut self) {
         self.prefs.reset_performance();
+        self.transfers.limiter.set(self.prefs.download_kib);
         self.download_threads.store(
             self.prefs.download_threads,
             std::sync::atomic::Ordering::Relaxed,

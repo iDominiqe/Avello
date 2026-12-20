@@ -686,7 +686,7 @@ impl Browser {
             .sync_loading(self.h, self.prefs.motion, self.tabs[i].busy);
         self.preview.capture = (self.prefs.preview && self.internal_page==0).then(|| (self.tabs[i].id, Instant::now()));
         if self.internal_page == 3 && self.drag.is_none() {
-            let rows = ((self.geometry().content.3 - 50) / 44).max(1) as usize;
+            let rows = self.visible_rows();
             self.offset = self.offset.min(i).max((i + 1).saturating_sub(rows));
             self.scroll.target=self.offset as f32;
         }
@@ -1306,9 +1306,7 @@ impl Browser {
                     11 => self.update_rows().len(),
                     _ => self.items().len(),
                 };
-                let header = if self.internal_page==pages::DOWNLOADS { 186 } else if matches!(self.internal_page,1|2|5|8) { 98 } else { 58 };
-                let limit =
-                    len.saturating_sub(((self.geometry().content.3 - header) / self.row_height()).max(1) as usize);
+                let limit = len.saturating_sub(self.visible_rows());
                 if self.scroll.wheel(lines, limit, self.prefs.motion) {
                     if self.scroll.start.is_some() {
                         self.motion.ensure_timer(self.h, true);

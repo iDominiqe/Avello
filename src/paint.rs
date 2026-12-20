@@ -122,6 +122,7 @@ mod download_ui;
 mod media_ui;
 mod skin;
 mod appearance_ui;
+mod utility;
 #[path="cyber.rs"]
 mod cyber;
 #[path="anime.rs"]
@@ -254,12 +255,8 @@ impl Browser {
         let w=content.0-x-16;
         let mut y=content.1;
         let look=self.prefs.appearance;
-        let style=self.internal_page==5;
         let step=pages::nav_step(content.3).min(if look.compact_nav {31} else {[46,44,38][look.density]});
-        if style { c.settings_frame(page,content); }
-        else if self.prefs.glass_skin() {
-            c.card(R(x-9,y-6,w+12,content.3+10),14,mix(c.base,c.surf,0.23),mix(c.base,c.accent,0.2));
-        }
+        c.settings_frame(page,content);
         c.text(R(x+10,y,w-10,32),"Мой Avello",20,c.ink,600,false);
         y+=40;
         let mut item=|label:&str,icon:&str,action:A,active:bool,section:bool|{
@@ -272,12 +269,11 @@ impl Browser {
             let color=if active {c.accent}else{c.ink};
             if active || c.hover==action {
                 let nav=mix(c.base,c.surf,0.41);
-                if style && active {
+                if active {
                     c.halo(rect,9,nav,c.accent,5,0.23);
                     c.card(rect,9,mix(nav,c.accent,0.15),mix(nav,c.accent,0.49));
                 } else {
-                    c.fill(rect,10,if active{mix(c.base,c.accent,0.14)}else{c.surf});
-                    if active {c.fill(R(x,y+4,3,step-10),1,c.accent);}
+                    c.card(rect,9,mix(nav,c.surf,0.78*c.hover_t),mix(nav,c.accent,0.24*c.hover_t));
                 }
             }
             let downloads=action==A::Page(pages::DOWNLOADS);
@@ -635,17 +631,19 @@ impl Browser {
             let oy = c.p(dy - 98);
             SetViewportOrgEx(dc, ox, oy, null_mut());
             let hit_start = c.hits.len();
-            if self.internal_page!=5 { c.fill(R(73, 143, 210 + extra, 1), 0, mix(base, dim, 0.22)); }
-            c.text(
-                R(78, 102, if self.internal_page == 1 { 140 } else { 172 } + extra, 40),
-                if self.internal_page==5 && self.settings_query.trim().is_empty(){
-                    pages::GROUPS[self.settings_group].0
-                }else if self.internal_page==5{"Результаты поиска"}else if self.internal_page==pages::DOWNLOADS{"Диспетчер загрузок"}else{pages::PAGES[self.internal_page as usize].1},
-                if self.internal_page==5 {23}else{19},
-                ink,
-                600,
-                false,
-            );
+            let (title,glyph) = match self.internal_page {
+                5 if self.settings_query.trim().is_empty() => {
+                    let (name,icon,_) = pages::GROUPS[self.settings_group];
+                    (name,icon)
+                }
+                5 => ("Результаты поиска","\u{e721}"),
+                pages::DOWNLOADS => ("Диспетчер загрузок","\u{e896}"),
+                n => { let (_,title,icon)=pages::PAGES[n as usize]; (title,icon) }
+            };
+            let title_space = match self.internal_page {1 => 88, pages::DOWNLOADS=>239, _=>52};
+            let title_size = if self.internal_page==pages::DOWNLOADS && dw<600 {17} else {22};
+            c.icon(R(65,101,30,40),glyph,19,accent);
+            c.text(R(104,101,dw-title_space-44,40),title,title_size,ink,600,false);
             if self.internal_page == 1 {
                 c.btn(R(226 + extra, 106, 30, 30), "\u{e712}", A::BookmarksMenu, false);
             }
@@ -749,13 +747,14 @@ impl Browser {
                 self.items().len()
             };
             if len==0 && self.internal_page==pages::DOWNLOADS {
-                self.draw_download_empty(&c,228+extra,field);
+                self.draw_download_empty(&c,228+extra);
             }else if len == 0 {
-                c.text(R(72, if matches!(self.internal_page,1|2|5|8){196}else{155}, 206+extra, 32), if self.internal_page==5 || matches!(self.internal_page,1|2) && !self.link_search.query(self.internal_page).trim().is_empty(){"Ничего не найдено"}else{"Здесь пока пусто"}, 14, dim, 400, false);
+                let query=self.internal_page==5 || matches!(self.internal_page,1|2) && !self.link_search.query(self.internal_page).trim().is_empty();
+                c.empty_list(self.internal_page, self.list_top(),228+extra,query);
             }
-            let y_base = if self.internal_page==pages::DOWNLOADS { 278 } else if matches!(self.internal_page,1|2|5|8) { 190 } else { 150 };
+            let y_base = self.list_top();
             let stride=self.row_height();
-            let rows = ((h - (y_base + 8)) / stride).max(1) as usize;
+            let rows = self.visible_rows();
             let max_offset=len.saturating_sub(rows) as f32;
             self.scroll.target=self.scroll.target.min(max_offset);
             let pos=self.scroll.position().clamp(0.,max_offset);
@@ -775,6 +774,11 @@ impl Browser {
             let end = if style_page { self.offset } else { len.min(self.offset + rows + 2) };
             for i in self.offset..end {
                 let y = y_base + (i - self.offset) as i32 * stride - shift;
+                let inset=if matches!(self.internal_page,4|5){0}else{(stride-44)/2};
+                if self.prefs.appearance.dividers && i+1<len {
+                    c.fill(R(74,y+stride-3,208+extra,1),0,mix(base,dim,0.22));
+                }
+                let y = y+inset;
                 let row = R(64, y, 228 + extra, 39);
                 if self.internal_page == 12 {
                     let (label, value) = match i {
@@ -782,7 +786,7 @@ impl Browser {
                         1 => ("Внутренние страницы", "Без WebView2"),
                         _ => ("Настройки", "Ctrl+,"),
                     };
-                    c.fill(row, 10, field);
+                    c.list_card(row,false,false);
                     c.text(R(74, y, 98 + extra, 39), label, 13, ink, 500, false);
                     c.text(R(173 + extra, y, 109, 39), value, 12, accent, 500, true);
                     continue;
@@ -790,7 +794,7 @@ impl Browser {
                 if self.internal_page == 11 {
                     match &upd_rows[i] {
                         updater::UpdateRow::CurrentVersion => {
-                            c.fill(row, 10, mix(field, accent, 0.12));
+                            c.list_card(row,false,true);
                             c.icon(R(70, y + 4, 28, 31), "\u{e895}", 14, accent);
                             c.text(
                                 R(100, y, 184 + extra, 39),
@@ -809,9 +813,9 @@ impl Browser {
                             let a = A::Update(0);
                             if !busy {
                                 c.hit(row, a);
-                                c.fill(row, 10, if self.hover == a { surf } else { field });
+                                c.list_card(row,self.hover==a,false);
                             } else {
-                                c.fill(row, 10, field);
+                                c.list_card(row,false,false);
                             }
                             c.icon(
                                 R(70, y + 4, 28, 31),
@@ -854,7 +858,7 @@ impl Browser {
                         updater::UpdateRow::OpenRelease => {
                             let a = A::Update(3);
                             c.hit(row, a);
-                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.list_card(row,self.hover==a,false);
                             c.icon(R(70, y + 4, 28, 31), "\u{e8a7}", 14, accent);
                             c.text(
                                 R(100, y, 184 + extra, 39),
@@ -868,7 +872,7 @@ impl Browser {
                         updater::UpdateRow::Rollback(version) => {
                             let a = A::Update(6);
                             c.hit(row, a);
-                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.list_card(row,self.hover==a,false);
                             c.icon(R(70, y, 28, 39), "\u{e7a7}", 14, accent);
                             c.text(R(104,y,180+extra,21), &format!("Вернуться к версии {version}"), 13, ink, 500, false);
                             c.text(R(104,y+19,180+extra,18), "С перезапуском браузера. Профиль сохранится", 11, dim, 400, false);
@@ -877,7 +881,7 @@ impl Browser {
                             let a = A::Update(4);
                             let on = self.prefs.auto_update;
                             c.hit(row, a);
-                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.list_card(row,self.hover==a,false);
                             c.text(
                                 R(74, y, 159 + extra, 39),
                                 "Проверять автоматически",
@@ -886,16 +890,7 @@ impl Browser {
                                 500,
                                 false,
                             );
-                            c.fill(
-                                R(237 + extra, y + 10, 40, 20),
-                                10,
-                                if on { accent } else { mix(surf, dim, 0.45) },
-                            );
-                            c.fill(
-                                R(extra + if on { 259 } else { 240 }, y + 13, 14, 14),
-                                7,
-                                if on { base } else { ink },
-                            );
+                            c.toggle(238+extra,y+20,on,if self.hover==a {surf}else{field});
                         }
                         updater::UpdateRow::Status(msg) | updater::UpdateRow::Notes(msg) => {
                             let col = if matches!(upd_rows[i], updater::UpdateRow::Status(_)) {
@@ -913,15 +908,7 @@ impl Browser {
                         profiles::ProfileRow::Create => {
                             let a = A::Profile(0);
                             c.hit(row, a);
-                            c.fill(
-                                row,
-                                10,
-                                if self.hover == a {
-                                    mix(surf, accent, 0.22)
-                                } else {
-                                    mix(field, accent, 0.14)
-                                },
-                            );
+                            c.list_card(row,self.hover==a,true);
                             c.icon(R(70, y + 4, 28, 31), "\u{e710}", 14, accent);
                             c.text(
                                 R(100, y, 184 + extra, 39),
@@ -935,7 +922,7 @@ impl Browser {
                         profiles::ProfileRow::Guest => {
                             let a = A::Profile(1);
                             c.hit(row, a);
-                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.list_card(row,self.hover==a,false);
                             c.icon(R(70, y + 4, 28, 31), "\u{e77b}", 14, dim);
                             c.text(
                                 R(100, y, 184 + extra, 39),
@@ -963,17 +950,7 @@ impl Browser {
                             let card_act = A::ProfileItem(*idx, 0);
                             let menu_act = A::ProfileItem(*idx, 2);
                             c.hit(row, card_act);
-                            c.fill(
-                                row,
-                                10,
-                                if is_current
-                                    || matches!(self.hover, A::ProfileItem(hi, _) if hi == *idx)
-                                {
-                                    surf
-                                } else {
-                                    field
-                                },
-                            );
+                            c.list_card(row,matches!(self.hover, A::ProfileItem(hi, _) if hi==*idx),is_current);
                             let pcol = profiles::avatar_color(entry.color, self.prefs.light);
                             let picon = profiles::ICONS[entry.icon % profiles::ICONS.len()].1;
                             let av_r = R(70, y + 6, 26, 26);
@@ -1015,15 +992,7 @@ impl Browser {
                         extensions::ExtRow::InstallStore => {
                             let a = A::Extension(0);
                             c.hit(row, a);
-                            c.fill(
-                                row,
-                                10,
-                                if self.hover == a {
-                                    mix(surf, accent, 0.22)
-                                } else {
-                                    mix(field, accent, 0.14)
-                                },
-                            );
+                            c.list_card(row,self.hover==a,true);
                             c.icon(R(70, y + 4, 28, 31), "\u{e710}", 14, accent);
                             c.text(
                                 R(100, y, 184 + extra, 39),
@@ -1037,7 +1006,7 @@ impl Browser {
                         extensions::ExtRow::InstallFolder => {
                             let a = A::Extension(1);
                             c.hit(row, a);
-                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.list_card(row,self.hover==a,false);
                             c.icon(R(70, y + 4, 28, 31), "\u{e838}", 14, accent);
                             c.text(
                                 R(100, y, 184 + extra, 39),
@@ -1051,7 +1020,7 @@ impl Browser {
                         extensions::ExtRow::InstallArchive => {
                             let a = A::Extension(2);
                             c.hit(row, a);
-                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.list_card(row,self.hover==a,false);
                             c.icon(R(70, y + 4, 28, 31), "\u{e7b8}", 14, accent);
                             c.text(
                                 R(100, y, 184 + extra, 39),
@@ -1065,7 +1034,7 @@ impl Browser {
                         extensions::ExtRow::ImportBrowser => {
                             let a = A::Extension(3);
                             c.hit(row, a);
-                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.list_card(row,self.hover==a,false);
                             c.icon(R(70, y + 4, 28, 31), "\u{e8b5}", 14, accent);
                             c.text(
                                 R(100, y, 184 + extra, 39),
@@ -1087,15 +1056,7 @@ impl Browser {
                             let toggle_act = A::ExtensionItem(*idx, 1);
                             let menu_act = A::ExtensionItem(*idx, 2);
                             c.hit(row, card_act);
-                            c.fill(
-                                row,
-                                10,
-                                if matches!(self.hover, A::ExtensionItem(hi, _) if hi == *idx) {
-                                    surf
-                                } else {
-                                    field
-                                },
-                            );
+                            c.list_card(row,matches!(self.hover, A::ExtensionItem(hi, _) if hi == *idx),false);
                             c.text(
                                 R(74, y + 2, 134 + extra, 18),
                                 &item.name,
@@ -1120,20 +1081,7 @@ impl Browser {
                             );
                             let sw_r = R(214 + extra, y + 10, 40, 20);
                             c.hit(sw_r, toggle_act);
-                            c.fill(
-                                sw_r,
-                                10,
-                                if item.enabled {
-                                    accent
-                                } else {
-                                    mix(surf, dim, 0.45)
-                                },
-                            );
-                            c.fill(
-                                R(extra + if item.enabled { 236 } else { 217 }, y + 13, 14, 14),
-                                7,
-                                if item.enabled { base } else { ink },
-                            );
+                            c.toggle(sw_r.0+3,y+20,item.enabled,if self.hover==toggle_act {surf}else{field});
                             c.btn(R(258 + extra, y + 5, 28, 28), "\u{e712}", menu_act, false);
                         }
                         extensions::ExtRow::Status(msg) => {
@@ -1147,15 +1095,7 @@ impl Browser {
                         passwords::PanelRow::AddButton => {
                             let a = A::Password(0);
                             c.hit(row, a);
-                            c.fill(
-                                row,
-                                10,
-                                if self.hover == a {
-                                    mix(surf, accent, 0.22)
-                                } else {
-                                    mix(field, accent, 0.14)
-                                },
-                            );
+                            c.list_card(row,self.hover==a,true);
                             c.icon(R(70, y + 4, 28, 31), "\u{e710}", 14, accent);
                             c.text(
                                 R(100, y, 184 + extra, 39),
@@ -1169,7 +1109,7 @@ impl Browser {
                         passwords::PanelRow::GenerateButton => {
                             let a = A::Password(1);
                             c.hit(row, a);
-                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.list_card(row,self.hover==a,false);
                             c.icon(R(70, y + 4, 28, 31), "\u{e8d7}", 14, accent);
                             c.text(
                                 R(100, y, 184 + extra, 39),
@@ -1189,15 +1129,7 @@ impl Browser {
                             };
                             let a = A::PasswordEntry(*id, 0);
                             c.hit(row, a);
-                            c.fill(
-                                row,
-                                10,
-                                if matches!(self.hover, A::PasswordEntry(hid, _) if hid == *id) {
-                                    surf
-                                } else {
-                                    field
-                                },
-                            );
+                            c.list_card(row,matches!(self.hover, A::PasswordEntry(hid, _) if hid == *id),false);
                             let tw = if *matching { 108 + extra } else { 134 + extra };
                             let revealed = self.passwords.revealed == Some(*id);
                             let sub = if revealed {
@@ -1258,18 +1190,9 @@ impl Browser {
                                 "Автозаполнение форм"
                             };
                             c.hit(row, a);
-                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.list_card(row,self.hover==a,false);
                             c.text(R(74, y, 159 + extra, 39), label, 13, ink, 500, false);
-                            c.fill(
-                                R(237 + extra, y + 10, 40, 20),
-                                10,
-                                if on { accent } else { mix(surf, dim, 0.45) },
-                            );
-                            c.fill(
-                                R(extra + if on { 259 } else { 240 }, y + 13, 14, 14),
-                                7,
-                                if on { base } else { ink },
-                            );
+                            c.toggle(238+extra,y+20,on,if self.hover==a {surf}else{field});
                         }
                         passwords::PanelRow::ClearPasswords
                         | passwords::PanelRow::ClearForms
@@ -1298,7 +1221,7 @@ impl Browser {
                             };
                             if click {
                                 c.hit(row, a);
-                                c.fill(row, 10, if self.hover == a { surf } else { field });
+                                c.list_card(row,self.hover==a,false);
                             }
                             c.text(
                                 R(74, y, 208 + extra, 39),
@@ -1320,7 +1243,7 @@ impl Browser {
                     let width = row.2;
                     match &shield[i] {
                         Row::Site(host, count) => {
-                            c.fill(row, 10, mix(field, accent, 0.10));
+                            c.list_card(row,false,true);
                             c.icon(R(70, y, 28, 39), "\u{e83d}", 16, accent);
                             c.text(R(104, y, width-212, 39), host, 14, ink, 600, false);
                             c.text(R(row.0+width-168, y, 160, 39), &format!("Заблокировано · {count}"), 12, accent, 600, true);
@@ -1337,7 +1260,7 @@ impl Browser {
                         Row::Control(action, glyph, label, hint, value) => {
                             let a = A::Shield(*action);
                             c.hit(row, a);
-                            c.fill(row, 10, if self.hover == a { surf } else { field });
+                            c.list_card(row,self.hover==a,false);
                             c.icon(R(70, y, 28, 39), glyph, 14, accent);
                             let control_w = match value.chars().count() {
                                 0..=5 => 62,
@@ -1361,7 +1284,7 @@ impl Browser {
                             c.text(R(row.0+width-76, y, 68, 39), &count.to_string(), 13, accent, 600,true);
                         }
                         Row::Entry(time, host, details) => {
-                            c.fill(row, 9, field);
+                            c.list_card(row,false,false);
                             c.text(R(72,y,62,39), time, 12, accent, 600, true);
                             c.fill(R(139,y+8,1,23),0,mix(field,dim,0.30));
                             c.text(R(151,y,width-95,21),host,13,ink,600,false);
@@ -1372,7 +1295,7 @@ impl Browser {
                 }
                 if self.internal_page == 6 {
                     if i < 3 {
-                        c.fill(row, 10, if i == 0 { surf } else { field });
+                        c.list_card(row,false,i==0);
                         c.text(
                             R(74, y, 204, 20),
                             [
@@ -1396,15 +1319,7 @@ impl Browser {
                     } else if i == 3 {
                         let a = A::TrimRam;
                         c.hit(row, a);
-                        c.fill(
-                            row,
-                            10,
-                            if self.hover == a {
-                                mix(surf, accent, 0.22)
-                            } else {
-                                mix(field, accent, 0.14)
-                            },
-                        );
+                        c.list_card(row,self.hover==a,true);
                         c.icon(R(70, y + 4, 28, 31), "\u{e9d9}", 14, accent);
                         c.text(
                             R(100, y, 184 + extra, 39),
@@ -1419,9 +1334,7 @@ impl Browser {
                         let tab = &self.tabs[j];
                         let action = A::Select(j);
                         c.hit(row, action);
-                        if j == self.active || self.hover == action {
-                            c.fill(row, 9, surf)
-                        }
+                        c.list_card(row,self.hover==action,j==self.active);
                         c.text(R(74, y, 170 + extra, 20), &tab.title, 13, ink, 500, false);
                         let status = if tab.web.is_some() {
                             tab.sleep_reason(
@@ -1465,47 +1378,11 @@ impl Browser {
                 }
                 if self.internal_page == 5 {
                     let (key,name,value)=&settings[i];
-                    let action=A::Option(*key);
-                    let row=R(64,y,228+extra,stride-5);
-                    c.hit(row,action);
-                    if self.prefs.glass_skin(){
-                        let hot=self.hover==action;
-                        c.card(row,10,if hot{mix(field,surf,hover_t)}else{mix(base,field,0.81)},mix(field,accent,if hot{0.61}else{0.16}));
-                    }else{c.fill(row,11,if self.hover==action{surf}else{mix(base,field,0.78)});}
-                    let samples=*key==0 && dw>=680;
-                    let label_width=53+extra-if samples{58}else{0};
-                    let center=y+row.3/2;
-                    if stride>44{
-                        c.text(R(80,y+4,label_width,26),name,15,ink,600,false);
-                        c.text(R(80,y+29,label_width,23),pages::hint(*key),13,dim,400,false);
-                    } else {
-                        c.text(R(80,y,label_width,row.3),name,14,ink,500,false);
-                    }
-                    if samples {
-                        for (i,theme) in design::THEMES[..2].iter().enumerate(){
-                            let x=extra+74+i as i32*25;
-                            let a=A::Palette(i);
-                            c.hit(R(x,center-14,25,28),a);
-                            c.fill(R(x+1,center-11,22,22),11,if self.prefs.theme_id.is_empty() && design::theme_index(&self.prefs)==i{accent}else if self.hover==a{ink}else{dim});
-                            c.fill(R(x+3,center-9,18,18),9,theme.1);
-                            c.fill(R(x+8,center-4,8,8),4,theme.2);
-                        }
-                    }
-                    if self.prefs.appearance.dividers {
-                        c.fill(R(row.0+9,y+stride-3,row.2-18,1),0,mix(base,dim,0.22));
-                    }
-                    if matches!(key,1|4|5|7|10|11|16|22|27|34|35|42|46|47|48) {
-                        let on=value=="Вкл.";
-                        c.fill(R(237+extra,center-10,40,20),10,if on{accent}else{mix(surf,dim,0.45)});
-                        c.fill(R(extra+if on{259}else{240},center-7,14,14),7,if on{base}else{ink});
-                    }else{
-                        c.text(R(134+extra,y,140,row.3),value,13,accent,600,true);
-                        c.icon(R(266+extra,y,22,row.3),"\u{e76c}",10,dim);
-                    }
+                    c.setting_row(R(64,y,228+extra,stride-5),*key,name,value);
                     continue;
                 }
                 if self.internal_page == 4 {
-                    self.draw_download_card(&mut c,&self.downloads[dl_rows[i]],y,228+extra,field);
+                    self.draw_download_card(&mut c,&self.downloads[dl_rows[i]],y,228+extra);
                     continue;
                 }
                 if matches!(self.internal_page, 1 | 2) {
@@ -1513,9 +1390,7 @@ impl Browser {
                     let (title, url) = &self.items()[index];
                     let action = A::Item(index);
                     c.hit(row, action);
-                    if self.hover == action {
-                        c.fill(row, 9, surf);
-                    }
+                    c.list_card(row,self.hover==action,false);
                     c.icon(R(70, y, 28, 39), if self.internal_page == 1 {"\u{e734}"} else {"\u{e81c}"}, 14, accent);
                     c.text(R(104, y + 1, 180 + extra, 20), if title.is_empty() {url} else {title}, 13, ink, 600, false);
                     c.text(R(104, y + 20, 180 + extra, 18), url, 12, dim, 400, false);
@@ -1529,9 +1404,7 @@ impl Browser {
 
                 let r = R(64, y, 228 + extra, 39);
                 c.hit(r, action);
-                if self.hover == action || (tabs && i == self.active) {
-                    c.fill(r, 9, surf)
-                }
+                c.list_card(r,self.hover==action,tabs && i==self.active);
                 if tabs {
                     let tab = &self.tabs[i];
                     if let Some(ico) = &tab.icon {
@@ -2103,10 +1976,9 @@ impl Browser {
         for (i, row) in p.list.iter().enumerate() {
             let y = 6 + i as i32 * 46;
             if p.selected == Some(i) {
-                c.fill(R(5, y, w - 10, 44), 9, mix(field, accent, 0.2));
-                c.fill(R(8, y + 10, 3, 24), 1, accent);
+                c.list_card(R(5, y, w - 10, 44),false,true);
             } else if p.hover == Some(i) {
-                c.fill(R(5, y, w - 10, 44), 9, surface);
+                c.list_card(R(5, y, w - 10, 44),true,false);
             }
             let (icon, label) = match row.source {
                 Source::Tab(_) => ("\u{e8a7}", "Открытая вкладка"),

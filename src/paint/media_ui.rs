@@ -115,7 +115,7 @@ impl Browser {
             } else {
                 &tab.title
             };
-            c.fill(R(14, 48, 386, 96), 12, mix(field, c.accent, 0.08));
+            c.list_card(R(14, 48, 386, 96), false, false);
             c.text(R(28, 54, 358, 23), title, 15, c.ink, 600, false);
             let host = policy::host(&tab.url).unwrap_or_default();
             let desc = s.map_or("Управление на сайте", |s| s.diagnostic());
@@ -293,9 +293,7 @@ impl Browser {
             }
         }
         c.fill(R(16, 267, 382, 1), 0, edge);
-        if hover == Some(Auto) {
-            c.fill(R(12, 272, 390, 40), 10, c.surf);
-        }
+        c.list_card(R(12, 272, 390, 40), hover == Some(Auto), false);
         c.text(
             R(23, 271, 315, 41),
             "Мини-плеер при смене вкладки",
@@ -304,15 +302,11 @@ impl Browser {
             500,
             false,
         );
-        c.fill(
-            R(350, 281, 39, 21),
-            10,
-            if self.prefs.auto_pip { c.accent } else { c.dim },
-        );
-        c.fill(
-            R(if self.prefs.auto_pip { 371 } else { 353 }, 284, 15, 15),
-            7,
-            field,
+        c.toggle(
+            352,
+            291,
+            self.prefs.auto_pip,
+            if hover == Some(Auto) { c.surf } else { field },
         );
         BitBlt(out, 0, 0, self.px(w), self.px(h), dc, 0, 0, SRCCOPY);
     }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.16.1 · Consistent native menus
+
+- Unified navigation, headers and selection feedback across the 12 internal pages. Reused switch styling in settings, passwords, updates, extensions and media controls.
+- Added icons and value controls to the rest of Settings, including search results. Added empty states for bookmarks, history and searches.
+- Applied density and corner preferences to native popup menus, with separate areas for icons, command labels and shortcut hints.
+- Shared list geometry between rendering, scrolling and tab selection.
+
 ## 1.16.0 · Native appearance editor
 
 - Added a responsive appearance panel with a live window sample, highlighted accent swatches, font selection and draggable density and corner controls.

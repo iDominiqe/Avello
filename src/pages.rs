@@ -157,6 +157,17 @@ impl Browser {
             _ => {}
         }
     }
+    pub fn list_top(&self) -> i32 {
+        match self.internal_page {
+            DOWNLOADS => 278,
+            1|2|5|8 => 190,
+            _ => 150,
+        }
+    }
+    pub fn visible_rows(&self) -> usize {
+        // The viewport starts at y=98 and reserves six pixels for the lower edge.
+        ((self.geometry().content.3 + 92 - self.list_top()) / self.row_height()).max(1) as usize
+    }
     pub fn row_height(&self) -> i32 {
         if self.internal_page == DOWNLOADS {
             68
@@ -165,8 +176,10 @@ impl Browser {
             appearance::stride(area.2,area.3)
         } else if self.internal_page == 5 && self.geometry().content.3 >= 550 {
             [72, 64, 44][self.prefs.appearance.density]
-        } else {
+        } else if self.internal_page == 5 {
             44
+        } else {
+            [56,50,44][self.prefs.appearance.density]
         }
     }
     pub fn settings_rows(&mut self) -> Rows {

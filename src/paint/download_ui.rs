@@ -234,9 +234,9 @@ impl Browser {
         }
     }
 
-    pub(super) fn draw_download_empty(&self, c: &Canvas, w: i32, field: u32) {
+    pub(super) fn draw_download_empty(&self, c: &Canvas, w: i32) {
         let blank = self.downloads.is_empty();
-        c.fill(R(64, 278, w, 135), 12, field);
+        c.list_card(R(64, 278, w, 135), false, false);
         c.icon(
             R(64, 292, w, 38),
             if blank { "\u{e896}" } else { "\u{e71c}" },
@@ -269,18 +269,15 @@ impl Browser {
         );
     }
 
-    pub(super) fn draw_download_card(
-        &self,
-        c: &mut Canvas,
-        d: &web::Download,
-        y: i32,
-        w: i32,
-        field: u32,
-    ) {
+    pub(super) fn draw_download_card(&self, c: &mut Canvas, d: &web::Download, y: i32, w: i32) {
         let right = 64 + w;
         let live = d.running || d.resumable;
         let label_w = w - if d.completed { 180 } else { 144 };
-        c.card(R(64, y, w, 62), 11, field, mix(field, c.dim, 0.13));
+        c.list_card(
+            R(64, y, w, 62),
+            matches!(c.hover,A::Download(id,_) if id==d.id),
+            d.running,
+        );
         file_badge(c, d, 76, y + 13);
         c.text(R(124, y + 5, label_w, 23), &d.name, 14, c.ink, 600, false);
         let color = if d.completed {
@@ -375,20 +372,20 @@ impl Browser {
         c.text(R(17, 1, w - 64, 40), "Загрузки", 16, ink, 600, false);
         c.icon(R(w - 47, 1, 36, 40), "\u{e711}", 13, dim);
         if self.downloads.is_empty() {
+            c.list_card(R(8, 42, w - 16, 56), false, false);
+            c.icon(R(17, 49, 34, 39), "\u{e8a5}", 18, accent);
             c.text(
-                R(8, 42, w - 16, 56),
+                R(49, 42, w - 58, 56),
                 "Загрузок пока нет",
                 14,
                 dim,
                 400,
-                true,
+                false,
             );
         }
         for (i, d) in self.downloads.iter().take(4).enumerate() {
             let y = 42 + i as i32 * 56;
-            if self.popup.hover == Some(i) {
-                c.fill(R(7, y, w - 14, 55), 9, surface);
-            }
+            c.list_card(R(7, y, w - 14, 55), self.popup.hover == Some(i), false);
             file_badge(&c, d, 16, y + 10);
             c.text(R(63, y + 3, w - 119, 22), &d.name, 13, ink, 600, false);
             let label = if d.running && d.speed() > 0 {

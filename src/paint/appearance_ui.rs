@@ -222,20 +222,15 @@ impl Canvas {
                 mix(bg, self.surf, 0.65 * self.hover_t),
             );
         }
-        let rect = R(x, y + h / 2 - 9, 34, 18);
-        let track = if on {
-            self.accent
-        } else {
-            mix(bg, self.dim, 0.4)
-        };
-        if on {
-            self.halo(rect, 9, bg, self.accent, 7, 0.46);
-        }
-        self.fill(rect, 9, track);
-        self.fill(
-            R(x + if on { 18 } else { 2 }, rect.1 + 2, 14, 14),
-            7,
-            if on { self.base } else { self.ink },
+        self.toggle(
+            x,
+            y + h / 2,
+            on,
+            if hot {
+                mix(bg, self.surf, 0.65 * self.hover_t)
+            } else {
+                bg
+            },
         );
         let y = y + (h - 41) / 2;
         self.text(R(x + 46, y + 2, w - 46, 20), name, 14, self.ink, 500, false);

@@ -1,4 +1,8 @@
-# Avello Native 1.16.0 · Windows x64
+# Avello Native 1.16.1 · Windows x64
+
+### Menus and internal pages
+
+All native utility pages now share navigation and selection styling. Lists and popup menus use the configured density. Shortcut hints have dedicated space beside the command labels. Standard system dialogs and menus inside websites keep their own styling.
 
 ### Appearance controls
 

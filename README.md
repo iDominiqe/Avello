@@ -1,8 +1,14 @@
-# Avello Native 1.17.0 · Windows x64
+# Avello Native 1.18.0 · Windows x64
+
+### Avello Studio and Native
+
+Open **Settings → Appearance → Studio** to preview a gallery theme. Select **Refresh**, open **Игры · Неон** and click **Apply** for the updated violet theme. Its cityscape downloads on demand. Older packages remain in **My themes**. Light, Dark and Auto return to the plain Native start page.
+
+The Appearance thumbnail uses the new tab painter with your clock, shortcuts and wallpaper. The radius slider includes the exact value from the theme. You can change the accent, font and radius without editing the package.
 
 ### Bookmarks, history and tab search
 
-Bookmarks and history entries now have their own buttons. Use the pencil to edit a bookmark, or the cross to delete an entry. Right-click a row to open it in a new tab, copy its link, edit a bookmark or remove it. Removing a history entry immediately updates the saved profile and its backup; bookmark edits and removals update both copies of the bookmark file.
+Bookmarks and history entries now have their own buttons. Use the pencil to edit a bookmark, or the cross to delete an entry. After deleting one, use the five-second toast to undo. Right-click a row to open it in a new tab, copy its link, edit a bookmark or remove it. Avello saves the primary bookmark file first and repairs its backup on startup if needed.
 
 Open **All tabs** (Ctrl+Shift+Y) and type to filter open tabs by title or address. **Ctrl+F** focuses the search field, and each page remembers its own query.
 

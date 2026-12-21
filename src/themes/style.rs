@@ -41,6 +41,9 @@ pub struct Style {
     pub search_width: u16,
     pub clock_size: u8,
     pub colors: Swatches,
+    // Optional for local Studio themes. Omit when unset to preserve package IDs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glass_opacity: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -73,6 +76,7 @@ impl Style {
         };
         self.radius <= 28
             && self.depth <= 24
+            && self.glass_opacity.is_none_or(|v| (65..=100).contains(&v))
             && (420..=740).contains(&self.search_width)
             && (54..=94).contains(&self.clock_size)
             && [c.window, c.field, c.text, c.secondary, c.hover, c.accent]
@@ -136,7 +140,10 @@ impl Prefs {
         self.applied.style
     }
     pub fn glass_skin(&self) -> bool {
-        self.glass && self.skin().is_some_and(|s| s.layout == Layout::Glass)
+        self.glass
+            && self
+                .skin()
+                .is_some_and(|s| matches!(s.layout, Layout::Glass | Layout::Classic))
     }
     pub fn room(&self) -> bool {
         self.skin()
@@ -208,9 +215,34 @@ mod tests {
         }
     }
     #[test]
+    fn legacy_manifest_keeps_its_identity_and_radius() {
+        let mut theme = vision();
+        let mut value = serde_json::to_value(&theme).unwrap();
+        assert!(value["style"].get("glass_opacity").is_none());
+        value["style"]["glass_opacity"] = serde_json::json!(75);
+        theme = parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(theme.style.unwrap().glass_opacity, Some(75));
+        for radius in [0, 3, 12, 14, 22, 28] {
+            theme.style.as_mut().unwrap().radius = radius;
+            let mut p = Prefs::default();
+            theme.configure(&mut p);
+            let steps = p.radius_steps();
+            let (labels, selected) = p.radius_labels();
+            assert!(steps.windows(2).all(|v| v[0] < v[1]));
+            assert_eq!(steps[selected], radius);
+            assert_eq!(labels[selected], radius.to_string());
+            p.appearance.radius = 8;
+            assert_eq!(p.ui_radius(), 8);
+            assert!(p.radius_steps().contains(&radius));
+        }
+    }
+
+    #[test]
     fn reject_bad_tokens_and_executable_fields() {
         let original = serde_json::to_value(vision()).unwrap();
         for (key, bad) in [
+            ("glass_opacity", serde_json::json!(64)),
+            ("glass_opacity", serde_json::json!(101)),
             ("depth", serde_json::json!(25)),
             ("radius", serde_json::json!(90)),
             ("font", serde_json::json!("https://example.com/file")),

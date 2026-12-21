@@ -287,7 +287,7 @@ impl Gallery {
                     60,
                     30,
                     "12:00",
-                    if pixels.is_empty() { tc.ink } else { 0xffffff },
+                    tc.ink,
                 );
             }
             panel(mid - 54, y + 91, 6, 6, 6, tc.accent);
@@ -416,7 +416,7 @@ pub(super) unsafe fn open(parent: HWND, prefs: &Prefs) -> Choice {
     let h = CreateWindowExW(
         WS_EX_DLGMODALFRAME,
         cls.as_ptr(),
-        wide("Avello   /   Галерея тем").as_ptr(),
+        wide("Avello Studio   /   Галерея тем").as_ptr(),
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
         (r.left + r.right - px(864)) / 2,
         (r.top + r.bottom - px(644)) / 2,
@@ -460,8 +460,8 @@ pub(super) unsafe fn open(parent: HWND, prefs: &Prefs) -> Choice {
         );
     }
     button(6, "Мои темы и импорт…", 20, 555, 200, true);
-    button(7, "Avello Dark", 252, 555, 132, true);
-    button(8, "Avello Light", 394, 555, 132, true);
+    button(7, "Native Dark", 252, 555, 132, true);
+    button(8, "Native Light", 394, 555, 132, true);
     button(3, "Обновить", 722, 8, 114, true);
     button(4, "‹", 648, 555, 50, true);
     button(5, "›", 786, 555, 50, true);

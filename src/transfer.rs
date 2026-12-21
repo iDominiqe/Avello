@@ -501,10 +501,12 @@ pub fn pick_save_file(
 
 impl Browser {
     fn finish_bookmark_import(&mut self, list: Vec<(String, String)>, msg: String) {
+        let before = self.marks.len();
         let added = merge_bookmarks(&mut self.marks, list);
         if added > 0 {
             self.link_search.invalidate(1);
             if self.recovery.save_marks(&self.marks).is_err() {
+                self.marks.truncate(before);
                 self.notify("Ошибка записи bookmarks.json");
                 return;
             }

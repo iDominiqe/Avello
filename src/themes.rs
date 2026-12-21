@@ -283,11 +283,29 @@ impl Browser {
     }
     fn local_themes(&mut self) {
         let entries = installed();
-        let mut items: Vec<_> = entries
-            .iter()
-            .enumerate()
-            .map(|(i, (t, _))| (t.name.as_str(), A::Item(i)))
-            .collect();
+        // Keep older packages installed. Show which one is active and distinguish
+        // revisions with the same name, including legacy and artwork-free versions.
+        let mut labels = Vec::with_capacity(entries.len());
+        let mut start = 0;
+        while start < entries.len() {
+            let name = &entries[start].0.name;
+            let end = start + entries[start..].iter().take_while(|(t, _)| t.name == *name).count();
+            for (i, (theme, path)) in entries[start..end].iter().enumerate() {
+                let active = path.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str())
+                    == Some(self.prefs.theme_id.as_str());
+                let mark = if active { "✓  " } else { "" };
+                let mut label = format!("{mark}{name}");
+                if end - start > 1 {
+                    let variant = if theme.style.is_none() { "классика" }
+                        else if theme.image.is_empty() { "без фона" } else { "с фоном" };
+                    label.push_str(&format!("  ·  {}  {variant}", i+1));
+                }
+                labels.push(label);
+            }
+            start = end;
+        }
+        let mut items: Vec<_> = labels.iter().enumerate()
+            .map(|(i, label)| (label.as_str(), A::Item(i))).collect();
         items.extend([
             ("", A::None),
             ("Из файла .json…", A::Item(usize::MAX - 1)),
@@ -389,7 +407,9 @@ impl Browser {
         self.dirty = true;
         self.save();
         self.redraw();
-        self.notify("Тема применена");
+        if !self.dirty {
+            self.notify("Тема применена");
+        }
         Ok(())
     }
 }

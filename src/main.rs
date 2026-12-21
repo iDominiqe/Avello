@@ -197,6 +197,7 @@ enum A {
     CopyClean(usize),
     Menu(Option<usize>),
     Undo,
+    UndoLink,
     Pin(usize),
     Duplicate(usize),
     Release(usize, bool),
@@ -396,6 +397,12 @@ impl Tab {
     }
 }
 type Links = Vec<(String, String)>;
+struct RemovedLink {
+    page: u8,
+    index: usize,
+    entry: (String, String),
+    expires: Instant,
+}
 struct Browser {
     first_frame: Option<first_frame::Cover>,
     split:Option<split::Pair>,
@@ -413,6 +420,7 @@ struct Browser {
     popup: suggest::Popup,
     font: HFONT,
     paint_buf: paint::BackBuffer,
+    home_preview: RefCell<Option<paint::HomePreview>>,
     motion: design::Motion,
     preview: preview::State,
     style_drag: Option<appearance::Choice>,
@@ -460,6 +468,7 @@ struct Browser {
     launching: bool,
     message: String,
     until: Option<Instant>,
+    link_undo: Option<RemovedLink>,
     minute: u16,
     first: Instant,
 }
@@ -485,8 +494,21 @@ impl Browser {
         }
     }
     fn notify(&mut self, s: &str) {
+        self.link_undo = None;
         self.message = s.into();
         self.until = Some(Instant::now() + std::time::Duration::from_secs(3));
+        self.motion.start_toast(self.h, self.prefs.motion);
+    }
+    fn notify_link_undo(&mut self, s: &str, page: u8, index: usize, entry: (String, String)) {
+        let expires = Instant::now() + std::time::Duration::from_secs(5);
+        self.link_undo = Some(RemovedLink {
+            page,
+            index,
+            entry,
+            expires,
+        });
+        self.message = s.into();
+        self.until = Some(expires);
         self.motion.start_toast(self.h, self.prefs.motion);
     }
     fn tab_x(&self, index: usize) -> i32 {
@@ -540,6 +562,8 @@ impl Browser {
                 self.scale = scale;
                 paint::clear_font_cache();
                 self.paint_buf.release();
+                self.home_preview.take();
+                paint::release_studio_layers();
                 self.edit_family = self.prefs.ui_family();
                 let new = paint::font(self.px(13), 400, self.edit_family);
                 SendMessageW(self.edit, WM_SETFONT, new as usize, 1);
@@ -1299,7 +1323,7 @@ impl Browser {
                 let len = match self.internal_page {
                     0 => return,
                     1|2 => self.link_rows().len(),
-                    3 => self.tabs.len(),
+                    3 => self.tab_rows().len(),
                     4 => self.download_rows().len(),
                     5 if self.appearance_open() => self.appearance_rows(),
                     5 => self.settings_rows().len(),
@@ -1392,8 +1416,9 @@ impl Browser {
                     }
                 }
                 self.manage();
-                if (self.internal_page!=0 || self.current().web.is_some()) && !self.scene.is_empty() {
+                if !self.appearance_open() && (self.internal_page!=0 || self.current().web.is_some()) && !self.scene.is_empty() {
                     self.scene = vec![];
+                    paint::release_studio_layers();
                 }
                 self.save();
                 self.tick_downloads();
@@ -1405,6 +1430,7 @@ impl Browser {
                 if self.until.is_some_and(|t| Instant::now() >= t) {
                     self.until = None;
                     self.message.clear();
+                    self.link_undo = None;
                 } else {
                     if !self.message.is_empty()
                         && self.until.is_some_and(|u| {
@@ -1580,6 +1606,7 @@ impl Browser {
                     self.notify("Нет закрытых вкладок")
                 }
             }
+            A::UndoLink => self.undo_link_removal(),
             A::New => {
                 self.new_tab();
                 self.act(A::Focus)
@@ -1751,16 +1778,17 @@ impl Browser {
                 if !allowed(&u) {
                     return;
                 }
-                if self.marks.iter().any(|(_, url)| url == &u) {
-                    self.marks.retain(|(_, url)| url != &u);
-                    self.notify("Закладка удалена")
+                if let Some(index) = self.marks.iter().position(|(_, url)| url == &u) {
+                    self.remove_link_entry(1, index);
                 } else {
                     self.marks.insert(0, (self.current().title.clone(), u));
-                    self.notify("Добавлено в закладки")
-                }
-                self.link_search.invalidate(1);
-                if self.recovery.save_marks(&self.marks).is_err() {
-                    self.notify("Ошибка записи закладок")
+                    if self.recovery.save_marks(&self.marks).is_err() {
+                        self.marks.remove(0);
+                        self.notify("Ошибка записи закладок");
+                    } else {
+                        self.link_search.invalidate(1);
+                        self.notify("Добавлено в закладки");
+                    }
                 }
             }
             A::Link(j) => if let Some(tile)=self.prefs.tiles.get(j){self.navigate(tile.url.clone())}else{self.edit_link(None)},
@@ -1793,9 +1821,11 @@ impl Browser {
         unsafe {
             self.paint_buf.release();
         }
+        self.home_preview.take();
+        paint::release_studio_layers();
         self.preview.images.clear();
         if self.current().web.is_some() {
-            self.scene.clear();
+            self.scene = Vec::new();
         }
         let mut slept = 0usize;
         if manual {
@@ -1928,7 +1958,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                     if let Some(b) = state.as_mut() {
                         b.motion.stop_timer(h);
                         b.paint_buf.release();
-                        b.scene.clear();
+                        b.home_preview.take();
+                        paint::release_studio_layers();
+                        b.scene = Vec::new();
                         resources::trim_working_set();
                     }
                 }
@@ -2231,6 +2263,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             let mut pos = POINT::default();
             GetCursorPos(&mut pos);
             ScreenToClient(h, &mut pos);
+            if APP.with(|a| {
+                a.try_borrow()
+                    .ok()
+                    .and_then(|app| app.as_ref().map(|b| b.at(pos.x, pos.y) == A::UndoLink))
+                    .unwrap_or(false)
+            }) {
+                SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+                return 1;
+            }
             if let Some(vertical)=APP.with(|a|{
                 let app=a.try_borrow().ok()?;
                 let b=app.as_ref()?;let p=b.split?;
@@ -2441,6 +2482,7 @@ fn main() {
             },
             font: null_mut(),
             paint_buf: Default::default(),
+            home_preview: Default::default(),
             motion: Default::default(),
             style_drag:None,edit_family:"",settings_group:0,settings_query:String::new(),settings_cache:None,
             link_search: Default::default(),
@@ -2484,6 +2526,7 @@ fn main() {
 
             message: String::new(),
             until: None,
+            link_undo: None,
             minute: 61,
             first,
         };

@@ -101,6 +101,23 @@ impl Prefs {
             r => r,
         }
     }
+    pub fn radius_steps(&self) -> Vec<u8> {
+        let mut steps = RADII.to_vec();
+        if let Some(style) = self.skin() {
+            if let Err(i) = steps.binary_search(&style.radius) {
+                steps.insert(i, style.radius);
+            }
+        }
+        steps
+    }
+    pub fn radius_labels(&self) -> (Vec<String>, usize) {
+        let steps = self.radius_steps();
+        let selected = steps
+            .iter()
+            .position(|r| *r == self.ui_radius())
+            .unwrap_or(2);
+        (steps.iter().map(u8::to_string).collect(), selected)
+    }
     pub fn mode_index(&self) -> Option<usize> {
         if !self.theme_id.is_empty() || self.skin().is_some() {
             None
@@ -179,11 +196,25 @@ impl Browser {
                 };
                 p.switch_mode(i, light);
                 self.scene = Vec::new();
+                paint::release_studio_layers();
             }
             Choice::Tone(i) if i < design::ACCENTS => p.accent = i,
             Choice::Font(i) if i < FONTS.len() => a.font = i,
             Choice::Density(i) if i < DENSITY.len() && a.density != i => a.density = i,
-            Choice::Radius(i) if i < RADII.len() && a.radius != RADII[i] => a.radius = RADII[i],
+            Choice::Radius(i) => {
+                let Some(&radius) = p.radius_steps().get(i) else {
+                    return;
+                };
+                let value = if p.skin().is_some_and(|s| s.radius == radius) {
+                    0
+                } else {
+                    radius
+                };
+                if p.appearance.radius == value {
+                    return;
+                }
+                p.appearance.radius = value;
+            }
             _ => return,
         }
         self.settings_cache = None;
@@ -206,17 +237,12 @@ impl Browser {
     }
     pub fn look_menu(&mut self, key: usize) {
         let a = &self.prefs.appearance;
+        let (radii, selected_radius) = self.prefs.radius_labels();
+        let radius_labels: Vec<_> = radii.iter().map(String::as_str).collect();
         let (labels, selected, choice): (&[&str], usize, fn(usize) -> Choice) = match key {
             43 => (&DENSITY, a.density, Choice::Density),
             44 => (&FONTS, a.font, Choice::Font),
-            45 => (
-                &["4", "8", "12", "16"],
-                RADII
-                    .iter()
-                    .position(|r| *r == self.prefs.ui_radius())
-                    .unwrap_or(usize::MAX),
-                Choice::Radius,
-            ),
+            45 => (&radius_labels, selected_radius, Choice::Radius),
             9 => (&design::ACCENT_NAMES, self.prefs.accent, Choice::Tone),
             _ => return,
         };

@@ -5,6 +5,12 @@ pub fn remove_link(links: &mut Links, index: usize) -> Option<(String, String)> 
     (index < links.len()).then(|| links.remove(index))
 }
 
+pub fn restore_link(links: &mut Links, index: usize, entry: (String, String)) -> usize {
+    let index = index.min(links.len());
+    links.insert(index, entry);
+    index
+}
+
 impl Browser {
     pub fn link_context_menu(&mut self, page: u8, index: usize) {
         let exists = match page {
@@ -74,11 +80,16 @@ impl Browser {
         match page {
             1 => {
                 if self.recovery.save_marks(&self.marks).is_err() {
-                    self.marks.insert(index, removed);
+                    restore_link(&mut self.marks, index, removed);
                     self.link_search.invalidate(1);
                     self.notify("Ошибка записи закладок");
                 } else {
-                    self.notify("Закладка удалена");
+                    self.notify_link_undo(
+                        "Закладка удалена",
+                        page,
+                        index,
+                        removed,
+                    );
                 }
             }
             2 => {
@@ -88,10 +99,54 @@ impl Browser {
                 self.dirty = true;
                 self.save();
                 if !self.dirty {
-                    self.notify("Запись удалена из истории");
+                    self.notify_link_undo(
+                        "Запись удалена",
+                        page,
+                        index,
+                        removed,
+                    );
                 }
             }
             _ => {}
+        }
+        self.redraw();
+    }
+
+    pub fn undo_link_removal(&mut self) {
+        let Some(removed) = self.link_undo.take() else {
+            return;
+        };
+        if Instant::now() >= removed.expires {
+            self.notify("Срок отмены истёк");
+            return;
+        }
+        match removed.page {
+            1 => {
+                let index = restore_link(&mut self.marks, removed.index, removed.entry);
+                self.link_search.invalidate(1);
+                if self.recovery.save_marks(&self.marks).is_err() {
+                    remove_link(&mut self.marks, index);
+                    self.link_search.invalidate(1);
+                    self.notify("Не удалось восстановить закладку");
+                } else {
+                    self.notify("Закладка восстановлена");
+                }
+            }
+            2 => {
+                // The user may have visited the same URL during the undo window.
+                if !self.history.iter().any(|(_, url)| *url == removed.entry.1) {
+                    restore_link(&mut self.history, removed.index.min(499), removed.entry);
+                    self.history.truncate(500);
+                }
+                self.link_search.invalidate(2);
+                self.recovery.force_backup();
+                self.dirty = true;
+                self.save();
+                if !self.dirty {
+                    self.notify("Запись восстановлена");
+                }
+            }
+            _ => return,
         }
         self.redraw();
     }
@@ -135,5 +190,20 @@ mod tests {
         assert_eq!(links.len(), 2);
         assert_eq!(remove_link(&mut links, 0).unwrap().0, "Первый");
         assert_eq!(links.len(), 1);
+    }
+
+    #[test]
+    fn undo_restores_a_removed_link_at_its_original_position() {
+        let mut links = vec![
+            ("Первый".into(), "https://one.test/".into()),
+            ("Третий".into(), "https://three.test/".into()),
+        ];
+        restore_link(&mut links, 1, ("Второй".into(), "https://two.test/".into()));
+        assert_eq!(
+            links.iter().map(|(title, _)| title.as_str()).collect::<Vec<_>>(),
+            ["Первый", "Второй", "Третий"]
+        );
+        restore_link(&mut links, usize::MAX, ("Последний".into(), "https://last.test/".into()));
+        assert_eq!(links.last().unwrap().0, "Последний");
     }
 }

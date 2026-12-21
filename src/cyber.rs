@@ -221,7 +221,7 @@ impl Browser {
         c.fill(R(x + w - 74, y + 16, 58, 26), 4, c.surf);
         c.text(
             R(x + w - 74, y + 16, 58, 26),
-            "Ctrl + L",
+            "Ctrl+L",
             12,
             c.ink,
             600,

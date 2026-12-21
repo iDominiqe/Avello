@@ -270,7 +270,11 @@ impl Recovery {
         }
         let bytes = serde_json::to_vec(marks)?;
         write_atomic(&self.dir, MARKS, &bytes)?;
-        write_atomic(&self.dir, MARKS_COPY, &bytes)
+        // bookmarks.json is authoritative. A stale or missing copy is repaired
+        // from it during the next profile load, so a copy failure must not make
+        // callers roll back an edit that was already durably saved.
+        let _ = write_atomic(&self.dir, MARKS_COPY, &bytes);
+        Ok(())
     }
 }
 
@@ -343,6 +347,31 @@ mod tests {
         let (normal, p, _) = temp.open();
         assert!(normal.notice.is_none());
         assert!(p.closed.is_empty());
+    }
+
+    #[test]
+    fn bookmark_copy_failure_keeps_primary_commit_and_repairs_copy_on_load() {
+        let temp = Temp::new("bookmark-copy-failure");
+        let (store, _, _) = temp.open();
+        let old = vec![("Old".into(), "https://old.example/".into())];
+        let new = vec![("New".into(), "https://new.example/".into())];
+        store.save_marks(&old).unwrap();
+
+        fs::create_dir(temp.0.join("bookmarks.backup.tmp")).unwrap();
+        store.save_marks(&new).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Links>(&fs::read(temp.0.join(MARKS)).unwrap()).unwrap(),
+            new
+        );
+
+        fs::remove_dir(temp.0.join("bookmarks.backup.tmp")).unwrap();
+        drop(store);
+        let (_restored, _profile, marks) = temp.open();
+        assert_eq!(marks, new);
+        assert_eq!(
+            fs::read(temp.0.join(MARKS_COPY)).unwrap(),
+            fs::read(temp.0.join(MARKS)).unwrap()
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Native controls on Settings → Appearance. All coordinates are logical pixels.
 use super::*;
-use crate::appearance::{Choice, DENSITY, PANEL_ROWS, RADII, ROW, SPLIT};
+use crate::appearance::{Choice, DENSITY, PANEL_ROWS, ROW, SPLIT};
 
 const SWATCHES: [(usize, u32); 9] = [
     (2, 0x2784ff),
@@ -68,16 +68,21 @@ impl Canvas {
     }
     fn selector(&mut self, r: R, mode: Option<usize>, bg: u32) {
         self.card(r, 18, mix(bg, self.base, 0.57), mix(bg, self.dim, 0.27));
-        for (i, label) in ["Авто", "Светлая", "Тёмная"].iter().enumerate() {
+        for (i, label) in ["Авто", "Светлая", "Тёмная", "Studio"].iter().enumerate()
+        {
             let tile = R(
-                r.0 + 3 + i as i32 * (r.2 - 6) / 3,
+                r.0 + 3 + i as i32 * (r.2 - 6) / 4,
                 r.1 + 3,
-                (r.2 - 6) / 3,
+                (r.2 - 6) / 4,
                 r.3 - 6,
             );
-            let action = A::Look(Choice::Mode(i));
+            let action = if i == 3 {
+                A::Option(40)
+            } else {
+                A::Look(Choice::Mode(i))
+            };
             self.hit(tile, action);
-            let active = mode == Some(i);
+            let active = mode.unwrap_or(3) == i;
             if active {
                 self.halo(tile, 15, bg, self.accent, 10, 0.55);
                 self.card(tile, 15, self.accent, mix(self.accent, 0xffffff, 0.4));
@@ -87,7 +92,7 @@ impl Canvas {
             self.text(
                 tile,
                 label,
-                14,
+                if tile.2 < 79 { 12 } else { 14 },
                 if active { self.base } else { self.ink },
                 if active { 600 } else { 400 },
                 true,
@@ -271,83 +276,142 @@ impl Canvas {
         );
         self.icon(R(r.0 + r.2 - 34, r.1, 26, r.3), "\u{e70d}", 12, self.dim);
     }
+}
 
-    fn sample(&self, r: R, p: &Prefs, bg: u32) {
-        let R(x, y, w, h) = r;
-        let field = design::colors(p).field;
-        let edge = mix(self.surf, self.dim, 0.34);
-        self.halo(r, 13, bg, 0, 8, 0.18);
-        self.card(r, 13, self.base, edge);
-        self.icon(R(x + 7, y + 3, 22, 26), "\u{e734}", 13, self.accent);
-        self.fill(R(x + 31, y + 6, w / 2 - 18, 23), 8, field);
-        self.text(
-            R(x + 39, y + 5, w / 2 - 29, 24),
-            "Новая вкладка",
-            11,
-            self.ink,
-            500,
-            false,
-        );
-        self.fill(R(x + 40, y + 28, w / 2 - 36, 2), 1, self.accent);
-        self.icon(R(x + w / 2 + 15, y + 5, 22, 23), "\u{e710}", 11, self.dim);
-        for (i, icon) in ["\u{e921}", "\u{e922}", "\u{e8bb}"].iter().enumerate() {
-            self.icon(
-                R(x + w - 65 + i as i32 * 19, y + 4, 18, 23),
-                icon,
-                9,
-                self.dim,
-            );
-        }
-        self.icon(R(x + 8, y + 33, 21, 20), "\u{e72b}", 12, self.dim);
-        self.icon(R(x + 29, y + 33, 21, 20), "\u{e72c}", 11, self.dim);
-        self.fill(R(x + 55, y + 33, w - 68, 20), 9, field);
-        self.icon(R(x + w - 34, y + 33, 18, 20), "\u{e734}", 10, self.accent);
-        let page = if p.light && p.skin().is_none() {
-            0xffffff
-        } else {
-            self.base
-        };
-        let window = R(x + 6, y + 58, w - 12, h - 64);
-        self.fill(window, 9, page);
-        let y = y + (h - 194) / 2;
-        self.text(
-            R(x + 10, y + 62, w - 20, 46),
-            "12:45",
-            31,
-            self.ink,
-            400,
-            true,
-        );
-        let bar = R(x + w / 7, y + 112, w * 5 / 7, 27);
-        if p.appearance.strong_focus {
-            self.fill(grow(bar, 2), 14, self.accent);
-        }
-        self.card(bar, 12, field, self.accent);
-        self.icon(R(bar.0 + 6, bar.1, 20, 27), "\u{e721}", 11, self.dim);
-        self.text(
-            R(bar.0 + 31, bar.1, bar.2 - 36, 27),
-            "Поиск или адрес",
-            11,
-            self.dim,
-            400,
-            false,
-        );
-        if p.shortcuts {
-            let step = [42, 36, 30][p.appearance.density];
-            for (i, icon) in ["\u{e774}", "\u{e768}", "\u{e774}", "\u{e734}", "\u{e710}"]
-                .iter()
-                .enumerate()
-            {
-                let tile = R(x + w / 2 + (i as i32 - 2) * step - 12, y + 151, 24, 24);
-                self.fill(tile, 8, mix(page, self.accent, 0.16));
-                self.icon(tile, icon, 12, self.accent);
-            }
-        }
-        self.fill(R(x + 13, window.1 + window.3 - 8, 43, 2), 1, self.accent);
-    }
+// Only a thumbnail survives between WM_PAINT calls. The temporary drawing
+// surface has its own hit map, clip and hover state and never includes a WebView.
+#[derive(PartialEq)]
+struct SampleKey {
+    area: R,
+    size: (i32, i32),
+    palette: design::Colors,
+    appearance: crate::appearance::Settings,
+    theme: String,
+    flags: [bool; 5],
+    page: usize,
+    minute: u16,
+}
+
+pub struct HomePreview {
+    key: SampleKey,
+    bitmap: BackBuffer,
 }
 
 impl Browser {
+    unsafe fn sample(&self, c: &Canvas, r: R, bg: u32) {
+        let p = &self.prefs;
+        let colors = design::colors(p);
+        let area = self.geometry().page;
+        let R(x, y, w, h) = r;
+        c.halo(r, 13, bg, 0, 8, 0.18);
+        c.card(r, 13, c.base, mix(c.surf, c.dim, 0.34));
+        c.icon(R(x + 5, y + 2, 24, 26), "\u{e734}", 12, c.accent);
+        c.fill(R(x + 29, y + 5, w - 94, 20), 8, colors.field);
+        c.text(
+            R(x + 36, y + 3, w - 107, 23),
+            "Новая вкладка",
+            11,
+            c.ink,
+            500,
+            false,
+        );
+        for (i, icon) in ["\u{e921}", "\u{e922}", "\u{e8bb}"].iter().enumerate() {
+            c.icon(R(x + w - 61 + i as i32 * 18, y + 3, 17, 23), icon, 9, c.dim);
+        }
+        let frame = c.rect(R(x + 5, y + 29, w - 10, h - 35));
+        let (fw, fh) = (frame.right - frame.left, frame.bottom - frame.top);
+        if fw <= 0 || fh <= 0 || area.2 <= 0 || area.3 <= 0 {
+            return;
+        }
+        let scale = (fw as f32 / area.2 as f32).min(fh as f32 / area.3 as f32);
+        let (tw, th) = (
+            (area.2 as f32 * scale).round() as i32,
+            (area.3 as f32 * scale).round() as i32,
+        );
+        let key = SampleKey {
+            area,
+            size: (tw, th),
+            palette: colors,
+            appearance: p.appearance,
+            theme: p.theme_id.clone(),
+            flags: [
+                p.glass,
+                p.icons,
+                p.shortcuts,
+                p.resource_widget,
+                !self.scene.is_empty(),
+            ],
+            page: self.tile_page,
+            minute: self.minute,
+        };
+        let mut cache = self.home_preview.borrow_mut();
+        if cache.as_ref().is_none_or(|v| v.key != key) {
+            let k = (1400. / area.2 as f32).min(1000. / area.3 as f32).min(1.);
+            let mut full = BackBuffer::default();
+            let mut bitmap = BackBuffer::default();
+            let Some((dc, _)) = full.ensure(
+                c.dc,
+                ((area.0 + area.2) as f32 * k).ceil() as i32,
+                ((area.1 + area.3) as f32 * k).ceil() as i32,
+            ) else {
+                return;
+            };
+            let Some((small, _)) = bitmap.ensure(c.dc, tw, th) else {
+                return;
+            };
+            SetBkMode(dc, TRANSPARENT as i32);
+            SelectObject(dc, GetStockObject(NULL_PEN));
+            let mut preview = Canvas {
+                dc,
+                k,
+                cyber: design::cyber(p),
+                ink: colors.ink,
+                dim: colors.dim,
+                surf: colors.surface,
+                base: colors.base,
+                accent: colors.accent,
+                hover: A::None,
+                hover_t: 0.,
+                hits: vec![],
+            };
+            let a = preview.rect(area);
+            preview.fill(area, 0, colors.base);
+            self.home(&mut preview, a);
+            SetStretchBltMode(small, HALFTONE);
+            SetBrushOrgEx(small, 0, 0, null_mut());
+            if StretchBlt(
+                small,
+                0,
+                0,
+                tw,
+                th,
+                dc,
+                a.left,
+                a.top,
+                a.right - a.left,
+                a.bottom - a.top,
+                SRCCOPY,
+            ) == 0
+            {
+                return;
+            }
+            *cache = Some(HomePreview { key, bitmap });
+        }
+        if let Some(sample) = cache.as_ref() {
+            BitBlt(
+                c.dc,
+                frame.left + (fw - tw) / 2,
+                frame.top + (fh - th) / 2,
+                tw,
+                th,
+                sample.bitmap.dc,
+                0,
+                0,
+                SRCCOPY,
+            );
+        }
+    }
+
     pub(super) fn draw_appearance(&self, c: &mut Canvas, y: i32, dw: i32) {
         let p = &self.prefs;
         let a = &p.appearance;
@@ -382,14 +446,12 @@ impl Browser {
             false,
         );
         c.picker(R(l, start + 223 + pad * 3, w, 33), 44, p.ui_family(), bg);
-        let radius = p.ui_radius();
-        let index = (0..RADII.len())
-            .min_by_key(|i| RADII[*i].abs_diff(radius))
-            .unwrap_or(2);
+        let (labels, index) = p.radius_labels();
+        let steps: Vec<_> = labels.iter().map(String::as_str).collect();
         c.slider(
             R(l, start + 268 + pad * 4, w, 63),
             "Скругление углов",
-            &["4", "8", "12", "16"],
+            &steps,
             index,
             Choice::Radius,
             bg,
@@ -433,7 +495,11 @@ impl Browser {
         let (l, w) = (x + 19, width - 38);
         c.text(
             R(l, y + 14, w - 60, 26),
-            "Предпросмотр",
+            if p.mode_index().is_some() {
+                "Native"
+            } else {
+                "Avello Studio"
+            },
             16,
             c.ink,
             600,
@@ -451,7 +517,7 @@ impl Browser {
             400,
             false,
         );
-        c.sample(R(l, y + 71 + pad, w, 194 + pad * 4), p, bg);
+        unsafe { self.sample(c, R(l, y + 71 + pad, w, 194 + pad * 4), bg) };
         let gallery = R(l, y + 280 + pad * 6, w, 36);
         let act = A::Option(40);
         c.hit(gallery, act);

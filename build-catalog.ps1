@@ -2,7 +2,7 @@ param([switch]$V2, [string]$Directory = (Join-Path $PSScriptRoot Themes))
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $dir = (Resolve-Path -LiteralPath $Directory).Path
-$names = if ($V2) { 'vision','room-v2','cyber-dark-v2','cyber-light-v2','coast-v2','office-v2','gaming-v2' } else { 'cyber-light','cyber-dark','coast','room','office','gaming' }
+$names = if ($V2) { 'gaming-v2','vision','room-v2','cyber-dark-v2','cyber-light-v2','coast-v2','office-v2' } else { 'cyber-light','cyber-dark','coast','room','office','gaming' }
 $output = if ($V2) { 'catalog-v2.json' } else { 'catalog.json' }
 $items = foreach ($slug in $names) {
     $theme = Get-Content -LiteralPath "$dir/$slug.json" -Raw -Encoding UTF8 | ConvertFrom-Json

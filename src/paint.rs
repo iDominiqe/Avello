@@ -121,7 +121,12 @@ impl Drop for BackBuffer {
 mod download_ui;
 mod media_ui;
 mod skin;
+mod studio;
+pub fn release_studio_layers() {
+    studio::clear();
+}
 mod appearance_ui;
+pub use appearance_ui::HomePreview;
 mod utility;
 #[path="cyber.rs"]
 mod cyber;
@@ -301,6 +306,24 @@ impl Browser {
         let (w, h) = (self.w, self.hgt);
         if w < 1 || h < 1 {
             return;
+        }
+        let home = self.internal_page == 0 && self.current().web.is_none() && !self.launching;
+        if !self.appearance_open() {
+            self.home_preview.take();
+        }
+        if home || self.appearance_open() {
+            if self.prefs.icons && self.prefs.shortcuts {
+                self.tile_icons.load(&self.prefs.tiles);
+            }
+            if self.scene.is_empty() && self.prefs.wallpaper == themes::IMPORTED {
+                if let Some(pixels) = themes::image(&self.prefs.theme_id) {
+                    self.scene = start::effects(pixels, &self.prefs);
+                } else {
+                    // Retry on re-entry. A transient read failure must never change the saved theme.
+                    self.scene.push(0);
+                    self.notify("Фон темы недоступен");
+                }
+            }
         }
         let bw = self.px(w).max(1);
         let bh = self.px(h).max(1);
@@ -1645,16 +1668,7 @@ impl Browser {
             c.btn(R(fx + fw - 60, fy + 2, 28, 28), "\u{e70d}", A::Find(2), false);
             c.btn(R(fx + fw - 32, fy + 2, 28, 28), "\u{e711}", A::Find(0), false);
         }
-        if self.internal_page==0 && self.tabs[self.active].web.is_none() && !self.launching {
-            if self.prefs.icons && self.prefs.shortcuts {self.tile_icons.load(&self.prefs.tiles);}
-            if self.scene.is_empty() && self.prefs.wallpaper==themes::IMPORTED {
-                if let Some(pixels)=themes::image(&self.prefs.theme_id) {
-                    self.scene=start::effects(pixels,&self.prefs);
-                } else {
-                    self.prefs.wallpaper=start::PLAIN;
-                    self.notify("Тема недоступна");
-                }
-            }
+        if home {
             self.home(&mut c, dirty);
         } else if self.tabs[self.active].web.is_some() {
             let R(px, py, pw, ph) = geo.page;
@@ -1696,9 +1710,16 @@ impl Browser {
             let dy = ((1. - enter.min(exit)) * -36.).round() as i32;
             let tr = R(w / 2 - 164, 4 + dy, 328, 30);
             c.card(tr, 10, mix(field, surf, 0.55), mix(surf, accent, 0.4));
+            let undo = self.link_undo.as_ref().is_some_and(|undo| undo.expires > Instant::now());
+            c.hit(tr, if undo { A::UndoLink } else { A::None });
+            if undo {
+                let button = R(tr.0 + tr.2 - 101, tr.1 + 3, 96, 24);
+                c.fill(button, 7, mix(field, accent, if self.hover == A::UndoLink {0.25} else {0.12}));
+                c.text(button, "Отменить", 13, accent, 600, true);
+            }
             c.fill(R(tr.0 + 11, tr.1 + 11, 7, 7), 3, accent);
             c.text(
-                R(tr.0 + 24, tr.1, 294, 30),
+                R(tr.0 + 24, tr.1, if undo { 196 } else { 294 }, 30),
                 &self.message,
                 13,
                 ink,
@@ -1741,10 +1762,13 @@ impl Browser {
     }
     unsafe fn home(&self, c: &mut Canvas, dirty: RECT) {
         use landscape::{W,H};
-        let R(x, y, width, height) = self.area;
-        let d = self.px(if c.cyber{2}else{28});
+        let area = c.rect(self.geometry().page);
+        let (x, y) = (area.left, area.top);
+        let (width, height) = (area.right - x, area.bottom - y);
+        let d = c.p(if c.cyber { 2 } else { 28 });
         let region = CreateRoundRectRgn(x, y, x + width + 1, y + height + 1, d, d);
-        SelectClipRgn(c.dc, region);
+        let clip = SaveDC(c.dc);
+        ExtSelectClipRgn(c.dc, region, RGN_AND);
         DeleteObject(region);
         let mut info = BITMAPINFO::default();
         info.bmiHeader = BITMAPINFOHEADER {
@@ -1759,7 +1783,12 @@ impl Browser {
         SetStretchBltMode(c.dc, COLORONCOLOR);
         let cyber=self.cyber_home_enabled();
         let plain=self.prefs.wallpaper!=themes::IMPORTED || self.scene.len()!=W*H;
-        let light=plain && self.prefs.light;
+        let light = self.prefs.light;
+        let field = design::colors(&self.prefs).field;
+        let glass = self.prefs.glass_skin();
+        let opacity = self.prefs.skin().and_then(|s|s.glass_opacity)
+            .map_or(208, |v| (u16::from(v)*255/100) as u8);
+        let edge = mix(field, c.accent, 0.32);
         if plain {
             c.fill(self.geometry().page,0,if light && self.prefs.skin().is_none(){0xffffff}else{c.base});
         } else if dirty.right>x && dirty.bottom>y {
@@ -1768,7 +1797,7 @@ impl Browser {
         }
         if cyber {
             self.cyber_home(c);
-            SelectClipRgn(c.dc,null_mut());
+            RestoreDC(c.dc,clip);
             return;
         }
         let R(left, top, pw, ph) = self.geometry().page;
@@ -1811,53 +1840,42 @@ impl Browser {
         let cols=((pw-32)/86).clamp(2,6);
         let R(_,cy,span,_)=self.search_box();
         let room=self.prefs.room();
-        if room {c.room_clock(mid,cy,&now,&date);}else{
-        c.text(
-            R(mid - 200, cy - 165, 400, 108),
-            &format!("{:02}:{:02}", now.wHour, now.wMinute),
-            self.prefs.skin().map_or(88,|s|i32::from(s.clock_size)),
-            if light{c.base}else{0x0b1224},
-            500,
-            true,
-        );
-        c.text(
-            R(mid - 200, cy - 167, 400, 108),
-            &format!("{:02}:{:02}", now.wHour, now.wMinute),
-            self.prefs.skin().map_or(88,|s|i32::from(s.clock_size)),
-            if light{c.ink}else{0xffffff},
-            500,
-            true,
-        );
-        c.text(
-            R(mid - 190, cy - 64, 380, 32),
-            &date,
-            17,
-            if light{c.base}else{0x0b1224},
-            500,
-            true,
-        );
-        c.text(
-            R(mid - 190, cy - 65, 380, 32),
-            &date,
-            17,
-            if light{c.dim}else{0xe5eafe},
-            500,
-            true,
-        );
+        if room {
+            c.room_clock(mid,cy,&now,&date);
+        } else {
+            let time = format!("{:02}:{:02}", now.wHour, now.wMinute);
+            let size = self.prefs.skin().map_or(88, |s| i32::from(s.clock_size));
+            let written = self.prefs.skin().is_some()
+                && c.studio_clock(mid, cy - 167, &time, &date, size, !plain);
+            if !written {
+                if !plain {
+                    c.text(R(mid-200,cy-165,400,108),&time,size,0x09091b,500,true);
+                    c.text(R(mid-190,cy-64,380,32),&date,17,0x09091b,500,true);
+                }
+                c.text(R(mid-200,cy-167,400,108),&time,size,c.ink,500,true);
+                c.text(R(mid-190,cy-65,380,32),&date,17,c.dim,500,true);
+            }
         }
         let search = R(mid - span / 2, cy, span, 58);
         c.hit(search, A::HomeSearch);
-        if room {c.room_search(search,self.home_input);}
-        else if self.prefs.glass_skin() && !self.home_input {
-            c.lens(search,design::colors(&self.prefs).field,if c.hover==A::HomeSearch{229}else{200},20);
-        }else{
-        let border=if self.home_input || c.hover==A::HomeSearch{c.accent}else{mix(c.base,c.dim,0.38)};
-        if self.prefs.appearance.strong_focus && self.home_input {
-            c.fill(R(search.0-2,search.1-2,search.2+4,search.3+4),26,c.accent);
+        if room {
+            c.room_search(search, self.home_input);
+        } else {
+            let hot = c.hover == A::HomeSearch;
+            let radius = if glass { 20 } else { 24 };
+            if self.prefs.appearance.strong_focus && self.home_input {
+                c.fill(R(search.0-2, search.1-2, search.2+4, search.3+4), radius+2, c.accent);
+            }
+            if glass {
+                // An opaque field matches the native edit control during input.
+                let alpha = if self.home_input { 255 } else if hot { opacity.max(240) } else { opacity };
+                c.lens(search, field, alpha, radius, self.home_input);
+            } else {
+                let border = if self.home_input || hot { c.accent } else { mix(c.base,c.dim,0.38) };
+                c.card(search, radius, field, border);
+            }
         }
-        c.card(search,24,design::colors(&self.prefs).field,border);
-        }
-        c.icon(R(search.0 + 10, cy, 46, 58), "\u{e721}", 19, c.dim);
+        c.icon(R(search.0 + 10, cy, 46, 58), "\u{e721}", 19, if glass {c.accent} else {c.dim});
         c.text(
             R(search.0 + 59, cy - 1, span - 148, 58),
             if self.home_input {""} else {"Поиск или адрес сайта"},
@@ -1866,15 +1884,9 @@ impl Browser {
             400,
             false,
         );
-        c.fill(R(mid + span / 2 - 78, cy + 15, 60, 28), 8, if room{0xffdbef}else{0xe0e5f1});
-        c.text(
-            R(mid + span / 2 - 78, cy + 15, 60, 28),
-            "Ctrl + L",
-            12,
-            0x525d79,
-            600,
-            true,
-        );
+        let hint = R(mid + span / 2 - 83, cy + 15, 66, 28);
+        c.card(hint, 8, mix(field, c.accent, 0.09), mix(field, c.dim, 0.24));
+        c.text(hint, "Ctrl+L", 12, c.ink, 600, true);
         if self.prefs.shortcuts {
             let step=(span/cols).min([110,100,88][self.prefs.appearance.density]);
             for k in 0..=count{
@@ -1901,17 +1913,20 @@ impl Browser {
                     c.fill(R(xx-28,yy-4,56,56),19,if source{0x788db5}else{c.accent});
                 }
                 let favicon=tile.filter(|_|self.prefs.icons).and_then(|t|self.tile_icons.get(t));
-                let dark=favicon.is_some_and(|icon|icon.1);
-                let tile_bg=match (dark,hover){(true,true)=>0x35445f,(true,false)=>0x212d43,(false,true)=>0xffffff,_=>0xe8ebf7};
-                if room {c.room_tile(xx,yy,col,dark,hover);}
-                else if self.prefs.glass_skin() {
-                    c.lens(R(xx-26,yy-2,52,52),if favicon.is_some(){tile_bg}else{c.base},if hover{248}else{183},12);
+                let dark = favicon.map_or(!light, |icon| icon.1);
+                let fill = if dark == !light {
+                    if hover { c.surf } else { field }
+                } else if dark { 0x212d43 } else { 0xf4f5ff };
+                if room { c.room_tile(xx,yy,col,dark,hover); }
+                else if glass {
+                    c.lens(R(xx-26,yy-2,52,52),fill,if hover || favicon.is_some(){opacity.max(244)}else{opacity},12,hover);
+                } else {
+                    c.card(R(xx-24,yy,48,48),16,fill,if hover{c.accent}else{edge});
                 }
-                else {c.card(R(xx-24,yy,48,48),16,tile_bg,if hover{c.accent}else if dark{0x65708a}else{0xc7cde1});}
                 if let Some(icon)=favicon{
                     DrawIconEx(c.dc,c.p(xx-13),c.p(yy+11),icon.0,c.p(26),c.p(26),0,null_mut(),DI_NORMAL);
                 }else{
-                    c.text(R(xx-24,yy-1,48,48),&letter,if letter.len()==2{17}else{22},if self.prefs.glass_skin(){c.ink}else{color},700,true);
+                    c.text(R(xx-24,yy-1,48,48),&letter,if letter.len()==2{17}else{22},if room {color} else if tile.is_none() || hover {c.accent} else if light {color} else {c.ink},700,true);
                 }
                 if room {
                     let rect=R(xx-step/2+5,yy+55,step-10,22);
@@ -1919,32 +1934,35 @@ impl Browser {
                     c.text(rect,label,12,0x482666,600,true);
                     continue;
                 }
-                if !light{c.text(R(xx-step/2+2,yy+54,step-4,22),label,13,0x141928,700,true);}
-                c.text(R(xx-step/2+2,yy+53,step-4,22),label,13,if light{c.ink}else{0xffffff},600,true);
+                if !plain {
+                    let bg = if light {0xffffff} else {0x08081b};
+                    c.text(R(xx-step/2+2,yy+54,step-4,22),label,13,bg,700,true);
+                }
+                c.text(R(xx-step/2+2,yy+53,step-4,22),label,13,c.ink,600,true);
             }
         }
         if self.prefs.resource_widget && (cy-top>205 || pw>850) {
             let r=R(left+14,top+13,236,32);
             c.hit(r,A::Page(6));
-            c.card(r,14,if c.hover==A::Page(6){0x334266}else{0x172339},0x425070);
-            c.fill(R(r.0+12,r.1+13,6,6),3,0x75e3bc);
-            c.text(R(r.0+24,r.1,204,32),&self.monitor.rows[0],12,0xe7efff,600,true);
+            c.card(r,14,if c.hover==A::Page(6){c.surf}else{field},edge);
+            c.fill(R(r.0+12,r.1+13,6,6),3,c.accent);
+            c.text(R(r.0+24,r.1,204,32),&self.monitor.rows[0],12,c.ink,600,true);
         }
         let foot=top+ph-40;
         if pw>420 && ph>445 && (pages==1 || !self.prefs.shortcuts){
-            c.text(R(left+16,foot,224,28),if self.prefs.glass_skin(){"✦   A V E L L O    /    V I S I O N"}else{"✦   A V E L L O"},11,if light{c.dim}else{0xe5eafe},600,false);
+            c.text(R(left+16,foot,224,28),if self.prefs.skin().is_some(){"✦   A V E L L O    /    S T U D I O"}else{"✦   A V E L L O"},11,if plain{c.dim}else{c.ink},600,false);
         }
         if pages>1 && self.prefs.shortcuts{
             let rect=R(left+12,foot,100,28);
-            c.hit(rect,A::NextLinks); c.fill(rect,12,0x25304d);
-            c.text(rect,&format!("{} / {}   →",offset/cap+1,pages),13,0xffffff,600,true);
+            c.hit(rect,A::NextLinks); c.card(rect,12,field,edge);
+            c.text(rect,&format!("{} / {}   →",offset/cap+1,pages),13,c.ink,600,true);
         }
         let wp_rect=R(left+pw-164,foot,150,28);
         c.hit(wp_rect,A::Option(40));
         c.card(wp_rect,12,if c.hover==A::Option(40){c.surf}else{design::colors(&self.prefs).field},mix(c.base,c.dim,0.24));
         c.icon(R(wp_rect.0+12,foot,22,28),"\u{e790}",14,c.accent);
         c.text(R(wp_rect.0+36,foot,108,28),"Галерея тем",13,c.ink,500,true);
-        SelectClipRgn(c.dc, null_mut());
+        RestoreDC(c.dc,clip);
     }
 }
 

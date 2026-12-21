@@ -44,7 +44,7 @@ unsafe fn snapshots(
     }
     render!(w:w,hgt:h,area:R(0,0,1,1),active:0,tabs:sample,internal_page:0,settings_group:1,
         message:String::new(),settings_query:String::new(),settings_cache:None,regions:vec![],
-        hover:A::None,paint_buf:Default::default(),motion:Default::default(),tile_page:0,
+        hover:A::None,paint_buf:Default::default(),home_preview:Default::default(),motion:Default::default(),tile_page:0,
         home_input:false,launching:false,scroll:Default::default(),offset:0,minute:0,
         split:None);
     Some((bitmaps, [a, z]))

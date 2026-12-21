@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.18.0 · Avello Studio and bookmark recovery
+
+- Added Studio alongside plain Native modes. The new Neon wallpaper is a separate gallery download.
+- Reused the new tab renderer for the Appearance thumbnail, including the wallpaper, real shortcuts and clock. Fixed shortcut contrast and the Ctrl+L hint.
+- Added cached Direct2D glass surfaces and DirectWrite clock text for compatible themes with a GDI fallback. Theme authors can set the optional `style.glass_opacity` percentage.
+- Show the exact theme radius and identify the active package among installed variants. Keep the wallpaper preference if the image is temporarily unavailable.
+
+- Added a five-second Undo action to the removal toast for bookmarks and history entries.
+- A failed backup copy no longer rolls back an edit saved in bookmarks.json. Startup repairs the copy from the primary file.
+- Restored removed entries at their prior list position when Undo succeeds.
+
 ## 1.17.0 · Bookmark, history and tab controls
 
 - Added edit and delete buttons to bookmarks and a delete button to every history entry. Right-click opens a menu with open in a new tab, copy link, edit bookmark and delete.

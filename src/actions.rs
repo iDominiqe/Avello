@@ -295,6 +295,11 @@ impl Browser {
                     self.history.clear();
                     self.closed.clear();
                     self.recovery.clear_history();
+                    if self.link_undo.as_ref().is_some_and(|undo| undo.page == 2) {
+                        self.link_undo = None;
+                        self.message.clear();
+                        self.until = None;
+                    }
                     self.link_search.invalidate(2);
                 }
             },

@@ -1,0 +1,302 @@
+//! Cached, transparent DirectWrite layer for the clock in gallery themes.
+//! Direct2D is created lazily. Native modes and the fallback use the GDI painter.
+use super::*;
+use windows::{
+    core::{w, PCWSTR},
+    Win32::Graphics::{
+        Direct2D::{Common::*, *},
+        DirectWrite::*,
+        Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+        Gdi,
+    },
+};
+
+#[derive(PartialEq)]
+struct Key {
+    time: String,
+    date: String,
+    family: &'static str,
+    size: i32,
+    height: i32,
+    ink: u32,
+    dim: u32,
+    shadow: bool,
+}
+
+thread_local! {
+    static CLOCK: RefCell<Option<(Key, Option<BackBuffer>)>> = const { RefCell::new(None) };
+}
+
+fn color(rgb: u32, a: f32) -> D2D1_COLOR_F {
+    let channel = |n: u32| ((rgb >> n) & 255) as f32 / 255.;
+    D2D1_COLOR_F {
+        r: channel(16),
+        g: channel(8),
+        b: channel(0),
+        a,
+    }
+}
+
+unsafe fn surface(dc: HDC, width: i32, height: i32) -> Option<(BackBuffer, ID2D1DCRenderTarget)> {
+    if width < 1 || height < 1 || width.saturating_mul(height) > 1_200_000 {
+        return None;
+    }
+    // Unlike a screen-compatible bitmap, a top-down BGRA DIB keeps the alpha channel.
+    let mut layer = BackBuffer {
+        dc: CreateCompatibleDC(dc),
+        w: width,
+        h: height,
+        ..Default::default()
+    };
+    if layer.dc.is_null() {
+        return None;
+    }
+    let mut info = BITMAPINFO::default();
+    info.bmiHeader = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: width,
+        biHeight: -height,
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB,
+        ..Default::default()
+    };
+    let mut bits = null_mut();
+    layer.bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if layer.bmp.is_null() {
+        return None;
+    }
+    layer.old = SelectObject(layer.dc, layer.bmp);
+    let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok()?;
+    let target = factory
+        .CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.,
+            dpiY: 96.,
+            ..Default::default()
+        })
+        .ok()?;
+    target
+        .BindDC(
+            Gdi::HDC(layer.dc),
+            &windows::Win32::Foundation::RECT {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            },
+        )
+        .ok()?;
+    Some((layer, target))
+}
+
+unsafe fn composite(dc: HDC, x: i32, y: i32, layer: &BackBuffer) -> bool {
+    GdiAlphaBlend(
+        dc,
+        x,
+        y,
+        layer.w,
+        layer.h,
+        layer.dc,
+        0,
+        0,
+        layer.w,
+        layer.h,
+        BLENDFUNCTION {
+            BlendOp: 0,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        },
+    ) != 0
+}
+
+unsafe fn render(dc: HDC, key: &Key, width: i32) -> Option<BackBuffer> {
+    let (layer, target) = surface(dc, width, key.height)?;
+    let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+    let scale = key.height as f32 / 144.;
+    let family = wide(key.family);
+    let format = |px, weight| -> windows::core::Result<IDWriteTextFormat> {
+        let fmt = write.CreateTextFormat(
+            PCWSTR(family.as_ptr()),
+            None,
+            weight,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            px,
+            w!("ru-RU"),
+        )?;
+        fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+        fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        Ok(fmt)
+    };
+    let clock = format(key.size as f32, DWRITE_FONT_WEIGHT_LIGHT).ok()?;
+    let caption = format(17. * scale, DWRITE_FONT_WEIGHT_MEDIUM).ok()?;
+    let brush = target
+        .CreateSolidColorBrush(&color(key.ink, 1.), None)
+        .ok()?;
+    target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    target.BeginDraw();
+    target.Clear(None);
+    for (s, font, y, h, tint) in [
+        (&key.time, &clock, 0., 108., key.ink),
+        (&key.date, &caption, 105., 32., key.dim),
+    ] {
+        let text: Vec<_> = s.encode_utf16().collect();
+        let draw = |dy: f32, rgba: D2D1_COLOR_F| {
+            brush.SetColor(&rgba);
+            let rect = D2D_RECT_F {
+                left: 0.,
+                right: width as f32,
+                top: (y + dy) * scale,
+                bottom: (y + h + dy) * scale,
+            };
+            target.DrawText(
+                &text,
+                font,
+                &rect,
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        };
+        if key.shadow {
+            draw(2., color(0x030417, 0.45));
+            draw(1., color(0x030417, 0.6));
+        }
+        draw(0., color(tint, 1.));
+    }
+    target.EndDraw(None, None).ok()?;
+    Some(layer)
+}
+
+impl Canvas {
+    pub(super) unsafe fn studio_clock(
+        &self,
+        mid: i32,
+        y: i32,
+        time: &str,
+        date: &str,
+        size: i32,
+        shadow: bool,
+    ) -> bool {
+        let key = Key {
+            time: time.into(),
+            date: date.into(),
+            family: design::family(),
+            size: self.p(size),
+            height: self.p(144),
+            ink: self.ink,
+            dim: self.dim,
+            shadow,
+        };
+        let width = self.p(400);
+        CLOCK.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.as_ref().is_none_or(|(k, _)| k != &key) {
+                let layer = render(self.dc, &key, width);
+                *cache = Some((key, layer));
+            }
+            let Some((_, Some(layer))) = cache.as_ref() else {
+                return false;
+            };
+            composite(self.dc, self.p(mid) - layer.w / 2, self.p(y), layer)
+        })
+    }
+}
+
+#[derive(PartialEq)]
+struct Glass {
+    width: i32,
+    height: i32,
+    radius: i32,
+    tint: u32,
+    rim: u32,
+    opacity: u8,
+}
+impl Glass {
+    unsafe fn render(&self, dc: HDC) -> Option<BackBuffer> {
+        let (layer, target) = surface(dc, self.width, self.height)?;
+        let brush = target
+            .CreateSolidColorBrush(&color(self.tint, self.opacity as f32 / 255.), None)
+            .ok()?;
+        let shape = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: 0.5,
+                top: 0.5,
+                right: self.width as f32 - 0.5,
+                bottom: self.height as f32 - 0.5,
+            },
+            radiusX: self.radius as f32,
+            radiusY: self.radius as f32,
+        };
+        target.BeginDraw();
+        target.Clear(None);
+        target.FillRoundedRectangle(&shape, &brush);
+        brush.SetColor(&color(self.rim, 0.7));
+        target.DrawRoundedRectangle(&shape, &brush, 1., None);
+        target.EndDraw(None, None).ok()?;
+        Some(layer)
+    }
+}
+
+// Cache identical tiles once for all shortcuts. Cap both the entry count and
+// the number of bitmap pixels, including while resizing on a high-DPI monitor.
+type GlassCache = std::collections::VecDeque<(Glass, Option<BackBuffer>)>;
+thread_local! {
+    static PANELS: RefCell<GlassCache> = const { RefCell::new(GlassCache::new()) };
+}
+
+impl Canvas {
+    pub(super) unsafe fn glass_layer(
+        &self,
+        r: RECT,
+        tint: u32,
+        opacity: u8,
+        radius: i32,
+        rim: u32,
+    ) -> bool {
+        let key = Glass {
+            width: r.right - r.left,
+            height: r.bottom - r.top,
+            radius,
+            tint,
+            opacity,
+            rim,
+        };
+        PANELS.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            let idx = if let Some(i) = cache.iter().position(|(k, _)| k == &key) {
+                i
+            } else {
+                let layer = key.render(self.dc);
+                cache.push_front((key, layer));
+                let mut pixels = 0i64;
+                let keep = cache
+                    .iter()
+                    .take(10)
+                    .take_while(|(key, _)| {
+                        pixels += i64::from(key.width) * i64::from(key.height);
+                        pixels <= 1_200_000
+                    })
+                    .count()
+                    .max(1);
+                cache.truncate(keep);
+                0
+            };
+            cache[idx]
+                .1
+                .as_ref()
+                .is_some_and(|layer| composite(self.dc, r.left, r.top, layer))
+        })
+    }
+}
+pub(super) fn clear() {
+    PANELS.with(|cache| cache.borrow_mut().clear());
+    CLOCK.with(|cache| cache.take());
+}

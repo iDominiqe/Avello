@@ -11,15 +11,23 @@ impl Canvas {
             return (rad + i32::from(chosen) - 12).clamp(1, r.3.min(r.2) / 2);
         }
         design::style().map_or(rad, |s| {
-            (rad + i32::from(s.radius) - 10).clamp(0, r.3.min(r.2) / 2)
+            (rad + i32::from(s.radius) - 12).clamp(0, r.3.min(r.2) / 2)
         })
     }
 
     // Translucency is confined to the browser's own backbuffer. Never sample
     // the desktop or the contents of any web page.
-    pub(super) unsafe fn lens(&self, r: R, col: u32, opacity: u8, radius: i32) {
+    pub(super) unsafe fn lens(&self, r: R, col: u32, opacity: u8, radius: i32, focused: bool) {
         let radius = self.p(self.surface_radius(r, radius) * 2);
         let r = self.rect(r);
+        let rim = if focused {
+            self.accent
+        } else {
+            mix(col, self.accent, 0.48)
+        };
+        if self.glass_layer(r, col, opacity, radius / 2, rim) {
+            return;
+        }
         let region = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, radius, radius);
         if region.is_null() {
             return;
@@ -28,7 +36,7 @@ impl Canvas {
         ExtSelectClipRgn(self.dc, region, RGN_AND);
         self.tint(r, col, opacity);
         let brush = GetStockObject(DC_BRUSH);
-        SetDCBrushColor(self.dc, rgb(mix(col, 0xffffff, 0.28)));
+        SetDCBrushColor(self.dc, rgb(rim));
         FrameRgn(self.dc, region, brush, 1, 1);
         RestoreDC(self.dc, saved);
         DeleteObject(region);

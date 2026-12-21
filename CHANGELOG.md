@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.18.1 · Tabs and address bar
+
+- Added smooth tab opening, closing and rearrangement. Tab controls follow their visible positions during transitions.
+- Kept the overflow position stable when switching between visible tabs. Added an All tabs button and overflow indicator.
+- Grouped toolbar actions outside the address field, aligned suggestions with the field and added a themed focus ring and an empty-field hint.
+- Added first-click address selection while preserving native text editing, range selection and keyboard shortcuts.
+- Reused rounded panel edges and limited header animation repaints to the top of the window.
+
 ## 1.18.0 · Avello Studio and bookmark recovery
 
 - Added Studio alongside plain Native modes. The new Neon wallpaper is a separate gallery download.

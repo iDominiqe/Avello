@@ -1,4 +1,10 @@
-# Avello Native 1.18.0 · Windows x64
+# Avello Native 1.18.1 · Windows x64
+
+### Tabs and address bar
+
+The chevron next to the window controls opens **All tabs** (Ctrl+Shift+Y). A dot marks tabs outside the visible row. Hover over a narrow background tab to reveal its close button. Use the middle mouse button to close a tab by its title.
+
+Click the address once to select it, click again to place the caret or drag to select a range. Ctrl+L still selects the address. Bookmark controls stay inside the field, with media, downloads, extensions and passwords grouped on the right. The motion setting under **Appearance** also controls tab animations.
 
 ### Avello Studio and Native
 

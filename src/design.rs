@@ -108,8 +108,11 @@ pub unsafe fn page_brush(dc: HDC) -> isize {
     SetDCBrushColor(dc, base);
     GetStockObject(DC_BRUSH) as isize
 }
+pub fn edit_palette() -> Colors {
+    PALETTE.with(Cell::get)
+}
 pub unsafe fn edit_color(dc: HDC) -> isize {
-    let c = PALETTE.with(Cell::get);
+    let c = edit_palette();
     SetBkMode(dc, OPAQUE as i32);
     SetTextColor(dc, rgb(c.ink));
     SetBkColor(dc, rgb(c.field));
@@ -334,8 +337,8 @@ pub fn frame_interval_ms(hz: u32) -> u32 {
 #[derive(Default)]
 pub struct Motion {
     pub tab: Option<Instant>,
-    pub tab_from: i32,
-    pub tab_to: i32,
+    pub strip: chrome::Strip,
+    pub header_hover: bool,
     pub hover: Option<Instant>,
     pub focus: Option<Instant>,
     pub focus_in: bool,
@@ -434,15 +437,14 @@ impl Motion {
             }
         }
     }
-    pub fn start_tab_glide(&mut self, h: HWND, enabled: bool, from_x: i32, to_x: i32) {
-        if !enabled {
+    pub fn update_strip(&mut self, h: HWND, enabled: bool, width: i32, tabs: &[Tab], active: usize) {
+        if self.strip.update(width, tabs, active, enabled) {
+            self.tab = Some(Instant::now());
+            self.ensure_timer(h, true);
+        } else if !enabled {
             self.tab = None;
-            return;
         }
-        self.tab = Some(Instant::now());
-        self.tab_from = from_x;
-        self.tab_to = to_x;
-        self.ensure_timer(h, true);
+        self.strip.sample(progress(self.tab));
     }
     pub fn start_hover(&mut self, h: HWND, enabled: bool) {
         self.hover = enabled.then(Instant::now);

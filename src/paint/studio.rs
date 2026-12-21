@@ -94,7 +94,7 @@ unsafe fn surface(dc: HDC, width: i32, height: i32) -> Option<(BackBuffer, ID2D1
     Some((layer, target))
 }
 
-unsafe fn composite(dc: HDC, x: i32, y: i32, layer: &BackBuffer) -> bool {
+unsafe fn composite(dc: HDC, x: i32, y: i32, layer: &BackBuffer, alpha: u8) -> bool {
     GdiAlphaBlend(
         dc,
         x,
@@ -109,7 +109,7 @@ unsafe fn composite(dc: HDC, x: i32, y: i32, layer: &BackBuffer) -> bool {
         BLENDFUNCTION {
             BlendOp: 0,
             BlendFlags: 0,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: alpha,
             AlphaFormat: AC_SRC_ALPHA as u8,
         },
     ) != 0
@@ -205,7 +205,7 @@ impl Canvas {
             let Some((_, Some(layer))) = cache.as_ref() else {
                 return false;
             };
-            composite(self.dc, self.p(mid) - layer.w / 2, self.p(y), layer)
+            composite(self.dc, self.p(mid) - layer.w / 2, self.p(y), layer, 255)
         })
     }
 }
@@ -261,8 +261,23 @@ impl Canvas {
         radius: i32,
         rim: u32,
     ) -> bool {
+        self.panel_layer(r, tint, opacity, radius, rim, 255)
+    }
+    pub(super) unsafe fn panel_layer(
+        &self,
+        r: RECT,
+        tint: u32,
+        opacity: u8,
+        radius: i32,
+        rim: u32,
+        alpha: u8,
+    ) -> bool {
+        // A rounded rectangle has a uniform middle. Store both end caps
+        // and one center column even as the tab or address width changes.
+        let width = r.right - r.left;
+        let cap = radius + 2;
         let key = Glass {
-            width: r.right - r.left,
+            width: width.min(2 * cap + 1),
             height: r.bottom - r.top,
             radius,
             tint,
@@ -279,7 +294,7 @@ impl Canvas {
                 let mut pixels = 0i64;
                 let keep = cache
                     .iter()
-                    .take(10)
+                    .take(24)
                     .take_while(|(key, _)| {
                         pixels += i64::from(key.width) * i64::from(key.height);
                         pixels <= 1_200_000
@@ -289,10 +304,35 @@ impl Canvas {
                 cache.truncate(keep);
                 0
             };
-            cache[idx]
-                .1
-                .as_ref()
-                .is_some_and(|layer| composite(self.dc, r.left, r.top, layer))
+            let Some(layer) = cache[idx].1.as_ref() else {
+                return false;
+            };
+            if width == layer.w {
+                return composite(self.dc, r.left, r.top, layer, alpha);
+            }
+            let blit = |offset, length, src, span| {
+                GdiAlphaBlend(
+                    self.dc,
+                    r.left + offset,
+                    r.top,
+                    length,
+                    layer.h,
+                    layer.dc,
+                    src,
+                    0,
+                    span,
+                    layer.h,
+                    BLENDFUNCTION {
+                        BlendOp: 0,
+                        BlendFlags: 0,
+                        SourceConstantAlpha: alpha,
+                        AlphaFormat: AC_SRC_ALPHA as u8,
+                    },
+                ) != 0
+            };
+            blit(0, cap, 0, cap)
+                && blit(cap, width - 2 * cap, cap, 1)
+                && blit(width - cap, cap, cap + 1, cap)
         })
     }
 }

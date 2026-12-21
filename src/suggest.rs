@@ -139,7 +139,10 @@ impl Browser {
             (self.w-420,75,400)
         }else if self.home_input {
             let R(x,y,w,h)=self.search_box();(x,y+h+6,w)
-        }else{(132,75,self.w-208)};
+        } else {
+            let R(x,y,w,h) = chrome::Toolbar::new(self.w).bar;
+            (x, y+h+3, w)
+        };
         let room = ((self.hgt - top - 15) / 46).clamp(0,7) as usize;
         let p = &mut self.popup;
         p.width = width;

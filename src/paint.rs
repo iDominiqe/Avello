@@ -1,5 +1,5 @@
 use super::*;
-use design::{ease_out_back, progress, progress_ms};
+use design::{ease_out_back, progress_ms};
 use landscape::mix;
 
 use std::collections::HashMap;
@@ -122,6 +122,7 @@ mod download_ui;
 mod media_ui;
 mod skin;
 mod studio;
+mod header;
 pub fn release_studio_layers() {
     studio::clear();
 }
@@ -361,94 +362,7 @@ impl Browser {
         let room_style=self.prefs.room();
         let glass = self.prefs.glass && !c.cyber && !room_style;
         let edge = mix(base, accent, 0.2);
-        let draw_addr_strip = |c: &mut Canvas, b: &Browser| {
-            for (i, (glyph, action)) in [
-                ("\u{e72b}", A::Back),
-                ("\u{e72a}", A::Forward),
-                ("\u{e72c}", A::Reload),
-                ("\u{e80f}", A::Home),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                c.btn(R(8 + i as i32 * 30, 43, 28, 28), glyph, action, false);
-            }
-            let t = &b.tabs[b.active];
-            let bar = R(133, 42, w - 210, 30);
-            let focus_t = b.motion.focus_level(GetFocus() == b.edit);
-            let idle_border = if glass {
-                mix(base, dim, 0.25)
-            } else {
-                mix(field, dim, 0.14)
-            };
-            if b.prefs.appearance.strong_focus && GetFocus() == b.edit {
-                c.fill(R(130,39,w-204,36),13,accent);
-            }
-            c.card(
-                R(132, 41, w - 208, 32),
-                11,
-                field,
-                mix(if room_style{0xc39bdd}else{idle_border}, accent, focus_t),
-            );
-            c.hit(bar, A::Focus);
-            if t.busy {
-                let track_w = (bar.2 - 32).max(24);
-                let span = (track_w / 3).clamp(32, 120);
-                let phase = b.motion.loading_phase().unwrap_or(0.35);
-                let lx = bar.0 + 16 + ((track_w - span) as f32 * phase).round() as i32;
-                c.fill(R(lx, bar.1 + bar.3 - 3, span, 2), 1, accent);
-            }
-            c.btn(
-                R(135, 43, 28, 28),
-                "\u{e83d}",
-                A::Page(7),
-                b.internal_page == 7 || b.shield.enabled(t),
-            );
-            c.btn(R(w-226,43,28,28),"\u{e8d6}",A::Media(media::Control::Panel),b.popup.media || b.tabs.iter().any(|t|t.media.playing() || t.audible));
-            c.btn(R(w-196,43,28,28),"\u{e896}", A::DownloadPopup, b.popup.downloads || b.internal_page==pages::DOWNLOADS);
-            if b.downloads.iter().any(|d|d.running) {c.fill(R(w-175,46,6,6),3,accent);}
-            c.btn(
-                R(w - 166, 43, 28, 28),
-                "\u{ea86}",
-                A::Page(9),
-                b.internal_page == 9 || b.extensions.count_enabled() > 0,
-            );
-            c.btn(
-                R(w - 136, 43, 28, 28),
-                "\u{e8d7}",
-                A::Page(8),
-                b.internal_page == 8 || b.passwords.has_match(&t.url) || b.has_password_offer(),
-            );
-            let marked = b.marks.iter().any(|(_, s)| s == &t.url);
-            c.btn(
-                R(w - 106, 43, 28, 28),
-                if marked { "\u{e735}" } else { "\u{e734}" },
-                A::Mark,
-                marked,
-            );
-            {
-                let pr = R(w - 70, 43, 28, 28);
-                c.hit(pr, A::Page(10));
-                let active_p = b.internal_page == 10;
-                let hover_p = b.hover == A::Page(10);
-                let (pcol, picon) = if b.profiles.guest {
-                    (dim, "\u{e77b}")
-                } else if let Some(entry) = b.current_profile_entry() {
-                    (
-                        profiles::avatar_color(entry.color, b.prefs.light),
-                        profiles::ICONS[entry.icon % profiles::ICONS.len()].1,
-                    )
-                } else {
-                    (accent, "\u{e77b}")
-                };
-                if active_p || hover_p {
-                    c.fill(pr, 14, if active_p { accent } else { surf });
-                }
-                c.fill(R(pr.0 + 3, pr.1 + 3, 22, 22), 11, pcol);
-                c.icon(pr, picon, 12, base);
-            }
-            c.btn(R(w - 38, 43, 28, 28), "\u{e712}", A::Menu(None), false);
-        };
+        self.motion.update_strip(self.h, self.prefs.motion, w, &self.tabs, self.active);
         if !fresh
             && self.motion.loading.is_some()
             && !self.motion.has_interactive()
@@ -457,7 +371,7 @@ impl Browser {
         {
             c.fill(R(0, 38, w + 2, 38), 0, base);
             if self.prefs.glass_skin(){c.glass_strip(w,h,self.internal_page!=0);}
-            draw_addr_strip(&mut c, self);
+            self.address_strip(&mut c,field);
             BitBlt(
                 out,
                 dirty.left,
@@ -471,11 +385,10 @@ impl Browser {
             );
             return;
         }
-        // During the underline animation only the tab strip is invalid.
-        // Keep the hit map from the full paint triggered by activation.
+        // Each frame owns its tab hit targets. Retain the rest of the page on partial paints.
         let strip_only = !fresh && self.message.is_empty()
-            && (self.motion.tab.is_some() || self.current().web.is_some())
             && dirty.bottom <= (38. * self.scale).ceil() as i32;
+        let header_only = !fresh && self.message.is_empty() && dirty.bottom <= self.px(76);
         let clip=SaveDC(dc);
         if !fresh {
             IntersectClipRect(dc,dirty.left,dirty.top,dirty.right,dirty.bottom);
@@ -493,156 +406,19 @@ impl Browser {
         c.fill(R(0, 0, w + 2, if strip_only { 39 } else { h + 2 }), 0, base);
         if self.prefs.glass_skin(){c.glass_strip(w,h,self.internal_page!=0);}
         let geo = self.geometry();
-        c.hit(R(0, 0, w, 38), A::Drag);
-        if room_style {c.pixel_heart(15,13,2,0xf052a6);}
-        else if c.cyber {c.slashes(12,12,2,14,c.signal());}
-        else {c.text(R(12, 2, 24, 34), "✦", 22, accent, 600, true);}
-        c.text(R(38, 2, 66, 34), if c.cyber{"AVELLO"}else{"Avello"}, 15, ink, 650, false);
-        let mut x = 108;
-        {
-            let room = w - 266;
-            let count = self.tabs.len() as i32;
-            let tw = (room / count).clamp(90, 210);
-            let slots = (room / tw).max(1) as usize;
-            let start = (self.active + 1).saturating_sub(slots);
-            let mut active_x = None;
-
-            for (i, t) in self.tabs.iter().enumerate().skip(start).take(slots) {
-                let r = R(x, 5, tw - 4, 28);
-                c.hit(r, A::Select(i));
-                let active = i == self.active;
-                let hovered = matches!(self.hover, A::Select(j) | A::Close(j) | A::Mute(j) if j == i);
-                if active {
-                    active_x = Some(x);
-                    if room_style {
-                        c.fill(R(x+2,7,tw-4,28),5,0x90ddec);
-                        c.card(r,5,field,0xdb79bb);
-                    }else{c.card(r, 9, field, if glass { edge } else { mix(field, dim, 0.22) });}
-                } else if hovered {
-                    c.fill(r, 9, mix(base, surf, hover_t));
-                } else if i + 1 < self.tabs.len() && i + 1 != self.active {
-                    c.fill(R(x + tw - 3, 11, 1, 16), 0, mix(base, dim, 0.2));
-                }
-                if !active && self.split.is_some_and(|p|p.has(t.id)){
-                    c.fill(R(x+4,31,tw-12,2),1,mix(base,accent,0.5));
-                }
-                if self.drag.is_some() && matches!(self.hover,A::Select(j)|A::Close(j) if j==i) {
-                    c.fill(R(x, 31, tw - 5, 2), 1, accent);
-                }
-                let internal=pages::route(&t.url);
-                if internal!=0{
-                    c.icon(R(x+4,5,22,28),pages::PAGES[internal as usize].2,13,if active{accent}else{dim});
-                } else if let Some(icon) = &t.icon {
-                    c.fill(R(x + 6, 10, 18, 18), 5, if icon.1{0x263147}else{0xe9eef8});
-                    DrawIconEx(
-                        dc,
-                        c.p(x + 8),
-                        c.p(12),
-                        icon.0,
-                        c.p(14),
-                        c.p(14),
-                        0,
-                        null_mut(),
-                        DI_NORMAL,
-                    );
-                } else if t.asleep {
-                    c.icon(R(x + 4, 5, 22, 28), "\u{e708}", 11, dim);
-                } else {
-                    c.text(
-                        R(x + 4, 5, 22, 28),
-                        if t.busy {
-                            "◌"
-                        } else if t.url.is_empty() {
-                            "✦"
-                        } else {
-                            "●"
-                        },
-                        if t.web.is_none() { 14 } else { 10 },
-                        if active { accent } else { dim },
-                        500,
-                        true,
-                    );
-                }
-                let has_audio = t.audible || t.muted || t.media.playing();
-                c.text(
-                    R(x + 28, 4, tw - if has_audio { 80 } else { 56 }, 28),
-                    &t.title,
-                    12,
-                    if active { ink } else { dim },
-                    if active { 600 } else { 400 },
-                    false,
-                );
-                if has_audio {
-                    let audio = R(x + tw - 52, 8, 22, 22);
-                    c.hit(audio, A::Mute(i));
-                    if c.hover == A::Mute(i) {
-                        c.fill(audio, 6, surf);
-                    }
-                    c.icon(
-                        audio,
-                        if t.muted { "\u{e74f}" } else if t.media.video() {"\u{e714}"} else { "\u{e767}" },
-                        11,
-                        if t.muted {
-                            mix(dim, 0xe56b6f, 0.45)
-                        } else {
-                            accent
-                        },
-                    );
-                }
-                let close = R(x + tw - 28, 8, 22, 22);
-                if t.pinned {
-                    c.icon(close, "\u{e718}", 11, accent)
-                } else {
-                    c.hit(close, A::Close(i));
-                    if c.hover == A::Close(i) {
-                        c.fill(close, 6, surf);
-                    }
-                    c.icon(close, "\u{e711}", 9, dim);
-                }
-                x += tw;
-            }
-            if let Some(ax) = active_x {
-                let (gx, gw) = if self.motion.tab.is_some()
-                    && self.motion.tab_from != self.motion.tab_to
-                {
-                    let p = progress(self.motion.tab);
-                    let gx = self.motion.tab_from
-                        + ((self.motion.tab_to - self.motion.tab_from) as f32 * p).round()
-                            as i32;
-                    (gx + 13, (tw - 30).max(16))
-                } else {
-                    let gw = (((tw - 30) as f32) * progress(self.motion.tab)) as i32;
-                    (ax + (tw - 4 - gw) / 2, gw)
-                };
-                if gw > 1 {
-                    let clipped_x = gx.max(112).min(w - 170 - gw);
-                    if c.cyber && gw>48 {
-                        c.fill(R(clipped_x,31,gw-27,3),0,c.signal());
-                        c.slashes(clipped_x+gw-25,29,3,5,c.signal());
-                    }else{c.fill(R(clipped_x, 32, gw, 2), 1, accent);}
-                }
-            }
+        self.tab_strip(&mut c,field);
+        if !strip_only {
+            self.address_strip(&mut c,field);
         }
-        c.btn(R(x + 2, 5, 28, 28), "\u{e710}", A::New, false);
-        c.btn(R(w - 116, 5, 36, 28), "\u{e921}", A::Min, false);
-        c.btn(
-            R(w - 78, 5, 36, 28),
-            if IsZoomed(self.h) != 0 {
-                "\u{e923}"
-            } else {
-                "\u{e922}"
-            },
-            A::Max,
-            false,
-        );
-        c.btn(R(w - 40, 5, 36, 28), "\u{e8bb}", A::Quit, false);
-        if strip_only {
+        if strip_only || header_only {
+            let bottom = self.px(if strip_only {38} else {76});
+            let old = self.regions.iter().take_while(|(r,_)|r.1<bottom).count();
+            self.regions.splice(..old, c.hits);
             RestoreDC(dc,clip);
-            BitBlt(out, dirty.left, dirty.top, dirty.right - dirty.left,
-                dirty.bottom - dirty.top, dc, dirty.left, dirty.top, SRCCOPY);
+            BitBlt(out,dirty.left,dirty.top,dirty.right-dirty.left,dirty.bottom-dirty.top,
+                dc,dirty.left,dirty.top,SRCCOPY);
             return;
         }
-        draw_addr_strip(&mut c, self);
         if self.internal_page != 0 {
             let R(dx, dy, dw, dh) = geo.content;
             let extra = dw - 244;

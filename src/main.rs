@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
 mod actions;
+mod address;
 mod batch;
 mod design;
+mod chrome;
 mod pages;
 mod preview;
 mod downloads;
@@ -511,17 +513,6 @@ impl Browser {
         self.until = Some(expires);
         self.motion.start_toast(self.h, self.prefs.motion);
     }
-    fn tab_x(&self, index: usize) -> i32 {
-        if self.w < 400 || self.tabs.is_empty() {
-            return 108;
-        }
-        let room = (self.w - 266).max(100);
-        let count = self.tabs.len() as i32;
-        let tw = (room / count).clamp(90, 210);
-        let slots = (room / tw).max(1) as usize;
-        let start = (self.active + 1).saturating_sub(slots);
-        108 + (index as i32 - start as i32) * tw
-    }
     fn redraw(&self) {
         unsafe {
             InvalidateRect(self.h, null(), 0);
@@ -533,7 +524,10 @@ impl Browser {
         unsafe { InvalidateRect(self.h, &rect, 0); }
     }
     fn redraw_hover(&self) {
-        if self.current().web.is_some() && self.split.is_none() {
+        if self.motion.header_hover {
+            let rect = RECT { left: 0, top: 0, right: self.px(self.w), bottom: self.px(76) };
+            unsafe { InvalidateRect(self.h, &rect, 0); }
+        } else if self.current().web.is_some() && self.split.is_none() {
             // Include find/update bars. Nothing below the header has a native
             // hover target in a single WebView.
             let rect = RECT { left:0, top:0, right:self.px(self.w), bottom:self.area.1 };
@@ -599,12 +593,9 @@ impl Browser {
             let edit_rect = if self.home_input {
                 let R(x,y,w,_)=self.search_box();
                 R(self.px(x+56),self.px(y+19),self.px((w-146).max(30)),self.px(20))
-            } else {R(
-                self.px(166),
-                self.px(48),
-                (r.right - self.px(396)).max(40),
-                self.px(18),
-            )};
+            } else {
+                self.physical(chrome::Toolbar::new(self.w).edit)
+            };
             let search_rect = if self.internal_page==pages::DOWNLOADS {
                 R(self.px(geo.content.0+geo.content.2-187),self.px(geo.content.1+66),self.px(160),self.px(20))
             } else {
@@ -694,9 +685,7 @@ impl Browser {
             }
         }
         self.before_switch(i);
-        let old_active = self.active;
         let switched = self.shown_id != self.tabs[i].id;
-        let from_x = self.tab_x(old_active);
         if i != self.active {
             self.tabs[self.active].idle = Instant::now();
             self.clear_find_highlights(&self.tabs[self.active]);
@@ -706,11 +695,6 @@ impl Browser {
         let next_page=if self.current().web.is_none(){pages::route(&self.current().url)}else{0};
         let changed_page=self.internal_page!=next_page;
         if changed_page {self.enter_page(next_page);}
-        if old_active != i {
-            let to_x = self.tab_x(i);
-            self.motion
-                .start_tab_glide(self.h, self.prefs.motion, from_x, to_x);
-        }
         self.motion
             .sync_loading(self.h, self.prefs.motion, self.tabs[i].busy);
         self.preview.capture = (self.prefs.preview && self.internal_page==0).then(|| (self.tabs[i].id, Instant::now()));
@@ -1386,6 +1370,11 @@ impl Browser {
                 if self.hover == a {
                     return;
                 }
+                let was_header = self.motion.header_hover;
+                self.motion.header_hover = y >= 0 && y < self.px(76);
+                if self.motion.header_hover && !was_header && self.hover != A::None {
+                    self.redraw(); // Clear the previous page target once.
+                }
                 self.hover = a;
                 self.motion.start_hover(self.h, self.prefs.motion);
                 self.redraw_hover();
@@ -1681,6 +1670,8 @@ impl Browser {
                 if self.home_input!=center {self.home_input=center;self.layout(true);}
 
                 SetFocus(self.edit);
+                // Focus notifications can arrive while the action dispatcher holds APP.
+                self.motion.start_focus(self.h, self.prefs.motion, true);
                 SendMessageW(self.edit, EM_SETSEL, 0, -1);
                 InvalidateRect(self.edit, null(), 0);
             },
@@ -2402,12 +2393,7 @@ fn main() {
             instance,
             null(),
         );
-        SendMessageW(
-            edit,
-            EM_SETCUEBANNER,
-            1,
-            wide("Поиск или адрес сайта").as_ptr() as isize,
-        );
+        address::attach(edit);
         let search_edit = CreateWindowExW(
             0,
             wide("EDIT").as_ptr(),

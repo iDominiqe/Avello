@@ -1,6 +1,16 @@
 use super::*;
 use crate::media::{self, Control, Control::*};
 
+thread_local! {
+    static MEDIA_BUF: RefCell<BackBuffer> = RefCell::new(BackBuffer::default());
+    static MINI_BUF: RefCell<BackBuffer> = RefCell::new(BackBuffer::default());
+}
+
+pub(super) fn clear_cache() {
+    MEDIA_BUF.with(|cell| *cell.borrow_mut() = BackBuffer::default());
+    MINI_BUF.with(|cell| *cell.borrow_mut() = BackBuffer::default());
+}
+
 const BUTTONS: [(R, Control, &str); 8] = [
     (R(369, 8, 32, 32), Panel, "\u{e711}"),
     (R(285, 8, 32, 32), Prev, "\u{e76b}"),
@@ -79,10 +89,16 @@ impl Browser {
 
     pub unsafe fn draw_media_panel(&self, out: HDC) {
         let (w, h) = (414, 322);
-        let mut buf = BackBuffer::default();
-        let Some((dc, _)) = buf.ensure(out, self.px(w), self.px(h)) else {
-            return;
-        };
+        MEDIA_BUF.with(|cell| {
+            let mut buf = cell.borrow_mut();
+            let Some((dc, _)) = buf.ensure(out, self.px(w), self.px(h)) else {
+                return;
+            };
+            self.draw_media_panel_into(out, dc, w, h);
+        });
+    }
+
+    unsafe fn draw_media_panel_into(&self, out: HDC, dc: HDC, w: i32, h: i32) {
         let c = self.media_canvas(dc, self.scale);
         let field = self.active_colors().field;
         let edge = mix(field, c.dim, 0.3);
@@ -320,36 +336,38 @@ impl Browser {
             return;
         };
         let w = (pixels as f32 / k).round() as i32;
-        let mut buf = BackBuffer::default();
-        let Some((dc, _)) = buf.ensure(out, pixels, (40. * k).round() as i32) else {
-            return;
-        };
-        let c = self.media_canvas(dc, k);
-        c.fill(R(0, 0, w + 1, 41), 0, c.base);
-        c.icon(R(5, 0, 30, 40), "\u{e714}", 14, c.accent);
-        c.text(
-            R(38, 0, w - 194, 40),
-            &policy::host(&t.url).unwrap_or_else(|| "Avello".into()),
-            13,
-            c.ink,
-            600,
-            false,
-        );
-        for (i, icon) in [
-            "\u{e711}",
-            "\u{e8a7}",
-            if t.muted { "\u{e74f}" } else { "\u{e767}" },
-            if t.media.playing() {
-                "\u{e769}"
-            } else {
-                "\u{e768}"
-            },
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            c.icon(R(w - 38 * (i as i32 + 1), 0, 38, 40), icon, 15, c.ink);
-        }
-        BitBlt(out, 0, 0, pixels, c.p(40), dc, 0, 0, SRCCOPY);
+        MINI_BUF.with(|cell| {
+            let mut buf = cell.borrow_mut();
+            let Some((dc, _)) = buf.ensure(out, pixels, (40. * k).round() as i32) else {
+                return;
+            };
+            let c = self.media_canvas(dc, k);
+            c.fill(R(0, 0, w + 1, 41), 0, c.base);
+            c.icon(R(5, 0, 30, 40), "\u{e714}", 14, c.accent);
+            c.text(
+                R(38, 0, w - 194, 40),
+                &policy::host(&t.url).unwrap_or_else(|| "Avello".into()),
+                13,
+                c.ink,
+                600,
+                false,
+            );
+            for (i, icon) in [
+                "\u{e711}",
+                "\u{e8a7}",
+                if t.muted { "\u{e74f}" } else { "\u{e767}" },
+                if t.media.playing() {
+                    "\u{e769}"
+                } else {
+                    "\u{e768}"
+                },
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                c.icon(R(w - 38 * (i as i32 + 1), 0, 38, 40), icon, 15, c.ink);
+            }
+            BitBlt(out, 0, 0, pixels, c.p(40), dc, 0, 0, SRCCOPY);
+        });
     }
 }

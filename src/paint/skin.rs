@@ -1,5 +1,41 @@
 use super::*;
-thread_local! {static TINT:RefCell<BackBuffer>=RefCell::new(BackBuffer::default());}
+use std::cell::Cell;
+use std::collections::VecDeque;
+
+#[derive(PartialEq)]
+struct WallpaperKey {
+    ptr: usize,
+    len: usize,
+    head: u32,
+    mid: u32,
+    tail: u32,
+    width: i32,
+    height: i32,
+    cyber: bool,
+    rev: u64,
+}
+
+#[derive(PartialEq)]
+struct StripKey {
+    base: u32,
+    accent: u32,
+    height: i32,
+    bands: i32,
+}
+
+thread_local! {
+    static TINT: RefCell<BackBuffer> = RefCell::new(BackBuffer::default());
+    static WALLPAPER: RefCell<VecDeque<(WallpaperKey, BackBuffer)>> = const { RefCell::new(VecDeque::new()) };
+    static STRIP: RefCell<Option<(StripKey, BackBuffer)>> = const { RefCell::new(None) };
+    static WALLPAPER_REV: Cell<u64> = const { Cell::new(0) };
+}
+
+pub(super) fn clear() {
+    WALLPAPER_REV.with(|r| r.set(r.get().wrapping_add(1)));
+    WALLPAPER.with(|w| w.borrow_mut().clear());
+    STRIP.with(|s| *s.borrow_mut() = None);
+    TINT.with(|t| *t.borrow_mut() = BackBuffer::default());
+}
 
 impl Canvas {
     pub(super) fn surface_radius(&self, r: R, rad: i32) -> i32 {
@@ -66,10 +102,68 @@ impl Canvas {
     }
 
     pub(super) fn glass_strip(&self, w: i32, h: i32, full: bool) {
-        // Soft tinted chrome and settings gradient. Paint the same bands on
-        // partial invalidations so animated toolbar redraws don't flash.
+        // Cache the 1px-wide vertical gradient and stretch horizontally across the frame.
         let n = if full { 44 } else { 12 };
         let height = if full { h + 2 } else { 76 };
+        let target_w = self.p(w + 2);
+        let target_h = self.p(height);
+        if target_w < 1 || target_h < 1 {
+            return;
+        }
+        let key = StripKey {
+            base: self.base,
+            accent: self.accent,
+            height: target_h,
+            bands: n,
+        };
+        let drawn = STRIP.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_none_or(|(k, _)| k != &key) {
+                let mut buffer = BackBuffer::default();
+                let Some((dc, _)) = (unsafe { buffer.ensure(self.dc, 1, target_h) }) else {
+                    return false;
+                };
+                unsafe {
+                    let brush = GetStockObject(DC_BRUSH);
+                    for i in 0..n {
+                        let t = i as f32 / n as f32;
+                        let col = mix(self.base, self.accent, 0.032 + 0.088 * (1. - t) * (1. - t));
+                        SetDCBrushColor(dc, rgb(col));
+                        let r = RECT {
+                            left: 0,
+                            top: i * target_h / n,
+                            right: 1,
+                            bottom: ((i + 1) * target_h / n + 1).min(target_h),
+                        };
+                        FillRect(dc, &r, brush);
+                    }
+                }
+                *slot = Some((key, buffer));
+            }
+            if let Some((_, buffer)) = slot.as_ref() {
+                unsafe {
+                    SetStretchBltMode(self.dc, COLORONCOLOR);
+                    StretchBlt(
+                        self.dc,
+                        0,
+                        0,
+                        target_w,
+                        target_h,
+                        buffer.dc,
+                        0,
+                        0,
+                        1,
+                        target_h,
+                        SRCCOPY,
+                    ) != 0
+                }
+            } else {
+                false
+            }
+        });
+        if drawn {
+            return;
+        }
         for i in 0..n {
             let t = i as f32 / n as f32;
             let col = mix(self.base, self.accent, 0.032 + 0.088 * (1. - t) * (1. - t));
@@ -82,6 +176,110 @@ impl Canvas {
                 ),
                 0,
                 col,
+            );
+        }
+    }
+
+    pub(super) unsafe fn wallpaper(
+        &self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        dirty: RECT,
+        scene: &[u32],
+        cyber: bool,
+    ) {
+        let bl = dirty.left.max(x);
+        let bt = dirty.top.max(y);
+        let br = dirty.right.min(x + width);
+        let bb = dirty.bottom.min(y + height);
+        if br <= bl || bb <= bt || width < 1 || height < 1 || scene.len() != landscape::W * landscape::H {
+            return;
+        }
+        let (sx, sy, cw, ch) = crop(width, height, cyber);
+        let mut info = BITMAPINFO::default();
+        info.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: landscape::W as i32,
+            biHeight: -(landscape::H as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..Default::default()
+        };
+        let key = WallpaperKey {
+            ptr: scene.as_ptr() as usize,
+            len: scene.len(),
+            head: scene[0],
+            mid: scene[scene.len() / 2],
+            tail: scene[scene.len() - 1],
+            width,
+            height,
+            cyber,
+            rev: WALLPAPER_REV.with(Cell::get),
+        };
+        let blitted = WALLPAPER.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            let idx = if let Some(i) = cache.iter().position(|(k, _)| k == &key) {
+                i
+            } else {
+                let mut buffer = BackBuffer::default();
+                let Some((dst, _)) = buffer.ensure(self.dc, width, height) else {
+                    return false;
+                };
+                SetStretchBltMode(dst, HALFTONE as i32);
+                SetBrushOrgEx(dst, 0, 0, null_mut());
+                if StretchDIBits(
+                    dst,
+                    0,
+                    0,
+                    width,
+                    height,
+                    sx,
+                    sy,
+                    cw,
+                    ch,
+                    scene.as_ptr().cast(),
+                    &info,
+                    DIB_RGB_COLORS,
+                    SRCCOPY,
+                ) == 0
+                {
+                    return false;
+                }
+                cache.push_front((key, buffer));
+                cache.truncate(2);
+                0
+            };
+            BitBlt(
+                self.dc,
+                bl,
+                bt,
+                br - bl,
+                bb - bt,
+                cache[idx].1.dc,
+                bl - x,
+                bt - y,
+                SRCCOPY,
+            ) != 0
+        });
+        if !blitted {
+            SetStretchBltMode(self.dc, COLORONCOLOR);
+            StretchDIBits(
+                self.dc,
+                x,
+                y,
+                width,
+                height,
+                sx,
+                sy,
+                cw,
+                ch,
+                scene.as_ptr().cast(),
+                &info,
+                DIB_RGB_COLORS,
+                SRCCOPY,
             );
         }
     }

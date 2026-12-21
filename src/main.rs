@@ -2664,6 +2664,7 @@ fn main() {
         shield::write_trace_if_requested();
         preconnect::write_trace_if_requested();
         DestroyWindow(h);
+        paint::shutdown_layers();
         paint::clear_font_cache();
         DeleteObject(font);
         drop(_lock);

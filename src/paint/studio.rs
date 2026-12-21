@@ -23,8 +23,65 @@ struct Key {
     shadow: bool,
 }
 
+#[derive(Default)]
+struct D2d {
+    factory: Option<ID2D1Factory>,
+    target: Option<ID2D1DCRenderTarget>,
+    write: Option<IDWriteFactory>,
+}
+
 thread_local! {
+    static D2D: RefCell<D2d> = const { RefCell::new(D2d { factory: None, target: None, write: None }) };
     static CLOCK: RefCell<Option<(Key, Option<BackBuffer>)>> = const { RefCell::new(None) };
+}
+
+unsafe fn d2d_factory() -> Option<ID2D1Factory> {
+    D2D.with(|state| {
+        let mut s = state.borrow_mut();
+        if let Some(f) = &s.factory {
+            return Some(f.clone());
+        }
+        let f: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok()?;
+        s.factory = Some(f.clone());
+        Some(f)
+    })
+}
+
+unsafe fn dwrite_factory() -> Option<IDWriteFactory> {
+    D2D.with(|state| {
+        let mut s = state.borrow_mut();
+        if let Some(w) = &s.write {
+            return Some(w.clone());
+        }
+        let w: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+        s.write = Some(w.clone());
+        Some(w)
+    })
+}
+
+unsafe fn create_target(factory: &ID2D1Factory, software: bool) -> Option<ID2D1DCRenderTarget> {
+    factory
+        .CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: if software {
+                D2D1_RENDER_TARGET_TYPE_SOFTWARE
+            } else {
+                D2D1_RENDER_TARGET_TYPE_DEFAULT
+            },
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.,
+            dpiY: 96.,
+            ..Default::default()
+        })
+        .ok()
+}
+
+unsafe fn drop_target() {
+    D2D.with(|state| {
+        state.borrow_mut().target = None;
+    });
 }
 
 fn color(rgb: u32, a: f32) -> D2D1_COLOR_F {
@@ -67,31 +124,30 @@ unsafe fn surface(dc: HDC, width: i32, height: i32) -> Option<(BackBuffer, ID2D1
         return None;
     }
     layer.old = SelectObject(layer.dc, layer.bmp);
-    let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok()?;
-    let target = factory
-        .CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.,
-            dpiY: 96.,
-            ..Default::default()
-        })
-        .ok()?;
-    target
-        .BindDC(
-            Gdi::HDC(layer.dc),
-            &windows::Win32::Foundation::RECT {
-                left: 0,
-                top: 0,
-                right: width,
-                bottom: height,
-            },
-        )
-        .ok()?;
-    Some((layer, target))
+    let factory = d2d_factory()?;
+    let rect = windows::Win32::Foundation::RECT {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    let target = D2D.with(|state| state.borrow().target.clone());
+    if let Some(target) = target {
+        if target.BindDC(Gdi::HDC(layer.dc), &rect).is_ok() {
+            return Some((layer, target));
+        }
+        drop_target();
+    }
+    // Prefer Direct2D default (hardware-capable) rendering and fall back to software.
+    for software in [false, true] {
+        if let Some(target) = create_target(&factory, software) {
+            if target.BindDC(Gdi::HDC(layer.dc), &rect).is_ok() {
+                D2D.with(|state| state.borrow_mut().target = Some(target.clone()));
+                return Some((layer, target));
+            }
+        }
+    }
+    None
 }
 
 unsafe fn composite(dc: HDC, x: i32, y: i32, layer: &BackBuffer, alpha: u8) -> bool {
@@ -117,7 +173,7 @@ unsafe fn composite(dc: HDC, x: i32, y: i32, layer: &BackBuffer, alpha: u8) -> b
 
 unsafe fn render(dc: HDC, key: &Key, width: i32) -> Option<BackBuffer> {
     let (layer, target) = surface(dc, width, key.height)?;
-    let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+    let write = dwrite_factory()?;
     let scale = key.height as f32 / 144.;
     let family = wide(key.family);
     let format = |px, weight| -> windows::core::Result<IDWriteTextFormat> {
@@ -171,7 +227,10 @@ unsafe fn render(dc: HDC, key: &Key, width: i32) -> Option<BackBuffer> {
         }
         draw(0., color(tint, 1.));
     }
-    target.EndDraw(None, None).ok()?;
+    if target.EndDraw(None, None).is_err() {
+        drop_target();
+        return None;
+    }
     Some(layer)
 }
 
@@ -240,7 +299,10 @@ impl Glass {
         target.FillRoundedRectangle(&shape, &brush);
         brush.SetColor(&color(self.rim, 0.7));
         target.DrawRoundedRectangle(&shape, &brush, 1., None);
-        target.EndDraw(None, None).ok()?;
+        if target.EndDraw(None, None).is_err() {
+            drop_target();
+            return None;
+        }
         Some(layer)
     }
 }
@@ -339,4 +401,39 @@ impl Canvas {
 pub(super) fn clear() {
     PANELS.with(|cache| cache.borrow_mut().clear());
     CLOCK.with(|cache| cache.take());
+    D2D.with(|state| {
+        state.borrow_mut().target = None;
+    });
+}
+
+pub(super) fn shutdown() {
+    clear();
+    D2D.with(|state| *state.borrow_mut() = D2d::default());
+}
+
+#[test]
+fn reused_d2d_target_renders_panels_and_clears() {
+    unsafe {
+        let screen = GetDC(null_mut());
+        assert!(!screen.is_null());
+        let mut buf = BackBuffer::default();
+        let (dc, _) = buf.ensure(screen, 160, 80).unwrap();
+        ReleaseDC(null_mut(), screen);
+
+        let a = Glass {
+            width: 36,
+            height: 28,
+            radius: 10,
+            tint: 0x242c40,
+            rim: 0x78ead5,
+            opacity: 220,
+        };
+        let l1 = a.render(dc);
+        let l2 = a.render(dc);
+        assert!(l1.is_some() && l2.is_some());
+        clear();
+        let l3 = a.render(dc);
+        assert!(l3.is_some());
+        clear();
+    }
 }

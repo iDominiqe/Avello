@@ -146,6 +146,17 @@ mod studio;
 mod header;
 pub fn release_studio_layers() {
     studio::clear();
+    skin::clear();
+    download_ui::clear_cache();
+    media_ui::clear_cache();
+    TIPS_BUF.with(|cell| *cell.borrow_mut() = BackBuffer::default());
+}
+pub fn shutdown_layers() {
+    release_studio_layers();
+    studio::shutdown();
+}
+thread_local! {
+    static TIPS_BUF: RefCell<BackBuffer> = RefCell::new(BackBuffer::default());
 }
 mod appearance_ui;
 pub use appearance_ui::HomePreview;
@@ -185,6 +196,10 @@ impl Canvas {
             R(rr.left, rr.top, rr.right - rr.left, rr.bottom - rr.top),
             a,
         ))
+    }
+    fn touches(&self, r: R, dirty: RECT) -> bool {
+        let rr = self.rect(r);
+        rr.right > dirty.left && rr.left < dirty.right && rr.bottom > dirty.top && rr.top < dirty.bottom
     }
     fn fill(&self, r: R, rad: i32, col: u32) {
         unsafe {
@@ -1567,17 +1582,6 @@ impl Browser {
         let clip = SaveDC(c.dc);
         ExtSelectClipRgn(c.dc, region, RGN_AND);
         DeleteObject(region);
-        let mut info = BITMAPINFO::default();
-        info.bmiHeader = BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: W as i32,
-            biHeight: -(H as i32),
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            ..Default::default()
-        };
-        SetStretchBltMode(c.dc, COLORONCOLOR);
         let cyber=self.cyber_home_enabled();
         let plain=self.prefs.wallpaper!=themes::IMPORTED || self.scene.len()!=W*H;
         let light = self.prefs.light;
@@ -1588,9 +1592,8 @@ impl Browser {
         let edge = mix(field, c.accent, 0.32);
         if plain {
             c.fill(self.geometry().page,0,if light && self.prefs.skin().is_none(){0xffffff}else{c.base});
-        } else if dirty.right>x && dirty.bottom>y {
-            let (sx,sy,cw,ch)=skin::crop(width,height,cyber);
-            StretchDIBits(c.dc,x,y,width,height,sx,sy,cw,ch,self.scene.as_ptr().cast(),&info,DIB_RGB_COLORS,SRCCOPY);
+        } else {
+            c.wallpaper(x, y, width, height, dirty, &self.scene, cyber);
         }
         if cyber {
             self.cyber_home(c);
@@ -1637,53 +1640,57 @@ impl Browser {
         let cols=((pw-32)/86).clamp(2,6);
         let R(_,cy,span,_)=self.search_box();
         let room=self.prefs.room();
-        if room {
-            c.room_clock(mid,cy,&now,&date);
-        } else {
-            let time = format!("{:02}:{:02}", now.wHour, now.wMinute);
-            let size = self.prefs.skin().map_or(88, |s| i32::from(s.clock_size));
-            let written = self.prefs.skin().is_some()
-                && c.studio_clock(mid, cy - 167, &time, &date, size, !plain);
-            if !written {
-                if !plain {
-                    c.text(R(mid-200,cy-165,400,108),&time,size,0x09091b,500,true);
-                    c.text(R(mid-190,cy-64,380,32),&date,17,0x09091b,500,true);
+        if c.touches(R(mid - 210, cy - 175, 420, 152), dirty) {
+            if room {
+                c.room_clock(mid,cy,&now,&date);
+            } else {
+                let time = format!("{:02}:{:02}", now.wHour, now.wMinute);
+                let size = self.prefs.skin().map_or(88, |s| i32::from(s.clock_size));
+                let written = self.prefs.skin().is_some()
+                    && c.studio_clock(mid, cy - 167, &time, &date, size, !plain);
+                if !written {
+                    if !plain {
+                        c.text(R(mid-200,cy-165,400,108),&time,size,0x09091b,500,true);
+                        c.text(R(mid-190,cy-64,380,32),&date,17,0x09091b,500,true);
+                    }
+                    c.text(R(mid-200,cy-167,400,108),&time,size,c.ink,500,true);
+                    c.text(R(mid-190,cy-65,380,32),&date,17,c.dim,500,true);
                 }
-                c.text(R(mid-200,cy-167,400,108),&time,size,c.ink,500,true);
-                c.text(R(mid-190,cy-65,380,32),&date,17,c.dim,500,true);
             }
         }
         let search = R(mid - span / 2, cy, span, 58);
         c.hit(search, A::HomeSearch);
-        if room {
-            c.room_search(search, self.home_input);
-        } else {
-            let hot = c.hover == A::HomeSearch;
-            let radius = if glass { 20 } else { 24 };
-            if self.prefs.appearance.strong_focus && self.home_input {
-                c.fill(R(search.0-2, search.1-2, search.2+4, search.3+4), radius+2, c.accent);
-            }
-            if glass {
-                // An opaque field matches the native edit control during input.
-                let alpha = if self.home_input { 255 } else if hot { opacity.max(240) } else { opacity };
-                c.lens(search, field, alpha, radius, self.home_input);
+        if c.touches(R(search.0 - 4, search.1 - 4, search.2 + 8, search.3 + 8), dirty) {
+            if room {
+                c.room_search(search, self.home_input);
             } else {
-                let border = if self.home_input || hot { c.accent } else { mix(c.base,c.dim,0.38) };
-                c.card(search, radius, field, border);
+                let hot = c.hover == A::HomeSearch;
+                let radius = if glass { 20 } else { 24 };
+                if self.prefs.appearance.strong_focus && self.home_input {
+                    c.fill(R(search.0-2, search.1-2, search.2+4, search.3+4), radius+2, c.accent);
+                }
+                if glass {
+                    // An opaque field matches the native edit control during input.
+                    let alpha = if self.home_input { 255 } else if hot { opacity.max(240) } else { opacity };
+                    c.lens(search, field, alpha, radius, self.home_input);
+                } else {
+                    let border = if self.home_input || hot { c.accent } else { mix(c.base,c.dim,0.38) };
+                    c.card(search, radius, field, border);
+                }
             }
+            c.icon(R(search.0 + 10, cy, 46, 58), "\u{e721}", 19, if glass {c.accent} else {c.dim});
+            c.text(
+                R(search.0 + 59, cy - 1, span - 148, 58),
+                if self.home_input {""} else {"Поиск или адрес сайта"},
+                16,
+                c.dim,
+                400,
+                false,
+            );
+            let hint = R(mid + span / 2 - 83, cy + 15, 66, 28);
+            c.card(hint, 8, mix(field, c.accent, 0.09), mix(field, c.dim, 0.24));
+            c.text(hint, "Ctrl+L", 12, c.ink, 600, true);
         }
-        c.icon(R(search.0 + 10, cy, 46, 58), "\u{e721}", 19, if glass {c.accent} else {c.dim});
-        c.text(
-            R(search.0 + 59, cy - 1, span - 148, 58),
-            if self.home_input {""} else {"Поиск или адрес сайта"},
-            16,
-            c.dim,
-            400,
-            false,
-        );
-        let hint = R(mid + span / 2 - 83, cy + 15, 66, 28);
-        c.card(hint, 8, mix(field, c.accent, 0.09), mix(field, c.dim, 0.24));
-        c.text(hint, "Ctrl+L", 12, c.ink, 600, true);
         if self.prefs.shortcuts {
             let step=(span/cols).min([110,100,88][self.prefs.appearance.density]);
             for k in 0..=count{
@@ -1696,7 +1703,11 @@ impl Browser {
                 let a=A::Link(if tile.is_some(){index}else{usize::MAX});
                 let hover=c.hover==a;
                 let yy=cy+82+row*94-if hover{3}else{0};
-                c.hit(R(xx-step/2,cy+73+row*94,step,89),a);
+                let tile_hit = R(xx-step/2,cy+73+row*94,step,89);
+                c.hit(tile_hit,a);
+                if !c.touches(R(tile_hit.0 - 2, tile_hit.1 - 2, tile_hit.2 + 4, tile_hit.3 + 4), dirty) {
+                    continue;
+                }
                 let (label,letter,color)=if let Some(t)=tile{
                    let mut mark=t.title.chars().next().unwrap_or('?').to_uppercase().to_string();
                    let mut color=0x395686;
@@ -1741,24 +1752,34 @@ impl Browser {
         if self.prefs.resource_widget && (cy-top>205 || pw>850) {
             let r=R(left+14,top+13,236,32);
             c.hit(r,A::Page(6));
-            c.card(r,14,if c.hover==A::Page(6){c.surf}else{field},edge);
-            c.fill(R(r.0+12,r.1+13,6,6),3,c.accent);
-            c.text(R(r.0+24,r.1,204,32),&self.monitor.rows[0],12,c.ink,600,true);
+            if c.touches(R(r.0 - 2, r.1 - 2, r.2 + 4, r.3 + 4), dirty) {
+                c.card(r,14,if c.hover==A::Page(6){c.surf}else{field},edge);
+                c.fill(R(r.0+12,r.1+13,6,6),3,c.accent);
+                c.text(R(r.0+24,r.1,204,32),&self.monitor.rows[0],12,c.ink,600,true);
+            }
         }
         let foot=top+ph-40;
         if pw>420 && ph>445 && (pages==1 || !self.prefs.shortcuts){
-            c.text(R(left+16,foot,224,28),if self.prefs.skin().is_some(){"✦   A V E L L O    /    S T U D I O"}else{"✦   A V E L L O"},11,if plain{c.dim}else{c.ink},600,false);
+            let brand_r = R(left+16,foot,224,28);
+            if c.touches(brand_r, dirty) {
+                c.text(brand_r,if self.prefs.skin().is_some(){"✦   A V E L L O    /    S T U D I O"}else{"✦   A V E L L O"},11,if plain{c.dim}else{c.ink},600,false);
+            }
         }
         if pages>1 && self.prefs.shortcuts{
             let rect=R(left+12,foot,100,28);
-            c.hit(rect,A::NextLinks); c.card(rect,12,field,edge);
-            c.text(rect,&format!("{} / {}   →",offset/cap+1,pages),13,c.ink,600,true);
+            c.hit(rect,A::NextLinks);
+            if c.touches(R(rect.0 - 2, rect.1 - 2, rect.2 + 4, rect.3 + 4), dirty) {
+                c.card(rect,12,field,edge);
+                c.text(rect,&format!("{} / {}   →",offset/cap+1,pages),13,c.ink,600,true);
+            }
         }
         let wp_rect=R(left+pw-164,foot,150,28);
         c.hit(wp_rect,A::Option(40));
-        c.card(wp_rect,12,if c.hover==A::Option(40){c.surf}else{design::colors(&self.prefs).field},mix(c.base,c.dim,0.24));
-        c.icon(R(wp_rect.0+12,foot,22,28),"\u{e790}",14,c.accent);
-        c.text(R(wp_rect.0+36,foot,108,28),"Галерея тем",13,c.ink,500,true);
+        if c.touches(R(wp_rect.0 - 2, wp_rect.1 - 2, wp_rect.2 + 4, wp_rect.3 + 4), dirty) {
+            c.card(wp_rect,12,if c.hover==A::Option(40){c.surf}else{design::colors(&self.prefs).field},mix(c.base,c.dim,0.24));
+            c.icon(R(wp_rect.0+12,foot,22,28),"\u{e790}",14,c.accent);
+            c.text(R(wp_rect.0+36,foot,108,28),"Галерея тем",13,c.ink,500,true);
+        }
         RestoreDC(c.dc,clip);
     }
 }
@@ -1772,86 +1793,86 @@ impl Browser {
         if w < 245 || p.list.is_empty() {
             return;
         }
-        let dc = CreateCompatibleDC(out);
-        let bmp = CreateCompatibleBitmap(out, self.px(w), self.px(h));
-        let old = SelectObject(dc, bmp);
-        SelectObject(dc, GetStockObject(NULL_PEN));
-        SetBkMode(dc, TRANSPARENT as i32);
-        let design::Colors {
-            ink,
-            dim,
-            surface,
-            accent,
-            field,
-            base,
-        } = self.active_colors();
-        let c = Canvas {
-            dc,
-            k: self.scale,
-            cyber:design::cyber(&self.prefs),
-            ink,
-            dim,
-            surf: surface,
-            accent,
-            hover: A::None,
-            hover_t: 1.,
-            base,
-            hits: vec![],
-        };
-        c.card(R(0, 0, w, h), 12, field, mix(dim, accent, 0.35));
-        for (i, row) in p.list.iter().enumerate() {
-            let y = 6 + i as i32 * 46;
-            if p.selected == Some(i) {
-                c.list_card(R(5, y, w - 10, 44),false,true);
-            } else if p.hover == Some(i) {
-                c.list_card(R(5, y, w - 10, 44),true,false);
-            }
-            let (icon, label) = match row.source {
-                Source::Tab(_) => ("\u{e8a7}", "Открытая вкладка"),
-                Source::History => ("\u{e81c}", "История"),
-                Source::Bookmark => ("\u{e735}", "Закладка"),
-                Source::Google => ("\u{e721}", "Google"),
+        TIPS_BUF.with(|cell| {
+            let mut buf = cell.borrow_mut();
+            let Some((dc, _)) = buf.ensure(out, self.px(w), self.px(h)) else {
+                return;
             };
-            let fav = self
-                .tabs
-                .iter()
-                .find(|t| t.url == row.value)
-                .and_then(|t| t.icon.as_ref());
-            if let Some(f) = fav {
-                DrawIconEx(
-                    dc,
-                    c.p(17),
-                    c.p(y + 13),
-                    f.0,
-                    c.p(18),
-                    c.p(18),
-                    0,
-                    null_mut(),
-                    DI_NORMAL,
-                );
-            } else {
-                c.icon(R(9, y, 34, 44), icon, 16, accent);
-            }
-            let title = if row.title.is_empty() {
-                &row.value
-            } else {
-                &row.title
+            SelectObject(dc, GetStockObject(NULL_PEN));
+            SetBkMode(dc, TRANSPARENT as i32);
+            let design::Colors {
+                ink,
+                dim,
+                surface,
+                accent,
+                field,
+                base,
+            } = self.active_colors();
+            let c = Canvas {
+                dc,
+                k: self.scale,
+                cyber:design::cyber(&self.prefs),
+                ink,
+                dim,
+                surf: surface,
+                accent,
+                hover: A::None,
+                hover_t: 1.,
+                base,
+                hits: vec![],
             };
-            c.text(R(50, y + 2, w - 98, 21), title, 14, ink, 600, false);
-            let info = if row.source == Source::Google {
-                label.to_string()
-            } else {
-                format!("{label}   ·   {}", row.value)
-            };
-            c.text(R(50, y + 22, w - 98, 18), &info, 12, dim, 400, false);
-            if row.source == Source::History {
-                c.icon(R(w - 42, y, 35, 44), "\u{e711}", 12, dim);
+            c.card(R(0, 0, w, h), 12, field, mix(dim, accent, 0.35));
+            for (i, row) in p.list.iter().enumerate() {
+                let y = 6 + i as i32 * 46;
+                if p.selected == Some(i) {
+                    c.list_card(R(5, y, w - 10, 44),false,true);
+                } else if p.hover == Some(i) {
+                    c.list_card(R(5, y, w - 10, 44),true,false);
+                }
+                let (icon, label) = match row.source {
+                    Source::Tab(_) => ("\u{e8a7}", "Открытая вкладка"),
+                    Source::History => ("\u{e81c}", "История"),
+                    Source::Bookmark => ("\u{e735}", "Закладка"),
+                    Source::Google => ("\u{e721}", "Google"),
+                };
+                let fav = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.url == row.value)
+                    .and_then(|t| t.icon.as_ref());
+                if let Some(f) = fav {
+                    DrawIconEx(
+                        dc,
+                        c.p(17),
+                        c.p(y + 13),
+                        f.0,
+                        c.p(18),
+                        c.p(18),
+                        0,
+                        null_mut(),
+                        DI_NORMAL,
+                    );
+                } else {
+                    c.icon(R(9, y, 34, 44), icon, 16, accent);
+                }
+                let title = if row.title.is_empty() {
+                    &row.value
+                } else {
+                    &row.title
+                };
+                c.text(R(50, y + 2, w - 98, 21), title, 14, ink, 600, false);
+                let info = if row.source == Source::Google {
+                    label.to_string()
+                } else {
+                    format!("{label}   ·   {}", row.value)
+                };
+                c.text(R(50, y + 22, w - 98, 18), &info, 12, dim, 400, false);
+                if row.source == Source::History {
+                    c.icon(R(w - 42, y, 35, 44), "\u{e711}", 12, dim);
+                }
             }
-        }
-        BitBlt(out, 0, 0, self.px(w), self.px(h), dc, 0, 0, SRCCOPY);
-        SelectObject(dc, old);
-        DeleteObject(bmp);
-        DeleteDC(dc);
+            BitBlt(out, 0, 0, self.px(w), self.px(h), dc, 0, 0, SRCCOPY);
+        });
     }
 }
 

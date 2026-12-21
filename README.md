@@ -1,4 +1,8 @@
-# Avello Native 1.18.3 · Windows x64
+# Avello Native 1.18.4 · Windows x64
+
+### Graphics and GPU optimization
+
+Studio rounded surfaces and the gallery clock now reuse thread-local Direct2D and DirectWrite factories and render targets, preferring hardware-capable `DEFAULT` targets with clean fallback and device-reset recovery. Start page wallpapers are pre-scaled once with `HALFTONE` filtering and blitted strictly by dirty rectangle, home page elements outside the invalidated area skip redundant drawing while keeping hit boxes intact, and glass header gradients plus popup surfaces (suggestions, media and downloads) reuse cached offscreen buffers released on minimize and memory trim.
 
 ### Page preloading
 

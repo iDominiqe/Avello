@@ -1,6 +1,14 @@
 use super::*;
 use crate::downloads::{self, Control::*};
 
+thread_local! {
+    static DOWNLOAD_BUF: RefCell<BackBuffer> = RefCell::new(BackBuffer::default());
+}
+
+pub(super) fn clear_cache() {
+    DOWNLOAD_BUF.with(|cell| *cell.borrow_mut() = BackBuffer::default());
+}
+
 fn file_badge(c: &Canvas, d: &web::Download, x: i32, y: i32) {
     let (icon, color) = match downloads::category(&d.name) {
         1 => ("\u{e8d5}", 0xe6a441),
@@ -341,10 +349,16 @@ impl Browser {
     pub unsafe fn draw_download_popup(&self, out: HDC) {
         let w = self.popup.width;
         let h = self.compact_height();
-        let mut buffer = BackBuffer::default();
-        let Some((dc, _)) = buffer.ensure(out, self.px(w), self.px(h)) else {
-            return;
-        };
+        DOWNLOAD_BUF.with(|cell| {
+            let mut buffer = cell.borrow_mut();
+            let Some((dc, _)) = buffer.ensure(out, self.px(w), self.px(h)) else {
+                return;
+            };
+            self.draw_download_popup_into(out, dc, w, h);
+        });
+    }
+
+    unsafe fn draw_download_popup_into(&self, out: HDC, dc: HDC, w: i32, h: i32) {
         SelectObject(dc, GetStockObject(NULL_PEN));
         SetBkMode(dc, TRANSPARENT as i32);
         let design::Colors {

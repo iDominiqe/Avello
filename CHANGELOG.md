@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.18.4 · Graphics and GPU optimization
+
+- Reused thread-local Direct2D factories, DirectWrite factories and `ID2D1DCRenderTarget` instances in Studio rendering, preferring hardware-capable `D2D1_RENDER_TARGET_TYPE_DEFAULT` with automatic software fallback and target recovery.
+- Cached pre-scaled Start Page wallpapers with `HALFTONE` filtering and dirty-rectangle `BitBlt`, avoiding repeated full-frame `StretchDIBits` during hover, clock ticks, resource widget updates and focus animations.
+- Cached the glass header gradient strip, culled off-dirty home page drawing while preserving hit targets, and reused offscreen `BackBuffer` surfaces for address suggestions, media controls, mini-player and download popups.
+
 ## 1.18.3 · Unified menu design
 
 - Replaced owner-drawn popup menus with a unified layered Rust menu component for the main browser menu, submenus, utility controls and right-click context menus across tabs, bookmarks, downloads, split view and web pages.

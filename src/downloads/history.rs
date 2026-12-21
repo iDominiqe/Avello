@@ -55,7 +55,8 @@ fn stable(value: &str) -> bool {
 
 impl Job {
     pub(super) fn can_restore(&self) -> bool {
-        self.validator.as_deref().is_some_and(stable)
+        !self.single_stream
+            && self.validator.as_deref().is_some_and(stable)
             && safe_url(&self.url)
             && self.cookies.is_empty()
     }
@@ -71,7 +72,7 @@ impl Job {
             validator: validator.into(),
             part: self.part_path.clone(),
             created: self.created,
-            total: self.total,
+            total: self.total.load(Ordering::Relaxed),
             chunks,
         })
     }
@@ -111,9 +112,11 @@ impl Checkpoint {
         let job = Arc::new(Job {
             url: self.url,
             cookies: String::new(),
+            referer: String::new(),
+            single_stream: false,
             validator: Some(self.validator),
             part_path: self.part,
-            total: self.total,
+            total: AtomicU64::new(self.total),
             created: self.created,
             limiter,
             dest: dest.into(),

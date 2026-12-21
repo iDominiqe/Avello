@@ -1,4 +1,8 @@
-# Avello Native 2.2.1 · Windows x64
+# Avello Native 2.2.2 · Windows x64
+
+### Media Player Download Button
+
+Both the **Media** popup panel and floating **Mini player** now feature a **Download** button for active `<video>` and `<audio>` players. Direct media sources save straight into Avello's Download Manager (supporting multi-thread Range downloads, cookies, `Referer`, and single-stream `200 OK` fallback), while non-streaming `blob:` media saves cleanly via WebView2.
 
 ### Built-in Webpage Translator
 

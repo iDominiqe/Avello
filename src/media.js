@@ -59,6 +59,22 @@
             if (f.contentWindow === e.source) { fit(f); break; }
         }
     });
+    const MEDIA_EXT = /\.(mp4|webm|mov|m4v|mkv|mp3|m4a|ogg|opus|wav|flac|aac)(?:$|[?#])/i;
+    const safeName = raw => String(raw || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const guessName = (src, video) => {
+        try {
+            const u = new URL(src, location.href);
+            const last = decodeURIComponent(u.pathname.split('/').pop() || '');
+            const clean = safeName(last);
+            if (clean && MEDIA_EXT.test(clean)) return clean;
+        } catch {}
+        const base = safeName(document.title) || (video ? 'video' : 'audio');
+        const ext = video ? '.mp4' : '.mp3';
+        return base.toLowerCase().endsWith(ext) ? base : base + ext;
+    };
+    const sendDl = data => {
+        try { post(prefix + 'DL:' + JSON.stringify(data)); } catch {}
+    };
     const pick = el => {
         if (el !== current) { current = el; waitSince = 0; failure = 0; }
     };
@@ -152,6 +168,27 @@
                 if (value>0) el.muted=false;
             } else if (op==='seek' && Number.isFinite(el.duration)) {
                 el.currentTime=Math.min(el.duration,Math.max(0,el.currentTime+value));
+            } else if (op==='download') {
+                const video = el instanceof HTMLVideoElement;
+                const src = (el.currentSrc || el.src || el.querySelector('source[src]')?.src || '').trim();
+                if (!src) { sendDl({kind:'none',url:'',filename:'',video}); return; }
+                const filename = guessName(src, video);
+                if (src.startsWith('blob:') || src.startsWith('data:')) {
+                    fetch(src).then(r => r.blob()).then(b => {
+                        const obj = URL.createObjectURL(b);
+                        const a = document.createElement('a');
+                        a.href = obj;
+                        a.download = filename;
+                        a.style.display = 'none';
+                        (document.body || document.documentElement).appendChild(a);
+                        a.click();
+                        setTimeout(() => { a.remove(); URL.revokeObjectURL(obj); }, 4000);
+                        sendDl({kind:'ok',url:'',filename,video});
+                    }).catch(() => sendDl({kind:'stream',url:'',filename,video}));
+                    return;
+                }
+                sendDl({kind:'http',url:src,filename,video});
+                return;
             } else if (op==='mini') {
                 if (el.disablePictureInPicture || !el.videoWidth || !fit(el)) {
                     failure=7;

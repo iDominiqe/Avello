@@ -249,6 +249,12 @@ fn tr_dynamic<'a>(s: &'a str) -> Option<Cow<'a, str>> {
             p(["Профиль", "Profile", "Profil", "Perfil", "Profil"])
         )));
     }
+    if let Some(v) = s.strip_prefix("Не удалось скачать медиа: ") {
+        return Some(Cow::Owned(format!(
+            "{}: {v}",
+            p(["Не удалось скачать медиа", "Failed to download media", "Medien-Download fehlgeschlagen", "Error al descargar multimedia", "Échec du téléchargement média"])
+        )));
+    }
     if let Some(v) = s.strip_prefix("Перевод · ") {
         let rest = tr(v);
         return Some(Cow::Owned(format!(

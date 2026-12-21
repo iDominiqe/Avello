@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.2 · Download Button in Video & Audio Players
+
+- Added a **Download** button (`\u{e896}`) to both the **Media panel** popup (`src/paint/media_ui.rs`) and the floating **Mini player** titlebar (`src/media/mini.rs`).
+- Extracts active `<video>` / `<audio>` or `<source>` URLs across main frames and iframes on demand (`src/media.js`), derives sanitized filenames from the URL or page title, attaches tab cookies and `Referer`, and dispatches directly into Avello's Download Manager (`src/media.rs`, `src/downloads.rs`).
+- Added Range + single-stream `200 OK` fallback in `src/downloads.rs` (`start_media_download`, `prepare_single_stream`) plus direct `blob:`/`data:` Blob downloads and clear notifications when encountering segmented MSE/HLS streams.
+
 ## 2.2.1 · Complete UI localization coverage & WebView2 language sync
 
 - Fixed remaining untranslated UI strings across all 5 languages (`RU / EN / DE / ES / FR`), including the Settings navigation header (**My Avello** / **Мой Avello**), Appearance designer options, Media and Download popups, Shield block reasons and filter statuses, Resource Manager hints, Updater status banners, and Theme Editor custom draft titles (`src/i18n.rs`, `src/i18n/dict.rs`).

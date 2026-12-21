@@ -636,4 +636,10 @@ pub(super) const ENTRIES: &[(&str, [&str; 4])] = &[
     ("Кеш не сохранён", ["Cache not saved", "Cache nicht gespeichert", "Caché no guardada", "Cache non enregistré"]),
     ("Проверка не удалась", ["Check failed", "Prüfung fehlgeschlagen", "Comprobación fallida", "Échec de vérification"]),
     ("Ошибка проверки", ["Check error", "Prüfungsfehler", "Error al comprobar", "Erreur de vérification"]),
+
+    // Media downloader
+    ("Медиафайл не найден на странице", ["No media file found on page", "Keine Mediendatei auf der Seite gefunden", "No se encontró archivo multimedia en la página", "Aucun fichier média trouvé sur la page"]),
+    ("Потоковое медиа (MSE/HLS) нельзя скачать одним файлом", ["Streaming media (MSE/HLS) cannot be saved as a single file", "Streaming-Medien (MSE/HLS) können nicht als Einzeldatei geladen werden", "El streaming (MSE/HLS) no se puede descargar en un archivo", "Les flux (MSE/HLS) ne peuvent pas être téléchargés en un seul fichier"]),
+    ("Ошибка записи файла на диск", ["Failed to write file to disk", "Fehler beim Schreiben auf Datenträger", "Error al escribir el archivo en disco", "Erreur d'écriture sur le disque"]),
+    ("Загрузка завершилась раньше времени", ["Download ended prematurely", "Download wurde vorzeitig beendet", "La descarga terminó antes de tiempo", "Le téléchargement s'est arrêté prématurément"]),
 ];

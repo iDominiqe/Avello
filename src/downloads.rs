@@ -137,10 +137,12 @@ pub struct Job {
     created: u64,
     url: String,
     cookies: String,
+    referer: String,
+    single_stream: bool,
     validator: Option<String>,
     dest: PathBuf,
     part_path: PathBuf,
-    total: u64,
+    total: AtomicU64,
     threads: usize,
     chunks: Mutex<Vec<ChunkState>>,
     downloaded: AtomicU64,
@@ -286,6 +288,26 @@ fn open_range_request(
     expected_validator: Option<&str>,
     timeout_ms: i32,
 ) -> Result<OpenedRange, String> {
+    open_http_request(
+        initial_url,
+        initial_cookies,
+        None,
+        Some((start, end)),
+        expected_total,
+        expected_validator,
+        timeout_ms,
+    )
+}
+
+fn open_http_request(
+    initial_url: &str,
+    initial_cookies: &str,
+    referer: Option<&str>,
+    range: Option<(u64, u64)>,
+    expected_total: Option<u64>,
+    expected_validator: Option<&str>,
+    timeout_ms: i32,
+) -> Result<OpenedRange, String> {
     let mut current_url =
         url::Url::parse(initial_url).map_err(|_| "Недопустимый URL загрузки".to_string())?;
     let mut active_cookies = initial_cookies.to_string();
@@ -332,16 +354,32 @@ fn open_range_request(
                 (&disable as *const u32).cast(),
                 4,
             );
-            let range_hdr = wide(&format!("Range: bytes={start}-{end}\r\n"));
-            WinHttpAddRequestHeaders(
-                req.0,
-                range_hdr.as_ptr(),
-                u32::MAX,
-                WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
-            );
-            if let Some(tag)=expected_validator.filter(|t|!t.chars().any(char::is_control)) {
-                let hdr=wide(&format!("If-Range: {tag}\r\n"));
-                WinHttpAddRequestHeaders(req.0,hdr.as_ptr(),u32::MAX,WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+            if let Some((start, end)) = range {
+                let range_hdr = wide(&format!("Range: bytes={start}-{end}\r\n"));
+                WinHttpAddRequestHeaders(
+                    req.0,
+                    range_hdr.as_ptr(),
+                    u32::MAX,
+                    WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
+                );
+            }
+            if let Some(tag) = expected_validator.filter(|t| !t.chars().any(char::is_control)) {
+                let hdr = wide(&format!("If-Range: {tag}\r\n"));
+                WinHttpAddRequestHeaders(
+                    req.0,
+                    hdr.as_ptr(),
+                    u32::MAX,
+                    WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
+                );
+            }
+            if let Some(ref_url) = referer.filter(|r| !r.is_empty() && !r.chars().any(char::is_control)) {
+                let hdr = wide(&format!("Referer: {ref_url}\r\n"));
+                WinHttpAddRequestHeaders(
+                    req.0,
+                    hdr.as_ptr(),
+                    u32::MAX,
+                    WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
+                );
             }
             if !active_cookies.is_empty() {
                 let cookie_hdr = wide(&format!("Cookie: {active_cookies}\r\n"));
@@ -386,36 +424,53 @@ fn open_range_request(
                 current_url = next_url;
                 continue;
             }
-            if status == 412 || (status == 200 && expected_validator.is_some()) {
-                return Err("Файл на сервере изменился".into());
-            }
-            if status != 206 {
-                return Err(format!("Сервер не поддержал 206 Range (HTTP {status})"));
-            }
-            let content_range = query_header_string(req.0, WINHTTP_QUERY_CONTENT_RANGE)
-                .ok_or_else(|| "Отсутствует заголовок Content-Range".to_string())?;
-            let (resp_start, resp_end, resp_total) = parse_content_range(&content_range)
-                .ok_or_else(|| "Некорректный заголовок Content-Range".to_string())?;
-            if resp_start != start || resp_end != end {
-                return Err("Неверные границы Content-Range".into());
-            }
-            if expected_total.is_some_and(|t| t != resp_total) {
-                return Err("Размер файла на сервере изменился".into());
-            }
             let validator = validator_header(
                 query_header_string(req.0, WINHTTP_QUERY_ETAG),
                 query_header_string(req.0, WINHTTP_QUERY_LAST_MODIFIED),
             );
-            if expected_validator.is_some() && validator.as_deref() != expected_validator {
-                return Err("Файл на сервере изменился".into());
+            if let Some((start, end)) = range {
+                if status == 412 || (status == 200 && expected_validator.is_some()) {
+                    return Err("Файл на сервере изменился".into());
+                }
+                if status != 206 {
+                    return Err(format!("Сервер не поддержал 206 Range (HTTP {status})"));
+                }
+                let content_range = query_header_string(req.0, WINHTTP_QUERY_CONTENT_RANGE)
+                    .ok_or_else(|| "Отсутствует заголовок Content-Range".to_string())?;
+                let (resp_start, resp_end, resp_total) = parse_content_range(&content_range)
+                    .ok_or_else(|| "Некорректный заголовок Content-Range".to_string())?;
+                if resp_start != start || resp_end != end {
+                    return Err("Неверные границы Content-Range".into());
+                }
+                if expected_total.is_some_and(|t| t != resp_total) {
+                    return Err("Размер файла на сервере изменился".into());
+                }
+                if expected_validator.is_some() && validator.as_deref() != expected_validator {
+                    return Err("Файл на сервере изменился".into());
+                }
+                return Ok(OpenedRange {
+                    _session: session,
+                    _server: server,
+                    req,
+                    final_url: current_url.into(),
+                    cookies_kept: active_cookies,
+                    total: resp_total,
+                    validator,
+                });
             }
+            if status != 200 {
+                return Err(format!("Ошибка сервера (HTTP {status})"));
+            }
+            let total = query_header_string(req.0, WINHTTP_QUERY_CONTENT_LENGTH)
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(0);
             return Ok(OpenedRange {
                 _session: session,
                 _server: server,
                 req,
                 final_url: current_url.into(),
                 cookies_kept: active_cookies,
-                total: resp_total,
+                total,
                 validator,
             });
         }
@@ -495,12 +550,13 @@ fn worker_loop(job: &Arc<Job>, idx: usize) {
             return;
         }
 
-        let opened = match open_range_request(
+        let referer = (!job.referer.is_empty()).then_some(job.referer.as_str());
+        let opened = match open_http_request(
             &job.url,
             &job.cookies,
-            cursor,
-            end,
-            Some(job.total),
+            referer,
+            Some((cursor, end)),
+            Some(job.total.load(Ordering::Relaxed)),
             job.validator.as_deref(),
             4000,
         ) {
@@ -617,6 +673,100 @@ fn worker_loop(job: &Arc<Job>, idx: usize) {
     }
 }
 
+fn single_stream_loop(job: &Arc<Job>) {
+    use std::io::Write;
+    let mut file = match OpenOptions::new().write(true).open(&job.part_path) {
+        Ok(f) => f,
+        Err(e) => {
+            *job.err.lock().unwrap() = Some(format!("Ошибка файла: {e}"));
+            job.state.store(STATE_FAILED, Ordering::SeqCst);
+            return;
+        }
+    };
+    let referer = (!job.referer.is_empty()).then_some(job.referer.as_str());
+    let opened = match open_http_request(&job.url, &job.cookies, referer, None, None, None, 4000) {
+        Ok(o) => o,
+        Err(e) => {
+            *job.err.lock().unwrap() = Some(e);
+            job.state.store(STATE_FAILED, Ordering::SeqCst);
+            return;
+        }
+    };
+    let expected = job.total.load(Ordering::Relaxed);
+    let known = if expected > 0 { expected } else { opened.total };
+    if known > 0 && expected == 0 {
+        job.total.store(known, Ordering::Relaxed);
+    }
+    let mut written = 0u64;
+    let mut buf = vec![0u8; 65_536];
+    while job.state.load(Ordering::SeqCst) == STATE_RUNNING {
+        let mut n = 0u32;
+        let ok = unsafe {
+            WinHttpReadData(
+                opened.req.0,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut n,
+            ) != 0
+        };
+        if !ok {
+            *job.err.lock().unwrap() = Some("Обрыв потока загрузки".into());
+            job.state.store(STATE_FAILED, Ordering::SeqCst);
+            return;
+        }
+        if n == 0 {
+            break;
+        }
+        if !job.limiter.consume(n, &job.state) {
+            return;
+        }
+        if file.write_all(&buf[..n as usize]).is_err() {
+            *job.err.lock().unwrap() = Some("Ошибка записи файла на диск".into());
+            job.state.store(STATE_FAILED, Ordering::SeqCst);
+            return;
+        }
+        written += n as u64;
+        job.downloaded.store(written, Ordering::Relaxed);
+    }
+    if job.state.load(Ordering::SeqCst) != STATE_RUNNING {
+        return;
+    }
+    drop(file);
+    let final_total = job.total.load(Ordering::Relaxed);
+    if final_total == 0 {
+        job.total.store(written, Ordering::Relaxed);
+    } else if written < final_total {
+        *job.err.lock().unwrap() = Some("Загрузка завершилась раньше времени".into());
+        job.state.store(STATE_FAILED, Ordering::SeqCst);
+        return;
+    }
+    if job.state.compare_exchange(STATE_RUNNING, STATE_FINISHING, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        return;
+    }
+    let final_dest = unique_dest_path(&job.dest);
+    #[link(name = "kernel32")]
+    extern "system" { fn MoveFileW(existing: *const u16, new_name: *const u16) -> i32; }
+    if unsafe { MoveFileW(wide(&job.part_path.to_string_lossy()).as_ptr(), wide(&final_dest.to_string_lossy()).as_ptr()) } == 0 {
+        let e = std::io::Error::last_os_error();
+        *job.err.lock().unwrap() = Some(format!("Не удалось сохранить файл: {e}"));
+        job.state.store(STATE_FAILED, Ordering::SeqCst);
+        return;
+    }
+    if let Some(name) = final_dest.file_name() {
+        *job.final_name.lock().unwrap() = name.to_string_lossy().into_owned();
+    }
+    *job.final_path.lock().unwrap() = final_dest;
+    job.state.store(STATE_COMPLETED, Ordering::SeqCst);
+}
+
+fn spawn_single_worker(job: Arc<Job>) {
+    job.active_workers.store(1, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        single_stream_loop(&job);
+        job.active_workers.store(0, Ordering::SeqCst);
+    });
+}
+
 fn finalize_job(job: &Arc<Job>) {
     let st = job.state.load(Ordering::SeqCst);
     if st == STATE_CANCELLED {
@@ -686,6 +836,16 @@ impl Job {
 
     pub fn prepare(
         info: ProbeInfo,
+        dest: PathBuf,
+        threads: usize,
+        limiter: Arc<Limiter>,
+    ) -> Result<Arc<Self>, String> {
+        Self::prepare_with_referer(info, String::new(), dest, threads, limiter)
+    }
+
+    pub fn prepare_with_referer(
+        info: ProbeInfo,
+        referer: String,
         dest: PathBuf,
         threads: usize,
         limiter: Arc<Limiter>,
@@ -760,10 +920,12 @@ impl Job {
             created,
             url,
             cookies,
+            referer,
+            single_stream: false,
             validator,
             dest,
             part_path,
-            total,
+            total: AtomicU64::new(total),
             threads,
             chunks: Mutex::new(chunks),
             downloaded: AtomicU64::new(0),
@@ -774,6 +936,74 @@ impl Job {
             err: Mutex::new(None),
         });
         Ok(job)
+    }
+
+    pub fn prepare_single_stream(
+        url: String,
+        cookies: String,
+        referer: String,
+        total: u64,
+        dest: PathBuf,
+        limiter: Arc<Limiter>,
+    ) -> Result<Arc<Self>, String> {
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать папку: {e}"))?;
+        }
+        let seq = PART_SEQ
+            .get_or_init(|| AtomicU64::new(1))
+            .fetch_add(1, Ordering::Relaxed);
+        let part_name = format!(
+            "{}.{}.{}.avpart",
+            dest.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "download".into()),
+            std::process::id(),
+            seq
+        );
+        let part_path = dest
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(part_name);
+        let file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&part_path)
+            .map_err(|e| format!("Ошибка создания временного файла: {e}"))?;
+        let created = match file.metadata() {
+            Ok(meta) => meta.creation_time(),
+            Err(e) => {
+                drop(file);
+                let _ = fs::remove_file(&part_path);
+                return Err(e.to_string());
+            }
+        };
+        drop(file);
+        let name = dest
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Загрузка".into());
+        let dest_init = dest.clone();
+        Ok(Arc::new(Self {
+            limiter,
+            created,
+            url,
+            cookies,
+            referer,
+            single_stream: true,
+            validator: None,
+            dest,
+            part_path,
+            total: AtomicU64::new(total),
+            threads: 1,
+            chunks: Mutex::new(Vec::new()),
+            downloaded: AtomicU64::new(0),
+            state: AtomicU8::new(STATE_PAUSED),
+            active_workers: AtomicUsize::new(0),
+            final_name: Mutex::new(name),
+            final_path: Mutex::new(dest_init),
+            err: Mutex::new(None),
+        }))
     }
 
     pub fn pause(&self) {
@@ -797,7 +1027,12 @@ impl Job {
         }
         *self.err.lock().unwrap() = None;
         self.state.store(STATE_RUNNING, Ordering::SeqCst);
-        spawn_workers(Arc::clone(self));
+        if self.single_stream {
+            self.downloaded.store(0, Ordering::Relaxed);
+            spawn_single_worker(Arc::clone(self));
+        } else {
+            spawn_workers(Arc::clone(self));
+        }
         Ok(())
     }
 
@@ -813,8 +1048,11 @@ impl Job {
     }
 
     fn valid_part(&self) -> bool {
+        let total = self.total.load(Ordering::Relaxed);
         self.part_path.symlink_metadata().is_ok_and(|m|
-            m.is_file() && m.len() == self.total && m.creation_time() == self.created
+            m.is_file()
+                && (self.single_stream || m.len() == total)
+                && m.creation_time() == self.created
                 && m.file_attributes() & 0x400 == 0)
     }
 
@@ -829,14 +1067,16 @@ impl Job {
 
     pub fn snapshot(&self) -> Snapshot {
         let st = self.state.load(Ordering::SeqCst);
-        let got = self.downloaded.load(Ordering::Relaxed).min(self.total);
-        let progress = if self.total > 0 {
-            (got as f64 / self.total as f64) as f32
+        let total = self.total.load(Ordering::Relaxed);
+        let raw_got = self.downloaded.load(Ordering::Relaxed);
+        let got = if total > 0 { raw_got.min(total) } else { raw_got };
+        let progress = if total > 0 {
+            (got as f64 / total as f64) as f32
         } else {
             0.0
         };
-        let pct = if self.total > 0 {
-            got.saturating_mul(100) / self.total
+        let pct = if total > 0 {
+            got.saturating_mul(100) / total
         } else {
             0
         };
@@ -845,10 +1085,14 @@ impl Job {
         let resumable = matches!(st, STATE_PAUSED | STATE_FAILED);
         let status = match st {
             STATE_RUNNING => {
-                format!("{pct}% · {} / {} · {} пот.",format_size(got),format_size(self.total),self.threads)
+                if total > 0 {
+                    format!("{pct}% · {} / {} · {} пот.", format_size(got), format_size(total), self.threads)
+                } else {
+                    format!("{} · {} пот.", format_size(got), self.threads)
+                }
             }
             STATE_FINISHING => "Сохранение файла…".into(),
-            STATE_COMPLETED => format!("Готово · {} · {} пот.", format_size(self.total), self.threads),
+            STATE_COMPLETED => format!("Готово · {} · {} пот.", format_size(total), self.threads),
             STATE_PAUSED => format!("Пауза · {pct}% · {} пот.", self.threads),
             STATE_CANCELLED => "Отменено".into(),
             _ => self
@@ -860,7 +1104,7 @@ impl Job {
         };
         Snapshot {
             got,
-            total: self.total,
+            total,
             name,
             status,
             running,
@@ -870,6 +1114,43 @@ impl Job {
             path: self.final_path.lock().unwrap().clone(),
         }
     }
+}
+
+pub fn start_media_download(
+    url: &str,
+    cookies: &str,
+    referer: &str,
+    dest: PathBuf,
+    threads: usize,
+    limiter: Arc<Limiter>,
+) -> Result<Arc<Job>, String> {
+    let ref_opt = (!referer.is_empty()).then_some(referer);
+    if let Ok(opened) = open_http_request(url, cookies, ref_opt, Some((0, 0)), None, None, 3000) {
+        if opened.total > 0 {
+            let job = Job::prepare_with_referer(
+                ProbeInfo {
+                    final_url: opened.final_url,
+                    cookies: opened.cookies_kept,
+                    total: opened.total,
+                    validator: opened.validator,
+                },
+                referer.to_string(),
+                dest,
+                threads.max(2),
+                limiter,
+            )?;
+            return Ok(job);
+        }
+    }
+    let opened = open_http_request(url, cookies, ref_opt, None, None, None, 3000)?;
+    Job::prepare_single_stream(
+        opened.final_url,
+        opened.cookies_kept,
+        referer.to_string(),
+        opened.total,
+        dest,
+        limiter,
+    )
 }
 
 #[cfg(test)]

@@ -125,6 +125,7 @@ unsafe extern "system" fn proc(w: HWND, msg: u32, wp: usize, lp: isize) -> isize
                     39..=76 => action(Switch),
                     77..=114 => action(Mute),
                     115..=152 => action(Toggle),
+                    153..=190 => action(Download),
                     _ => {
                         ReleaseCapture();
                         SendMessageW(w, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);

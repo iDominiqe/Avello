@@ -11,15 +11,16 @@ pub(super) fn clear_cache() {
     MINI_BUF.with(|cell| *cell.borrow_mut() = BackBuffer::default());
 }
 
-const BUTTONS: [(R, Control, &str); 8] = [
+const BUTTONS: [(R, Control, &str); 9] = [
     (R(369, 8, 32, 32), Panel, "\u{e711}"),
     (R(285, 8, 32, 32), Prev, "\u{e76b}"),
     (R(322, 8, 32, 32), Next, "\u{e76c}"),
-    (R(25, 154, 56, 38), Switch, "\u{e8a7}"),
-    (R(100, 154, 61, 38), Seek(-10), "−10 с"),
-    (R(186, 152, 42, 42), Toggle, "\u{e768}"),
-    (R(253, 154, 61, 38), Seek(10), "+10 с"),
-    (R(333, 154, 56, 38), Float, "\u{e8a9}"),
+    (R(16, 154, 48, 38), Switch, "\u{e8a7}"),
+    (R(72, 154, 58, 38), Seek(-10), "−10 с"),
+    (R(140, 152, 44, 42), Toggle, "\u{e768}"),
+    (R(194, 154, 58, 38), Seek(10), "+10 с"),
+    (R(262, 154, 58, 38), Download, "\u{e896}"),
+    (R(330, 154, 68, 38), Float, "\u{e8a9}"),
 ];
 
 impl Browser {
@@ -43,7 +44,7 @@ impl Browser {
             return match a {
                 Prev | Next if self.tabs.iter().filter(|t| t.has_media()).count() < 2 => None,
                 Switch if selected.is_none() => None,
-                Toggle if info.is_none() => None,
+                Toggle | Download if info.is_none() => None,
                 Seek(_) if !info.is_some_and(|s| s.duration > 0) => None,
                 Float if !info.is_some_and(|s| s.fit) => None,
                 _ => Some(a),
@@ -345,7 +346,7 @@ impl Browser {
             c.fill(R(0, 0, w + 1, 41), 0, c.base);
             c.icon(R(5, 0, 30, 40), "\u{e714}", 14, c.accent);
             c.text(
-                R(38, 0, w - 194, 40),
+                R(38, 0, w - 232, 40),
                 &policy::host(&t.url).unwrap_or_else(|| "Avello".into()),
                 13,
                 c.ink,
@@ -361,6 +362,7 @@ impl Browser {
                 } else {
                     "\u{e768}"
                 },
+                "\u{e896}",
             ]
             .into_iter()
             .enumerate()

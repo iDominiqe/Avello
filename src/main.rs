@@ -293,6 +293,8 @@ enum Event {
     Icon(u64, String, web::Icon,Vec<u8>),
     Audio(u64, bool, bool),
     Media(u64,media::Update),
+    MediaDownload(u64, media::DownloadReq),
+    MediaDownloadReady(Result<Arc<downloads::Job>, String>),
     Mini(HWND,media::Control),
     Full(u64,bool),
     ExitFull(u64),
@@ -1364,6 +1366,8 @@ impl Browser {
                 }
             }
             Event::Media(id,u)=>{self.media_update(id,u);return;}
+            Event::MediaDownload(id, dl) => { self.on_media_download(id, dl); return; }
+            Event::MediaDownloadReady(res) => { self.on_media_download_ready(res); return; }
             Event::Mini(w,op)=>{self.mini_event(w,op);return;}
             Event::Audio(id, audible, muted) => {
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {

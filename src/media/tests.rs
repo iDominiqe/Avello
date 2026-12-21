@@ -65,6 +65,17 @@ fn only_bounded_scoped_messages_are_accepted() {
     assert!(parse(&data.replace(":80,", ":101,"), "test:").is_none());
     assert_eq!(time(330), "5:30");
     assert_eq!(time(4081), "1:08:01");
+
+    let dl = parse_download(
+        r#"test:DL:{"kind":"http","url":"https://example.com/song.mp3","filename":"track.mp3","video":false}"#,
+        "test:",
+    )
+    .unwrap();
+    assert_eq!(dl.kind, "http");
+    assert_eq!(dl.url, "https://example.com/song.mp3");
+    assert_eq!(safe_media_filename("Bad:Name/1?", true), "Bad Name 1.mp4");
+    assert_eq!(safe_media_filename("podcast.ogg", false), "podcast.ogg");
+    assert!(parse_download("wrong:DL:{}", "test:").is_none());
 }
 
 #[test]

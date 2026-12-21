@@ -23,6 +23,7 @@ pub enum Control {
     Toggle,
     Volume(u8),
     Mute,
+    Download,
     Float,
     Auto,
     Dismiss,
@@ -144,6 +145,54 @@ pub fn script(prefix: &str) -> String {
     include_str!("media.js").replace("__AV_MEDIA__", &serde_json::to_string(prefix).unwrap())
 }
 
+#[derive(Clone, Debug, Default, serde::Deserialize, PartialEq, Eq)]
+pub struct DownloadReq {
+    pub kind: String,
+    pub url: String,
+    pub filename: String,
+    pub video: bool,
+}
+
+pub fn parse_download(text: &str, prefix: &str) -> Option<DownloadReq> {
+    let payload = text.strip_prefix(prefix)?.strip_prefix("DL:")?;
+    if payload.len() > 4096 {
+        return None;
+    }
+    serde_json::from_str::<DownloadReq>(payload).ok()
+}
+
+pub fn safe_media_filename(raw: &str, video: bool) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control()
+            {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let base = if trimmed.is_empty() {
+        if video { "video" } else { "audio" }.to_string()
+    } else {
+        trimmed.chars().take(90).collect::<String>()
+    };
+    let lower = base.to_ascii_lowercase();
+    let has_ext = [
+        ".mp4", ".webm", ".mov", ".m4v", ".mkv", ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".flac",
+        ".aac",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext));
+    if has_ext {
+        base
+    } else {
+        format!("{base}{}", if video { ".mp4" } else { ".mp3" })
+    }
+}
+
 fn parse(text: &str, prefix: &str) -> Option<Option<Info>> {
     let payload = text.strip_prefix(prefix)?;
     if payload.len() > 768 {
@@ -176,7 +225,9 @@ fn receive(
             return;
         }
         let text = take_pwstr(raw);
-        if let Some(info) = parse(&text, prefix) {
+        if let Some(dl) = parse_download(&text, prefix) {
+            send(h, Event::MediaDownload(id, dl));
+        } else if let Some(info) = parse(&text, prefix) {
             send(
                 h,
                 Event::Media(
@@ -303,6 +354,7 @@ impl Tab {
         match a {
             Control::Toggle => self.command("toggle", 0),
             Control::Seek(seconds) => self.command("seek", seconds),
+            Control::Download => self.command("download", 0),
             Control::Volume(v) => {
                 if v > 0 && self.muted {
                     self.player_action(Control::Mute);
@@ -339,6 +391,48 @@ impl Tab {
             _ => false,
         }
     }
+}
+
+fn spawn_media_download(
+    h: HWND,
+    url: String,
+    cookies: String,
+    referer: String,
+    dest: std::path::PathBuf,
+    threads: usize,
+    limiter: std::sync::Arc<downloads::Limiter>,
+) {
+    let hwnd_raw = h as isize;
+    std::thread::spawn(move || {
+        let res = downloads::start_media_download(&url, &cookies, &referer, dest, threads, limiter);
+        send(hwnd_raw as HWND, Event::MediaDownloadReady(res));
+    });
+}
+
+fn format_cookie_header(list: &ICoreWebView2CookieList) -> String {
+    let mut hdr = String::new();
+    let mut cnt = 0u32;
+    if unsafe { list.Count(&mut cnt) }.is_err() {
+        return hdr;
+    }
+    for idx in 0..cnt {
+        let Ok(c) = (unsafe { list.GetValueAtIndex(idx) }) else {
+            continue;
+        };
+        let mut n = PWSTR::null();
+        let mut v = PWSTR::null();
+        if unsafe { c.Name(&mut n).is_ok() && c.Value(&mut v).is_ok() } {
+            let name = take_pwstr(n);
+            let val = take_pwstr(v);
+            if !hdr.is_empty() {
+                hdr.push_str("; ");
+            }
+            hdr.push_str(&name);
+            hdr.push('=');
+            hdr.push_str(&val);
+        }
+    }
+    hdr
 }
 
 impl Browser {
@@ -470,5 +564,104 @@ impl Browser {
             }
         }
         self.refresh_media();
+    }
+
+    pub fn on_media_download(&mut self, id: u64, req: DownloadReq) {
+        match req.kind.as_str() {
+            "none" => self.notify("Медиафайл не найден на странице"),
+            "stream" => self.notify("Потоковое медиа (MSE/HLS) нельзя скачать одним файлом"),
+            "ok" => {}
+            "http" => {
+                let Some(t) = self.tabs.iter().find(|t| t.id == id) else {
+                    return;
+                };
+                if !allowed(&req.url) {
+                    self.notify("Недопустимый URL загрузки");
+                    return;
+                }
+                let Some(view) = t.web.as_ref() else {
+                    return;
+                };
+                let referer = if allowed(&t.url) {
+                    t.url.clone()
+                } else {
+                    String::new()
+                };
+                let filename = safe_media_filename(&req.filename, req.video);
+                let mut dl_dir = None;
+                unsafe {
+                    if let Ok(v13) = view.webview().cast::<ICoreWebView2_13>() {
+                        if let Ok(prof) = v13.Profile() {
+                            let mut p = PWSTR::null();
+                            if prof.DefaultDownloadFolderPath(&mut p).is_ok() && !p.is_null() {
+                                let s = take_pwstr(p);
+                                if !s.is_empty() {
+                                    dl_dir = Some(std::path::PathBuf::from(s));
+                                }
+                            }
+                        }
+                    }
+                }
+                let folder = dl_dir
+                    .or_else(|| {
+                        std::env::var_os("USERPROFILE")
+                            .map(|p| std::path::PathBuf::from(p).join("Downloads"))
+                    })
+                    .unwrap_or_else(|| std::path::PathBuf::from("Downloads"));
+                let dest = folder.join(filename);
+                let url = req.url;
+                let threads = self.prefs.valid_threads();
+                let limiter = self.transfers.limiter.clone();
+                let h = self.h;
+                let mut dispatched = false;
+                unsafe {
+                    if let Ok(v2) = view.webview().cast::<ICoreWebView2_2>() {
+                        if let Ok(mgr) = v2.CookieManager() {
+                            let url_c = url.clone();
+                            let referer_c = referer.clone();
+                            let dest_c = dest.clone();
+                            let limiter_c = limiter.clone();
+                            dispatched = mgr
+                                .GetCookies(
+                                    &HSTRING::from(&url),
+                                    &webview2_com::GetCookiesCompletedHandler::create(Box::new(
+                                        move |res, list| {
+                                            let hdr = if res.is_ok() {
+                                                list.as_ref()
+                                                    .map(format_cookie_header)
+                                                    .unwrap_or_default()
+                                            } else {
+                                                String::new()
+                                            };
+                                            spawn_media_download(
+                                                h,
+                                                url_c.clone(),
+                                                hdr,
+                                                referer_c.clone(),
+                                                dest_c.clone(),
+                                                threads,
+                                                limiter_c.clone(),
+                                            );
+                                            Ok(())
+                                        },
+                                    )),
+                                )
+                                .is_ok();
+                        }
+                    }
+                }
+                if !dispatched {
+                    spawn_media_download(h, url, String::new(), referer, dest, threads, limiter);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn on_media_download_ready(&mut self, res: Result<std::sync::Arc<downloads::Job>, String>) {
+        match res {
+            Ok(job) => self.add_download(web::Download::multi(job)),
+            Err(err) => self.notify(&format!("Не удалось скачать медиа: {err}")),
+        }
     }
 }

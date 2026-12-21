@@ -1,0 +1,24 @@
+{
+  "name": "Аниме · Ночная Сакура",
+  "image": "sakura-night.jpg",
+  "palette": 0,
+  "accent": 0,
+  "dim": 10,
+  "style": {
+    "layout": "glass",
+    "font": "rounded",
+    "radius": 18,
+    "depth": 0,
+    "search_width": 620,
+    "clock_size": 88,
+    "colors": {
+      "window": 920605,
+      "field": 1775411,
+      "text": 16445687,
+      "secondary": 13022425,
+      "hover": 2827341,
+      "accent": 16740277
+    },
+    "glass_opacity": 82
+  }
+}

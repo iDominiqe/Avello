@@ -1,4 +1,8 @@
-# Avello Native 2.0.0 · Windows x64
+# Avello Native 2.1.0 · Windows x64
+
+### Multi-language UI (RU / EN / DE / ES / FR)
+
+Open **Settings → General → Interface language** to switch Avello Native between **Русский**, **English**, **Deutsch**, **Español**, and **Français**. Menus (preserving shortcut hints and icons), New Tab dates, Settings and Settings search, Theme Gallery, Theme Editor, Downloads, Media, Shield, Profiles, and notifications adapt immediately and persist in your profile.
 
 ### Avello Native 2.0.0 milestone
 

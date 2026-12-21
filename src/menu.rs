@@ -19,7 +19,7 @@ impl Row {
     fn new(label: &str, action: A) -> Self {
         let (title, hint, checked) = design::menu_label(label);
         Self {
-            title: title.into(),
+            title: i18n::tr(title).into_owned(),
             hint: hint.into(),
             glyph: design::menu_glyph(action, label),
             action,
@@ -115,6 +115,7 @@ unsafe fn system(owner: HWND, items: &[(&str, A)], anchor: Anchor) -> A {
             MF_STRING
         };
         let (label, hint, checked) = design::menu_label(s);
+        let label = i18n::tr(label);
         if checked {
             flags |= MF_CHECKED;
         }

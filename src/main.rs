@@ -11,6 +11,7 @@ mod media;
 mod menu;
 mod extensions;
 mod find;
+mod i18n;
 mod first_frame;
 mod link_search;
 mod library;
@@ -531,7 +532,7 @@ impl Browser {
     }
     fn notify(&mut self, s: &str) {
         self.link_undo = None;
-        self.message = s.into();
+        self.message = i18n::tr(s).into_owned();
         self.until = Some(Instant::now() + std::time::Duration::from_secs(3));
         self.motion.start_toast(self.h, self.prefs.motion);
     }
@@ -543,7 +544,7 @@ impl Browser {
             entry,
             expires,
         });
-        self.message = s.into();
+        self.message = i18n::tr(s).into_owned();
         self.until = Some(expires);
         self.motion.start_toast(self.h, self.prefs.motion);
     }
@@ -2610,6 +2611,18 @@ fn main() {
         b.motion.sync_refresh(h, b.prefs.target_hz);
         b.dirty = false;
         b.theme();
+        SendMessageW(
+            search_edit,
+            EM_SETCUEBANNER,
+            1,
+            i18n::wide_tr("Поиск паролей...").as_ptr() as isize,
+        );
+        SendMessageW(
+            find_edit,
+            EM_SETCUEBANNER,
+            1,
+            i18n::wide_tr("Найти на странице...").as_ptr() as isize,
+        );
         b.update_window_title();
         if std::env::args().any(|s| s == "--update-reverted") {
             b.notify("Обновление не удалось. Возвращена предыдущая версия");

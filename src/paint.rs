@@ -241,9 +241,14 @@ impl Canvas {
             let prev = SelectObject(self.dc, f);
             SetTextColor(self.dc, rgb(col));
             let mut rr = self.rect(r);
+            let translated = if weight == 0 {
+                std::borrow::Cow::Borrowed(s)
+            } else {
+                i18n::tr(s)
+            };
             DrawTextW(
                 self.dc,
-                wide(s).as_ptr(),
+                wide(&translated).as_ptr(),
                 -1,
                 &mut rr,
                 DT_VCENTER
@@ -1610,34 +1615,11 @@ impl Browser {
         let mid = left + pw / 2;
         let mut now = SYSTEMTIME::default();
         GetLocalTime(&mut now);
-        let weekdays = [
-            "Воскресенье",
-            "Понедельник",
-            "Вторник",
-            "Среда",
-            "Четверг",
-            "Пятница",
-            "Суббота",
-        ];
-        let months = [
-            "января",
-            "февраля",
-            "марта",
-            "апреля",
-            "мая",
-            "июня",
-            "июля",
-            "августа",
-            "сентября",
-            "октября",
-            "ноября",
-            "декабря",
-        ];
-        let date = format!(
-            "{}, {} {}",
-            weekdays[now.wDayOfWeek as usize],
+        let date = i18n::format_date(
+            now.wDayOfWeek as usize,
             now.wDay,
-            months[now.wMonth as usize - 1]
+            now.wMonth as usize,
+            false,
         );
         let cap=self.tile_capacity();
         let pages=self.prefs.tiles.len().div_ceil(cap).max(1);

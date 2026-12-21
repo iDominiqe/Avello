@@ -26,7 +26,7 @@ pub fn nav_step(height: i32) -> i32 {
     ((height - 40 - 2 * NAV_GAP) / rows as i32).clamp(18, 44)
 }
 pub const GROUPS: [(&str, &str, &[usize]); 5] = [
-    ("Основные", "\u{e80f}", &[1, 2, 3, 16, 30, 42, 27, 28]),
+    ("Основные", "\u{e80f}", &[52, 1, 2, 3, 16, 30, 42, 27, 28]),
     (
         "Внешний вид",
         "\u{e790}",
@@ -147,7 +147,7 @@ impl Browser {
                     5 => "Поиск по всем настройкам",
                     _ => "Поиск паролей",
                 };
-                SendMessageW(h, EM_SETCUEBANNER, 1, wide(cue).as_ptr() as isize);
+                SendMessageW(h, EM_SETCUEBANNER, 1, i18n::wide_tr(cue).as_ptr() as isize);
                 SetWindowTextW(h, wide(text).as_ptr());
             }
         }
@@ -210,6 +210,7 @@ impl Browser {
                     41 => "сайт как в avello цвет системное тёмное темное светлое",
                     29 => "fps герц",
                     51 => "редактор тем конструктор цвета палитра обои студия studio",
+                    52 => "язык русский english deutsch español français language sprache idioma langue",
                     6 => "турбо игровой экономия баланс",
                     49 => "турбо ускорение dns preload prefetch соединение",
                     50 => "скачивание скорость сеть турбо",
@@ -218,9 +219,16 @@ impl Browser {
                     _ => "",
                 };
                 if query.is_empty()
-                    || format!("{section} {label} {value} {alias} {}", hint(key))
-                        .to_lowercase()
-                        .contains(&query)
+                    || format!(
+                        "{section} {label} {value} {alias} {} {} {} {} {}",
+                        hint(key),
+                        i18n::tr(section),
+                        i18n::tr(label),
+                        i18n::tr(&value),
+                        i18n::tr(hint(key)),
+                    )
+                    .to_lowercase()
+                    .contains(&query)
                 {
                     rows.push((key, *label, value.clone()));
                 }
@@ -277,7 +285,7 @@ mod tests {
         ids.sort_unstable();
         assert_eq!(
             ids,
-            (0..52)
+            (0..53)
                 .filter(|i| !matches!(i, 12 | 17..=21 | 23 | 36 | 37))
                 .collect::<Vec<_>>()
         );
@@ -328,6 +336,7 @@ pub fn hint(key: usize) -> &'static str {
         41 => "Сайты с автоматической темой учитывают этот выбор",
         40 => "Примерка, установка и обновление с GitHub",
         51 => "Создание тем, палитры цветов, макетов и экспорт .json",
+        52 => "Выбор языка интерфейса браузера",
         0 => "Avello Dark или Avello Light без эффектов",
         1 => "Открывать вкладки предыдущего сеанса при запуске",
         2 => "Используется для запросов из адресной строки",

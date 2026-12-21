@@ -96,6 +96,7 @@ pub fn menu_layout()->themes::Layout{MENU_LAYOUT.with(Cell::get)}
 pub fn family()->&'static str{FONT.with(Cell::get)}
 pub fn radius()->u8{RADIUS.with(Cell::get)}
 pub fn set_theme(p: &Prefs) {
+    i18n::set(p.lang);
     FONT.with(|v|v.set(p.ui_family()));
     RADIUS.with(|v|v.set(p.appearance.radius));
     MENU_DENSITY.with(|v|v.set(p.appearance.density));

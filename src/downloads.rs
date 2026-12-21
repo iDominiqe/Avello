@@ -18,10 +18,13 @@ pub(crate) use history::Loaded;
 pub fn eta(total:u64, got:u64, rate:u64) -> Option<String> {
     if rate == 0 || total <= got { return None; }
     let secs = (total - got).div_ceil(rate);
+    let s_u = i18n::pick(["с", "s", "s", "s", "s"]);
+    let m_u = i18n::pick(["мин", "m", "m", "min", "min"]);
+    let h_u = i18n::pick(["ч", "h", "Std", "h", "h"]);
     Some(match secs {
-        0..=59 => format!("{secs} с"),
-        60..=3599 => format!("{} мин {} с", secs/60, secs%60),
-        _ => format!("{} ч {} мин",secs/3600,secs/60%60),
+        0..=59 => format!("{secs} {s_u}"),
+        60..=3599 => format!("{} {m_u} {} {s_u}", secs/60, secs%60),
+        _ => format!("{} {h_u} {} {m_u}",secs/3600,secs/60%60),
     })
 }
 
@@ -150,10 +153,10 @@ pub struct Job {
 
 pub fn format_size(bytes: u64) -> String {
     match bytes {
-        0..=1023 => format!("{bytes} Б"),
-        1024..=1_048_575 => format!("{} КБ", bytes / 1024),
-        1_048_576..=1_073_741_823 => format!("{:.1} МБ", bytes as f64 / 1_048_576.0),
-        _ => format!("{:.2} ГБ", bytes as f64 / 1_073_741_824.0),
+        0..=1023 => format!("{bytes} {}", i18n::pick(["Б", "B", "B", "B", "o"])),
+        1024..=1_048_575 => format!("{} {}", bytes / 1024, i18n::pick(["КБ", "KB", "KB", "KB", "Ko"])),
+        1_048_576..=1_073_741_823 => format!("{:.1} {}", bytes as f64 / 1_048_576.0, i18n::pick(["МБ", "MB", "MB", "MB", "Mo"])),
+        _ => format!("{:.2} {}", bytes as f64 / 1_073_741_824.0, i18n::pick(["ГБ", "GB", "GB", "GB", "Go"])),
     }
 }
 

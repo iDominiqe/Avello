@@ -169,15 +169,7 @@ impl Browser {
             now.wDay,
             now.wMonth,
             now.wYear,
-            [
-                "ВОСКРЕСЕНЬЕ",
-                "ПОНЕДЕЛЬНИК",
-                "ВТОРНИК",
-                "СРЕДА",
-                "ЧЕТВЕРГ",
-                "ПЯТНИЦА",
-                "СУББОТА"
-            ][now.wDayOfWeek as usize]
+            i18n::weekday_upper(now.wDayOfWeek as usize)
         );
         c.text(R(x, y - 52, w, 32), &date, 14, c.ink, 600, false);
         if w > 400 {

@@ -204,6 +204,7 @@ impl Browser {
             (41, "Оформление сайтов", self.prefs.sites.label().into()),
             (40, "Галерея тем","Открыть".into()),
             (51, "Редактор тем","Конструктор…".into()),
+            (52, "Язык интерфейса", self.prefs.lang.native_name().into()),
             (39, "Диспетчер задач", "Открыть".into()),
         ]
     }
@@ -227,6 +228,33 @@ impl Browser {
             }
             40 => {self.theme_gallery();return;}
             51 => {self.open_theme_editor();return;}
+            52 => {
+                let items: Vec<String> = i18n::LANGS
+                    .iter()
+                    .map(|l| format!("{}{}", if *l == p.lang { "✓  " } else { "     " }, l.native_name()))
+                    .collect();
+                let choices: Vec<_> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| (s.as_str(), A::Item(i)))
+                    .collect();
+                let A::Item(i) = choose(self.h, &choices) else { return };
+                let Some(&lang) = i18n::LANGS.get(i) else { return };
+                if lang != p.lang {
+                    p.lang = lang;
+                    i18n::set(lang);
+                    self.settings_cache = None;
+                    unsafe {
+                        SendMessageW(self.find.edit, EM_SETCUEBANNER, 1, i18n::wide_tr("Найти на странице...").as_ptr() as isize);
+                        InvalidateRect(self.edit, null(), 0);
+                    }
+                    self.update_window_title();
+                    self.redraw();
+                    self.dirty = true;
+                    self.save();
+                }
+                return;
+            }
             0 => self.act(A::Theme),
             1 => {
                 p.restore = !p.restore;

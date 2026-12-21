@@ -231,7 +231,7 @@ impl Browser {
             return Err("Не удалось проверить папку темы".into());
         }
         if unsafe {
-            MessageBoxW(self.h,wide("Удалить установленную тему и её фон? Для активной темы вернётся стандартное оформление.").as_ptr(),wide("Avello · Мои темы").as_ptr(),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)
+            MessageBoxW(self.h,i18n::wide_tr("Удалить установленную тему и её фон? Для активной темы вернётся стандартное оформление.").as_ptr(),i18n::wide_tr("Avello · Мои темы").as_ptr(),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)
         } != IDYES
         {
             return Ok(());

@@ -127,6 +127,8 @@ pub struct Prefs {
     pub download_threads: usize,
     pub parallel_downloads: usize,
     pub download_kib: usize,
+    #[serde(default)]
+    pub lang: i18n::Lang,
 }
 impl Prefs {
     pub fn valid_threads(&self) -> usize {
@@ -213,6 +215,7 @@ impl Default for Prefs {
             download_threads: 6,
             parallel_downloads: 3,
             download_kib: 0,
+            lang: i18n::Lang::Ru,
         }
     }
 }

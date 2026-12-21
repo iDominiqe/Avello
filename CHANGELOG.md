@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.0 · Multi-language localization (RU / EN / DE / ES / FR)
+
+- Added a 5-language localization system (`src/i18n.rs`, `src/i18n/dict.rs`) supporting **Русский**, **English**, **Deutsch**, **Español**, and **Français**.
+- Added persistent `lang` preference in `Prefs` and an **Interface language** picker (`52`) under **Settings → General**, indexed in Settings search across all 5 languages.
+- Localized menus (while keeping icon mapping intact), system fallback menus, New Tab dates, address/search placeholders, notifications, downloads, media, Shield, Theme Gallery, Theme Preview, and Theme Editor.
+
 ## 2.0.0 · Final polish and full verification
 
 - Added Theme Editor (`51`) to Settings groups, search aliases, and setting hints so users can find it directly from Settings search.

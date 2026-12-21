@@ -216,7 +216,7 @@ impl Gallery {
             };
             DrawTextW(
                 dc,
-                wide(s).as_ptr(),
+                i18n::wide_tr(s).as_ptr(),
                 -1,
                 &mut rect,
                 DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
@@ -416,7 +416,7 @@ pub(super) unsafe fn open(parent: HWND, prefs: &Prefs) -> Choice {
     let h = CreateWindowExW(
         WS_EX_DLGMODALFRAME,
         cls.as_ptr(),
-        wide("Avello Studio   /   Галерея тем").as_ptr(),
+        i18n::wide_tr("Avello Studio   /   Галерея тем").as_ptr(),
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
         (r.left + r.right - px(864)) / 2,
         (r.top + r.bottom - px(644)) / 2,
@@ -436,7 +436,7 @@ pub(super) unsafe fn open(parent: HWND, prefs: &Prefs) -> Choice {
         let b = CreateWindowExW(
             0,
             wide("BUTTON").as_ptr(),
-            wide(title).as_ptr(),
+            i18n::wide_tr(title).as_ptr(),
             WS_CHILD | WS_TABSTOP | BS_OWNERDRAW as u32 | if show { WS_VISIBLE } else { 0 },
             px(x),
             px(y),

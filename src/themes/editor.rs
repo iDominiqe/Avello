@@ -515,7 +515,7 @@ impl<'a> EditorState<'a> {
                 | DT_END_ELLIPSIS
                 | DT_NOPREFIX
                 | if center { DT_CENTER } else { 0 };
-            DrawTextW(dc, wide(s).as_ptr(), -1, &mut rr, flags);
+            DrawTextW(dc, i18n::wide_tr(s).as_ptr(), -1, &mut rr, flags);
         };
         let pill_btn = |hits: &mut Vec<(R, Hit)>, x: i32, y: i32, w: i32, h: i32, title: &str, hit: Hit, active: bool, primary: bool| {
             let hot = self.hover == hit;
@@ -868,7 +868,7 @@ pub(super) fn open(b: &mut Browser) {
         let h = CreateWindowExW(
             0,
             cls.as_ptr(),
-            wide("Avello Studio · Редактор тем").as_ptr(),
+            i18n::wide_tr("Avello Studio · Редактор тем").as_ptr(),
             style,
             (r.left + r.right - win_w) / 2,
             (r.top + r.bottom - win_h) / 2,

@@ -173,12 +173,12 @@ pub(super) unsafe fn show(b: &mut Browser, p: &mut Prefs, pixels: &mut Vec<u32>)
         font,
         k,
         colors: design::colors(p),
-        title: wide(&format!("Примерка   /   {}", p.theme_name())),
+        title: i18n::wide_tr(&format!("Примерка   /   {}", p.theme_name())),
     };
     let h = CreateWindowExW(
         WS_EX_DLGMODALFRAME,
         cls.as_ptr(),
-        wide("Avello · Примерка темы").as_ptr(),
+        i18n::wide_tr("Avello · Примерка темы").as_ptr(),
         WS_POPUP | WS_CLIPCHILDREN,
         r.left,
         r.top,
@@ -202,7 +202,7 @@ pub(super) unsafe fn show(b: &mut Browser, p: &mut Prefs, pixels: &mut Vec<u32>)
         let button = CreateWindowExW(
             0,
             wide("BUTTON").as_ptr(),
-            wide(title).as_ptr(),
+            i18n::wide_tr(title).as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
             width - px(x),
             content + px(16),

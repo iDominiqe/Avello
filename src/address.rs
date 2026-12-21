@@ -9,7 +9,7 @@ pub unsafe fn attach(edit: HWND) {
             edit,
             EM_SETCUEBANNER,
             0,
-            wide("Поиск или адрес сайта").as_ptr() as isize,
+            i18n::wide_tr("Поиск или адрес сайта").as_ptr() as isize,
         );
     }
 }
@@ -74,7 +74,7 @@ unsafe extern "system" fn address_proc(
                 }
                 DrawTextW(
                     dc,
-                    wide("Поиск или адрес сайта").as_ptr(),
+                    i18n::wide_tr("Поиск или адрес сайта").as_ptr(),
                     -1,
                     &mut r,
                     flags | DT_END_ELLIPSIS,

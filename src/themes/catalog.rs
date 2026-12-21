@@ -6,7 +6,6 @@ const PAGE: usize = 6;
 pub(super) enum Choice {
     Close,
     Library,
-    Native(usize),
     Pick(Card),
 }
 #[derive(Deserialize)]
@@ -365,7 +364,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             WM_COMMAND if w >> 16 == 0 => {
                 let s = &mut *ptr;
                 match w & 65535 {
-                    2 | 6..=8 | 10..=15 => s.result = w & 65535,
+                    2 | 6 | 10..=15 => s.result = w & 65535,
                     3 if s.rx.is_none() => s.request(h, true),
                     4 if s.page > 0 => {
                         s.page -= 1;
@@ -459,9 +458,7 @@ pub(super) unsafe fn open(parent: HWND, prefs: &Prefs) -> Choice {
             false,
         );
     }
-    button(6, "Мои темы и импорт…", 20, 555, 200, true);
-    button(7, "Native Dark", 252, 555, 132, true);
-    button(8, "Native Light", 394, 555, 132, true);
+    button(6, "Мои темы и импорт…", 20, 555, 220, true);
     button(3, "Обновить", 722, 8, 114, true);
     button(4, "‹", 648, 555, 50, true);
     button(5, "›", 786, 555, 50, true);
@@ -491,7 +488,6 @@ pub(super) unsafe fn open(parent: HWND, prefs: &Prefs) -> Choice {
     DeleteObject(state.font);
     match state.result {
         6 => Choice::Library,
-        7 | 8 => Choice::Native(state.result - 7),
         10..=15 => state
             .cards
             .into_iter()

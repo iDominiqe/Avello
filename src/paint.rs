@@ -140,6 +140,7 @@ impl Drop for BackBuffer {
     }
 }
 mod download_ui;
+mod effects;
 mod media_ui;
 mod skin;
 mod studio;
@@ -147,6 +148,7 @@ mod header;
 pub fn release_studio_layers() {
     studio::clear();
     skin::clear();
+    effects::clear();
     download_ui::clear_cache();
     media_ui::clear_cache();
     TIPS_BUF.with(|cell| *cell.borrow_mut() = BackBuffer::default());
@@ -1606,6 +1608,15 @@ impl Browser {
             .map_or(208, |v| (u16::from(v)*255/100) as u8);
         let edge = mix(field, c.accent, 0.32);
         let backdrop = design::backdrop();
+        let cursor = self.home_cursor_norm();
+        let parallax = if self.prefs.motion && !plain {
+            (
+                (-cursor.0 * 10.).round() as i32,
+                (-cursor.1 * 8.).round() as i32,
+            )
+        } else {
+            (0, 0)
+        };
         if plain {
             if backdrop == themes::Backdrop::Solid {
                 c.fill(self.geometry().page,0,if light && self.prefs.skin().is_none(){0xffffff}else{c.base});
@@ -1613,7 +1624,18 @@ impl Browser {
                 c.studio_backdrop(x, y, width, height, dirty, field, backdrop, design::glow());
             }
         } else {
-            c.wallpaper(x, y, width, height, dirty, &self.scene, cyber);
+            c.wallpaper(x, y, width, height, dirty, &self.scene, cyber, parallax);
+        }
+        if self.prefs.motion {
+            effects::draw_home_effects(
+                c.dc,
+                area,
+                design::effect(),
+                c.accent,
+                self.motion.ambient_secs(),
+                cursor,
+                self.scale,
+            );
         }
         let plain = plain && backdrop == themes::Backdrop::Solid;
         if cyber {

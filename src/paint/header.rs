@@ -219,6 +219,11 @@ impl Browser {
         let left = chrome::Strip::left(w);
         let room = self.prefs.room();
         c.hit(R(0, 0, w, 38), A::Drag);
+        if self.prefs.motion && self.motion.header_hover && self.cursor_px.0 >= 0 && design::glow() >= 20 {
+            let sw = c.p(120);
+            let sh = c.p(34);
+            effects::draw_spotlight(c.dc, self.cursor_px.0 - sw / 2, 0, sw, sh, c.accent, 42);
+        }
         if room {
             c.pixel_heart(15, 13, 2, 0xf052a6);
         } else if c.cyber {
@@ -316,10 +321,15 @@ impl Browser {
                     } else {
                         31
                     };
+                    let pulse = if self.prefs.motion {
+                        self.motion.ambient_pulse()
+                    } else {
+                        1.0
+                    };
                     c.fill(
                         R(x + 12, stripe_y, (w - 24).max(8), 2),
                         1,
-                        mix(field, c.accent, 0.55 + glow_norm * 0.45),
+                        mix(field, c.accent, (0.55 + glow_norm * 0.45) * pulse),
                     );
                 }
             }

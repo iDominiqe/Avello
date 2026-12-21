@@ -5,7 +5,7 @@ mod style;
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path, sync::mpsc};
-pub use style::{Applied, Backdrop, Layout, Shape, Style};
+pub use style::{Applied, Backdrop, Effect, Layout, Shape, Style};
 // Stable profile value used by installed theme packages since 1.6.
 pub const IMPORTED: usize = 7;
 pub type Job = mpsc::Receiver<Result<Bundle, String>>;
@@ -270,7 +270,6 @@ impl Browser {
         match unsafe { catalog::open(self.h, &self.prefs) } {
             catalog::Choice::Close => {}
             catalog::Choice::Library => self.local_themes(),
-            catalog::Choice::Native(i) => self.act(A::Palette(i)),
             catalog::Choice::Pick(card) => {
                 if let Some(file) = card.installed() {
                     if let Err(e) = local(&file).and_then(|b| self.install_theme(b)) {
@@ -305,8 +304,28 @@ impl Browser {
             }
             start = end;
         }
-        let mut items: Vec<_> = labels.iter().enumerate()
-            .map(|(i, label)| (label.as_str(), A::Item(i))).collect();
+        let base_labels: Vec<String> = (0..6)
+            .map(|idx| {
+                let active =
+                    self.prefs.theme_id.is_empty() && design::theme_index(&self.prefs) == idx;
+                let mark = if active { "✓  " } else { "" };
+                format!("{mark}{}", design::THEMES[idx].0)
+            })
+            .collect();
+        let mut items: Vec<_> = base_labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| (label.as_str(), A::Palette(i)))
+            .collect();
+        if !labels.is_empty() {
+            items.push(("", A::None));
+            items.extend(
+                labels
+                    .iter()
+                    .enumerate()
+                    .map(|(i, label)| (label.as_str(), A::Item(i))),
+            );
+        }
         items.extend([
             ("", A::None),
             ("Открыть редактор тем…", A::Option(51)),
@@ -314,6 +333,10 @@ impl Browser {
             ("С GitHub…", A::Item(usize::MAX)),
         ]);
         let i = match actions::choose(self.h, &items) {
+            A::Palette(idx) => {
+                self.act(A::Palette(idx));
+                return;
+            }
             A::Option(51) => {
                 self.open_theme_editor();
                 return;

@@ -665,4 +665,12 @@ pub(super) const ENTRIES: &[(&str, [&str; 4])] = &[
     ("Закат", ["Sunset", "Sonnenuntergang", "Atardecer", "Coucher de soleil"]),
     ("Нордик", ["Nordic", "Nordisch", "Nórdico", "Nordique"]),
     ("Свечение акцента", ["Accent glow", "Akzentleuchten", "Brillo de acento", "Lueur d'accent"]),
+
+    // Living Themes v2.5.0
+    ("Эффект", ["Effect", "Effekt", "Efecto", "Effet"]),
+    ("Нет", ["None", "Keine", "Ninguno", "Aucun"]),
+    ("Дождь", ["Rain", "Regen", "Lluvia", "Pluie"]),
+    ("Огни", ["Fireflies", "Glühwürmchen", "Luciérnagas", "Lucioles"]),
+    ("Снег", ["Snow", "Schnee", "Nieve", "Neige"]),
+    ("Искры", ["Sparks", "Funken", "Chispas", "Étincelles"]),
 ];

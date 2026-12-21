@@ -215,6 +215,7 @@ impl Canvas {
         dirty: RECT,
         scene: &[u32],
         cyber: bool,
+        parallax: (i32, i32),
     ) {
         let bl = dirty.left.max(x);
         let bt = dirty.top.max(y);
@@ -223,7 +224,12 @@ impl Canvas {
         if br <= bl || bb <= bt || width < 1 || height < 1 || scene.len() != landscape::W * landscape::H {
             return;
         }
-        let (sx, sy, cw, ch) = crop(width, height, cyber);
+        let pad = self.p(12).max(0);
+        let pw = width + pad * 2;
+        let ph = height + pad * 2;
+        let dx = self.p(parallax.0).clamp(-pad, pad);
+        let dy = self.p(parallax.1).clamp(-pad, pad);
+        let (sx, sy, cw, ch) = crop(pw, ph, cyber);
         let mut info = BITMAPINFO::default();
         info.bmiHeader = BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -240,8 +246,8 @@ impl Canvas {
             head: scene[0],
             mid: scene[scene.len() / 2],
             tail: scene[scene.len() - 1],
-            width,
-            height,
+            width: pw,
+            height: ph,
             cyber,
             rev: WALLPAPER_REV.with(Cell::get),
         };
@@ -251,7 +257,7 @@ impl Canvas {
                 i
             } else {
                 let mut buffer = BackBuffer::default();
-                let Some((dst, _)) = buffer.ensure(self.dc, width, height) else {
+                let Some((dst, _)) = buffer.ensure(self.dc, pw, ph) else {
                     return false;
                 };
                 SetStretchBltMode(dst, HALFTONE as i32);
@@ -260,8 +266,8 @@ impl Canvas {
                     dst,
                     0,
                     0,
-                    width,
-                    height,
+                    pw,
+                    ph,
                     sx,
                     sy,
                     cw,
@@ -285,8 +291,8 @@ impl Canvas {
                 br - bl,
                 bb - bt,
                 cache[idx].1.dc,
-                bl - x,
-                bt - y,
+                bl - x + pad + dx,
+                bt - y + pad + dy,
                 SRCCOPY,
             ) != 0
         });

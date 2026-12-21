@@ -29,6 +29,18 @@ pub enum Backdrop {
     Mesh,
 }
 
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Effect {
+    #[default]
+    None,
+    Sakura,
+    Rain,
+    Fireflies,
+    Snow,
+    Sparks,
+}
+
 #[derive(Default, Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Typeface {
@@ -69,6 +81,8 @@ pub struct Style {
     pub backdrop: Option<Backdrop>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glow: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<Effect>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -180,6 +194,15 @@ impl Style {
         })
     }
 
+    pub fn effective_effect(self) -> Effect {
+        self.effect.unwrap_or(match self.layout {
+            Layout::Sakura => Effect::Sakura,
+            Layout::Arcade => Effect::Sparks,
+            Layout::Glass => Effect::Fireflies,
+            Layout::Classic => Effect::None,
+        })
+    }
+
     pub(super) fn from_prefs(p: &Prefs) -> Self {
         let c = design::colors(p);
         let fallback_layout = if design::cyber(p) {
@@ -215,6 +238,7 @@ impl Style {
             shape: None,
             backdrop: None,
             glow: None,
+            effect: None,
         });
         if p.appearance.font != 0 {
             s.font = fallback_font;

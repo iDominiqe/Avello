@@ -486,6 +486,7 @@ struct Browser {
     context: WebContext,
     regions: Vec<(R, A)>,
     hover: A,
+    cursor_px: (i32, i32),
     internal_page: u8,
     offset: usize,
     scroll: pages::Scroll,
@@ -1065,6 +1066,7 @@ impl Browser {
                 InvalidateRect(self.find.edit, null(), 1);
             }
         }
+        self.sync_ambient_timer();
     }
     fn handle(&mut self, e: Event) {
         // Hover, animation and scrolling only change presentation. All other
@@ -1483,9 +1485,39 @@ impl Browser {
                     }
                     return
                 }
+                let prev_cursor = self.cursor_px;
+                self.cursor_px = (x, y);
                 let a = self.at(x, y);
                 self.preview_hover(a);
+                let on_home = self.internal_page == 0 && self.site_tab().web.is_none();
+                if self.prefs.motion && on_home && prev_cursor != self.cursor_px {
+                    if self.ambient_home_active() {
+                        self.motion.ensure_timer(self.h, true);
+                    } else if self.prefs.wallpaper == themes::IMPORTED {
+                        let R(pl, pt, pw, ph) = self.geometry().page;
+                        let rect = RECT {
+                            left: (pl as f32 * self.scale).floor() as i32,
+                            top: (pt as f32 * self.scale).floor() as i32,
+                            right: ((pl + pw) as f32 * self.scale).ceil() as i32,
+                            bottom: ((pt + ph) as f32 * self.scale).ceil() as i32,
+                        };
+                        unsafe {
+                            InvalidateRect(self.h, &rect, 0);
+                        }
+                    }
+                }
                 if self.hover == a {
+                    if self.prefs.motion && self.motion.header_hover && prev_cursor.0 != x && design::glow() >= 20 {
+                        let rect = RECT {
+                            left: 0,
+                            top: 0,
+                            right: (self.w as f32 * self.scale).ceil() as i32,
+                            bottom: (38. * self.scale).ceil() as i32,
+                        };
+                        unsafe {
+                            InvalidateRect(self.h, &rect, 0);
+                        }
+                    }
                     return;
                 }
                 let was_header = self.motion.header_hover;
@@ -2097,6 +2129,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 if let Ok(mut state) = a.try_borrow_mut() {
                     if let Some(b) = state.as_mut() {
                         b.layout(false);
+                        b.sync_ambient_timer();
                         b.redraw();
                         return true;
                     }
@@ -2651,6 +2684,7 @@ fn main() {
             context: WebContext::new(Some(path().join("WebView"))),
             regions: vec![],
             hover: A::None,
+            cursor_px: (-1, -1),
             internal_page: 0,
             offset: 0,
             scroll: Default::default(),

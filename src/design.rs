@@ -93,12 +93,14 @@ thread_local! {
  static UI_SHAPE:Cell<themes::Shape>=const{Cell::new(themes::Shape::Rounded)};
  static UI_BACKDROP:Cell<themes::Backdrop>=const{Cell::new(themes::Backdrop::Solid)};
  static UI_GLOW:Cell<u8>=const{Cell::new(15)};
+ static UI_EFFECT:Cell<themes::Effect>=const{Cell::new(themes::Effect::None)};
 }
 pub fn style()->Option<themes::Style>{STYLE.with(Cell::get)}
 pub fn menu_layout()->themes::Layout{MENU_LAYOUT.with(Cell::get)}
 pub fn shape()->themes::Shape{UI_SHAPE.with(Cell::get)}
 pub fn backdrop()->themes::Backdrop{UI_BACKDROP.with(Cell::get)}
 pub fn glow()->u8{UI_GLOW.with(Cell::get)}
+pub fn effect()->themes::Effect{UI_EFFECT.with(Cell::get)}
 pub fn family()->&'static str{FONT.with(Cell::get)}
 pub fn radius()->u8{RADIUS.with(Cell::get)}
 pub fn set_theme(p: &Prefs) {
@@ -149,6 +151,20 @@ pub fn set_theme(p: &Prefs) {
         },
         |s| s.effective_glow(),
     )));
+    let eff = if let Some(e) = p.skin().and_then(|s| s.effect) {
+        e
+    } else if p.applied.name.contains("Сакура") || p.applied.name.contains("Sakura") {
+        themes::Effect::Sakura
+    } else if p.applied.name.contains("Киберпанк") || p.applied.name.contains("Cyber") {
+        themes::Effect::Rain
+    } else if let Some(s) = p.skin() {
+        s.effective_effect()
+    } else if p.palette == ROOM {
+        themes::Effect::Sakura
+    } else {
+        themes::Effect::None
+    };
+    UI_EFFECT.with(|v| v.set(eff));
     MENU_MOTION.with(|v|v.set(p.motion));
     PALETTE.with(|v| v.set(colors(p)))
 }
@@ -270,7 +286,6 @@ pub fn frame_interval_ms(hz: u32) -> u32 {
     (1000 / hz.max(60)).clamp(4, 16)
 }
 
-#[derive(Default)]
 pub struct Motion {
     pub tab: Option<Instant>,
     pub strip: chrome::Strip,
@@ -283,8 +298,29 @@ pub struct Motion {
     pub loading: Option<Instant>,
     pub monitor_hz: u32,
     pub target_hz: u32,
+    pub epoch: Instant,
     high_res: bool,
     timer_interval: u32,
+}
+impl Default for Motion {
+    fn default() -> Self {
+        Self {
+            tab: None,
+            strip: chrome::Strip::default(),
+            header_hover: false,
+            hover: None,
+            focus: None,
+            focus_in: false,
+            toast: None,
+            theme: None,
+            loading: None,
+            monitor_hz: 0,
+            target_hz: 0,
+            epoch: Instant::now(),
+            high_res: false,
+            timer_interval: 0,
+        }
+    }
 }
 impl Drop for Motion {
     fn drop(&mut self) {
@@ -426,6 +462,12 @@ impl Motion {
         self.loading
             .map(|start| (start.elapsed().as_secs_f32() / 1.1) % 1.0)
     }
+    pub fn ambient_secs(&self) -> f32 {
+        self.epoch.elapsed().as_secs_f32()
+    }
+    pub fn ambient_pulse(&self) -> f32 {
+        0.65 + 0.35 * (self.ambient_secs() * 2.2).sin().abs()
+    }
     fn clear_all(&mut self) {
         self.tab = None;
         self.hover = None;
@@ -436,6 +478,39 @@ impl Motion {
     }
 }
 impl Browser {
+    pub fn ambient_home_active(&self) -> bool {
+        self.prefs.motion
+            && unsafe { IsIconic(self.h) == 0 }
+            && self.internal_page == 0
+            && self.site_tab().web.is_none()
+            && effect() != themes::Effect::None
+    }
+    pub fn sync_ambient_timer(&mut self) {
+        if self.ambient_home_active() {
+            self.motion.ensure_timer(self.h, true);
+        }
+    }
+    pub fn home_cursor_norm(&self) -> (f32, f32) {
+        if !self.prefs.motion || self.cursor_px.0 < 0 || self.cursor_px.1 < 0 {
+            return (0., 0.);
+        }
+        let R(left, top, pw, ph) = self.geometry().page;
+        if pw <= 0 || ph <= 0 {
+            return (0., 0.);
+        }
+        let cx = self.cursor_px.0 as f32 / self.scale.max(0.1);
+        let cy = self.cursor_px.1 as f32 / self.scale.max(0.1);
+        if cx < left as f32
+            || cx > (left + pw) as f32
+            || cy < top as f32
+            || cy > (top + ph) as f32
+        {
+            return (0., 0.);
+        }
+        let nx = ((cx - (left + pw / 2) as f32) / (pw as f32 * 0.5)).clamp(-1., 1.);
+        let ny = ((cy - (top + ph / 2) as f32) / (ph as f32 * 0.5)).clamp(-1., 1.);
+        (nx, ny)
+    }
     pub fn active_colors(&self) -> Colors {
         let target = colors(&self.prefs);
         let Some((start, prev)) = self.motion.theme else {
@@ -520,13 +595,24 @@ impl Browser {
                 (48. * self.scale).ceil() as i32,
             );
         }
+        let ambient = self.ambient_home_active();
+        if ambient {
+            let R(pl, pt, pw, ph) = self.geometry().page;
+            invalidate_rect(
+                (pl as f32 * self.scale).floor() as i32,
+                (pt as f32 * self.scale).floor() as i32,
+                ((pl + pw) as f32 * self.scale).ceil() as i32,
+                ((pt + ph) as f32 * self.scale).ceil() as i32,
+            );
+        }
         if !self.motion.has_interactive()
             && self.motion.loading.is_none()
             && self.scroll.start.is_none()
             && !toast_exit
+            && !ambient
         {
             self.motion.stop_timer(self.h);
-        } else if !self.motion.has_interactive() && self.motion.loading.is_some() {
+        } else if !self.motion.has_interactive() && !ambient && self.motion.loading.is_some() {
             self.motion.ensure_timer(self.h, true);
         }
     }

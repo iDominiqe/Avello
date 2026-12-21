@@ -27,6 +27,7 @@ mod suggest;
 mod themes;
 mod tools;
 mod transfer;
+mod turbo;
 mod updater;
 mod web;
 mod view_state;
@@ -257,6 +258,8 @@ enum Event {
     RendererStalled(u64),
     RendererResponsive(u64, Instant),
     EnvReady(Option<ICoreWebView2Environment>),
+    TurboReady(u64, Option<turbo::Blank>),
+    TurboDwell,
     Favicon(u64),
     Icon(u64, String, web::Icon,Vec<u8>),
     Audio(u64, bool, bool),
@@ -417,6 +420,7 @@ struct Browser {
     recent_view: Option<view_state::Recent>,
     warm_env: Option<ICoreWebView2Environment>,
     warming_env: bool,
+    turbo: turbo::State,
     full:Option<media::full::Full>,
     mini:Option<media::Mini>,
     popup: suggest::Popup,
@@ -691,7 +695,9 @@ impl Browser {
             self.clear_find_highlights(&self.tabs[self.active]);
         }
         let moved=std::mem::take(&mut self.home_input);
+        if switched { self.stop_hints(); self.release_blank(); }
         self.active = i;
+        self.update_priority();
         let next_page=if self.current().web.is_none(){pages::route(&self.current().url)}else{0};
         let changed_page=self.internal_page!=next_page;
         if changed_page {self.enter_page(next_page);}
@@ -785,30 +791,10 @@ impl Browser {
         }
         self.warming_env = true;
         let h = self.h;
-        let data_dir = windows::core::HSTRING::from(path().join("WebView").as_path());
-        let opts = webview2_com::CoreWebView2EnvironmentOptions::default();
-        unsafe {
-            opts.set_additional_browser_arguments(
-                WEB_ARGS.into(),
-            );
-            opts.set_are_browser_extensions_enabled(true);
-            opts.set_scroll_bar_style(COREWEBVIEW2_SCROLLBAR_STYLE_DEFAULT);
-            let iopts: ICoreWebView2EnvironmentOptions = opts.into();
-            if CreateCoreWebView2EnvironmentWithOptions(
-                windows::core::PCWSTR::null(),
-                &data_dir,
-                &iopts,
-                &webview2_com::CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
-                    move |status, env| {
-                        send(h, Event::EnvReady(if status.is_ok() { env } else { None }));
-                        Ok(())
-                    },
-                )),
-            )
-            .is_err()
-            {
-                self.warming_env = false;
-            }
+        if turbo::create_environment(&path().join("WebView"), move |env| {
+            send(h, Event::EnvReady(env))
+        }).is_err() {
+            self.warming_env = false;
         }
     }
     fn navigate(&mut self, url: String) {
@@ -837,7 +823,7 @@ impl Browser {
         let h = self.h;
         self.tabs[index].batch = batch::State::Idle;
         let id = self.tabs[index].id;
-        preconnect::warm_dns_on_commit(&url);
+        preconnect::warm_dns(&url);
         let used_warm_env = self.warm_env.is_some()
             && self.tabs.iter().all(|t| t.web.is_none());
         let env = self.webview_env();
@@ -872,7 +858,9 @@ impl Browser {
             builder = builder.with_environment(env);
         }
         let t_build = Instant::now();
-        let view = match builder.build_as_child(&Host(h)) {
+        let built = builder.build_as_child(&Host(h));
+        self.release_blank();
+        let view = match built {
             Ok(v) => v,
             Err(e) => {
                 self.notify(&format!("WebView2: {e}"));
@@ -1048,6 +1036,8 @@ impl Browser {
         match e {
             Event::Full(id,enabled)=>{self.fullscreen_changed(id,enabled);return;}
             Event::ExitFull(id)=>{if self.full.as_ref().is_some_and(|s|s.id==id){self.exit_fullscreen(true);}return;}
+            Event::TurboReady(id, blank) => { self.turbo_ready(id, blank); return; }
+            Event::TurboDwell => { self.turbo_dwell(); return; }
             Event::EnvReady(env) => {
                 self.warming_env = false;
                 let Some(env) = env else { return };
@@ -1268,11 +1258,13 @@ impl Browser {
             }
             Event::Act(a) => {
                 self.act(a);
+                if matches!(a, A::Option(6 | 49 | 50)) { self.turbo_tick(); }
                 if matches!(a, A::Look(choice) if choice.slider()) && self.style_drag.is_none() {
                     self.save();
                 }
                 if self.internal_page==0 && matches!(a, A::Select(_)) && self.tabs.iter().all(|t| t.web.is_none()) {
                     self.start_env_warmup();
+                    self.turbo_tick();
                 }
             }
             Event::Open(u) => {
@@ -1376,6 +1368,7 @@ impl Browser {
                     self.redraw(); // Clear the previous page target once.
                 }
                 self.hover = a;
+                self.turbo_hover(a);
                 self.motion.start_hover(self.h, self.prefs.motion);
                 self.redraw_hover();
                 return;
@@ -1411,6 +1404,7 @@ impl Browser {
                 }
                 self.save();
                 self.tick_downloads();
+                self.turbo_tick();
                 if self.popup.media {self.refresh_media();}
                 let mut st = SYSTEMTIME::default();
                 unsafe {
@@ -1435,6 +1429,9 @@ impl Browser {
                 self.minute = st.wMinute;
             }
             Event::Source(id) | Event::Busy(id, _) | Event::Title(id, _) => {
+                if matches!(e, Event::Busy(_,true)) && self.current().id == id {
+                    self.stop_hints();
+                }
                 if matches!(e,Event::Busy(_,true)) && self.mini.as_ref().is_some_and(|m|m.id==id){self.close_mini();}
                 let Some(i) = self.tabs.iter().position(|t| t.id == id) else {
                     return;
@@ -1498,6 +1495,9 @@ impl Browser {
                         if self.active == i && unsafe { GetFocus() } != self.edit {
                             self.address();
                         }
+                    }
+                    if matches!(e, Event::Busy(..)) && self.current().id == id {
+                        self.update_priority();
                     }
                 }
             }
@@ -2278,6 +2278,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             });
             return 0;
         }
+        WM_TIMER if w == turbo::HOVER_TIMER => {
+            KillTimer(h,w);
+            send(h, Event::TurboDwell);
+            return 0;
+        }
         WM_TIMER if w == batch::TIMER => {
             KillTimer(h,w);
             send(h,Event::AdvanceBatch);
@@ -2460,6 +2465,7 @@ fn main() {
             recent_view: None,
             warm_env: None,
             warming_env: false,
+            turbo: Default::default(),
             full:None,
             mini:None,
             popup: suggest::Popup {

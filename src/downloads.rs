@@ -36,12 +36,14 @@ const STATE_FINISHING: u8 = 5;
 // A single bucket is shared by every range worker in the profile.
 pub struct Limiter {
     rate: AtomicUsize,
+    foreground_limit: AtomicUsize,
     bucket: Mutex<(Instant, f64)>,
 }
 impl Limiter {
     pub fn new(kib: usize) -> Arc<Self> {
         Arc::new(Self {
             rate: AtomicUsize::new(kib * 1024),
+            foreground_limit: AtomicUsize::new(0),
             bucket: Mutex::new((Instant::now(), 0.0)),
         })
     }
@@ -50,10 +52,24 @@ impl Limiter {
         *bucket = (Instant::now(), 0.0);
         self.rate.store(kib * 1024, Ordering::Relaxed);
     }
+    // A temporary ceiling in bytes/s, independent of the saved user limit.
+    pub fn prioritize(&self, ceiling: usize) {
+        if self.foreground_limit.swap(ceiling, Ordering::Relaxed) != ceiling {
+            *self.bucket.lock().unwrap() = (Instant::now(), 0.0);
+        }
+    }
+    pub fn effective_rate(&self) -> usize {
+        let manual = self.rate.load(Ordering::Relaxed);
+        let auto = self.foreground_limit.load(Ordering::Relaxed);
+        match (manual, auto) {
+            (0, n) | (n, 0) => n,
+            _ => manual.min(auto),
+        }
+    }
     fn consume(&self, bytes: u32, state: &AtomicU8) -> bool {
         let mut need = f64::from(bytes);
         while state.load(Ordering::Relaxed) == STATE_RUNNING {
-            let rate = self.rate.load(Ordering::Relaxed) as f64;
+            let rate = self.effective_rate() as f64;
             if rate == 0.0 { return true; }
             let mut bucket = self.bucket.lock().unwrap();
             let now = Instant::now();

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.18.2 · Turbo and page preloading
+
+- Added opt-in Standard, Extended and Turbo modes with a 320 ms hover delay, network cost and memory checks, and an expiring blank WebView2 controller.
+- Added optional foreground navigation and video priority for multi-part transfers. Manual bandwidth limits remain in effect.
+- Removed a duplicate Shield exception and pause lookup from the WebView2 request handler.
+
 ## 1.18.1 · Tabs and address bar
 
 - Added smooth tab opening, closing and rearrangement. Tab controls follow their visible positions during transitions.

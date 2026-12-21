@@ -1,5 +1,4 @@
-//! Privacy-preserving navigation-commit DNS warm-up and phase timing trace.
-//! Never preconnects or prefetches on arbitrary web-page hover or keystrokes.
+//! Shared bounded DNS worker for committed navigations and opt-in shortcut hover.
 use super::*;
 use std::collections::HashMap;
 use std::net::ToSocketAddrs;
@@ -157,8 +156,8 @@ fn should_query_cached(seen: &mut HashMap<String, Instant>, host: &str, now: Ins
     true
 }
 
-/// Starts non-blocking OS DNS warm-up for a URL already committed by the user for navigation.
-pub fn warm_dns_on_commit(url: &str) {
+/// Only resolves the hostname. Does not request the URL.
+pub fn warm_dns(url: &str) {
     let Some((host, port)) = dns_target(url) else {
         return;
     };

@@ -492,17 +492,22 @@ impl Rules {
             PASS
         }
     }
+    #[cfg(test)]
+    fn classify(&self, pg: &mut Page, target: &str, path: &str,
+                ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> Option<Reason> {
+        if !self.enabled(&pg.host) { return None; }
+        self.classify_enabled(pg, target, path, ctx)
+    }
     // Cache host decisions per page & generation; path rules and exceptions stay live.
-    fn classify(
+    // The request handler already checked this site's exception and pause
+    // sets before reading the URL from WebView2. Keep one check per request.
+    fn classify_enabled(
         &self,
         pg: &mut Page,
         target: &str,
         path: &str,
         ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
     ) -> Option<Reason> {
-        if !self.enabled(&pg.host) {
-            return None;
-        }
         pg.ensure_site_meta();
         if self.ad_path_known(pg.is_youtube && !self.cfg.youtube_off, target, path) {
             return Some(Reason::Ad);
@@ -830,7 +835,7 @@ pub fn attach(view: &WebView, h: HWND, page: State, rules: Shared) -> windows::c
                         owned = host_raw.to_ascii_lowercase();
                         &owned
                     };
-                    r.classify(&mut pg, target, path, context)
+                    r.classify_enabled(&mut pg, target, path, context)
                         .map(|reason| (Arc::from(target), reason))
                 });
                 if let Some((host_name, reason)) = blocked {

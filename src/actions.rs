@@ -175,6 +175,8 @@ impl Browser {
             (4, "Показ ярлыков", check(self.prefs.shortcuts)),
             (5, "Иконки сайтов", check(self.prefs.icons)),
             (6, "Профиль работы", self.prefs.mode.label().into()),
+            (49, "Предзагрузка страниц", self.prefs.preload.label().into()),
+            (50, "Приоритет страниц и видео", check(self.prefs.page_priority)),
             (7, "Запись истории", check(self.prefs.history)),
             (8, "Очистить историю", format!("{}", self.history.len())),
             (9,
@@ -281,6 +283,11 @@ impl Browser {
                     }
                 }
             }
+            49 => {
+                let Some(mode) = turbo::choose_preload(self.h, p.preload) else { return };
+                p.preload = mode;
+            }
+            50 => p.page_priority = !p.page_priority,
             6 => {
                 self.profile_mode_menu();
                 return;

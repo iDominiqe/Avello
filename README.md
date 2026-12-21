@@ -1,4 +1,16 @@
-# Avello Native 1.18.1 · Windows x64
+# Avello Native 1.18.2 · Windows x64
+
+### Page preloading
+
+Open **Settings → Performance**. Page preloading is off by default, including in the Turbo performance profile. Opting in may use data and reveal interest in a link before you click it.
+
+- **Standard** resolves eligible HTTPS shortcut hosts after a 320 ms hover and hints connections to selected related hosts on web pages.
+- **Extended** also hints at same-origin articles, guides, wiki, blog and documentation links. WebView2 decides whether to prefetch. Links with query strings, fragments and selected sensitive paths are excluded.
+- **Turbo** also starts one hidden blank WebView2 controller on an empty home tab when no web tabs are loaded. This uses additional memory until the first view opens, you switch tabs or about 20 seconds elapse.
+
+Requires an active window, Balanced or Turbo, normal memory pressure and a known unmetered connection without roaming. Guest windows are excluded. Websites retain their own preloading behavior.
+
+**Page and video priority** is independent and off by default. It temporarily caps native multi-part transfers at half their observed throughput during foreground navigation (up to 10 seconds) or 75% while the active tab is playing video. The automatic floor is 64 KiB/s. A lower manual cap always wins. WebView2-managed downloads are unaffected.
 
 ### Tabs and address bar
 

@@ -111,6 +111,8 @@ pub struct Prefs {
     pub saver: bool,
     pub google_tips: bool,
     pub mode: policy::Mode,
+    pub preload: turbo::Preload,
+    pub page_priority: bool,
     pub exceptions: Vec<String>,
     pub sleep_minutes: u64,
     pub accent: usize,
@@ -155,6 +157,8 @@ impl Prefs {
     }
     pub fn reset_performance(&mut self) {
         self.mode = policy::Mode::Balanced;
+        self.preload = turbo::Preload::Off;
+        self.page_priority = false;
         self.saver = true;
         self.sleep_minutes = 5;
         self.gaming = false;
@@ -194,6 +198,8 @@ impl Default for Prefs {
             saver: true,
             google_tips: false,
             mode: Default::default(),
+            preload: Default::default(),
+            page_priority: false,
             exceptions: vec![],
             sleep_minutes: 5,
             accent: 0,

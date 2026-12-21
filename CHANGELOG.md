@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.18.3 · Unified menu design
+
+- Replaced owner-drawn popup menus with a unified layered Rust menu component for the main browser menu, submenus, utility controls and right-click context menus across tabs, bookmarks, downloads, split view and web pages.
+- Adapted menu panel borders, hover highlights, density and corner radius to the active Native or Studio theme layout, with ease-out reveal animation and single-row dirty hover repaints.
+- Measured row widths from text labels, shortcut hints and active DPI, clamped menus within screen work areas, and kept standard Windows menus when a screen reader or High Contrast mode is active.
+
 ## 1.18.2 · Turbo and page preloading
 
 - Added opt-in Standard, Extended and Turbo modes with a 320 ms hover delay, network cost and memory checks, and an expiring blank WebView2 controller.

@@ -1,41 +1,5 @@
 use super::*;
-pub(crate) fn choose(h: HWND, items: &[(&str, A)]) -> A {
-    unsafe {
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
-            return A::None;
-        }
-        let style = design::MenuStyle::install(menu, items);
-        for (i, (label, a)) in items.iter().enumerate() {
-            let flags = if label.is_empty() {
-                MF_SEPARATOR
-            } else if *a == A::None {
-                MF_GRAYED
-            } else {
-                MF_STRING
-            };
-            AppendMenuW(menu, flags, i + 1, wide(label).as_ptr());
-            style.owner_draw(menu, i);
-        }
-        let mut pt = POINT::default();
-        GetCursorPos(&mut pt);
-        let n = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            pt.x,
-            pt.y,
-            0,
-            h,
-            null(),
-        );
-        DestroyMenu(menu);
-        if n <= 0 {
-            A::None
-        } else {
-            items[n as usize - 1].1
-        }
-    }
-}
+pub(crate) use crate::menu::choose;
 impl Browser {
     pub fn menu(&mut self, tab: Option<usize>) {
         let undo = if self.closed.is_empty() {
@@ -106,12 +70,14 @@ impl Browser {
                     ),
                     ("", A::None),
                     ("Вернуть закрытую\tCtrl+Shift+T", undo),
-                    ("Закрыть вкладку", A::Close(i)),
+                    ("Закрыть вкладку\tCtrl+W", A::Close(i)),
                 ],
             )
         } else {
-            choose(
-                self.h,
+            let toolbar = chrome::Toolbar::new(self.w);
+            let anchor = (self.px(self.w-14), self.px(toolbar.bar.1+toolbar.bar.3+5));
+            menu::main_menu(
+                self.h, anchor, &self.tool_entries(),
                 &[
                     ("Новая вкладка\tCtrl+T", A::New),
                     ("Вернуть закрытую\tCtrl+Shift+T", undo),
@@ -126,16 +92,17 @@ impl Browser {
                     },
                     ("", A::None),
                     ("Найти на странице\tCtrl+F", A::Find(3)),
-                    ("Инструменты…", A::MoreTools),
+                    ("Инструменты", A::MoreTools),
                     ("Настройки\tCtrl+,", A::Page(5)),
-                    ("Выход", A::Quit),
+                    ("", A::None),
+                    ("Выход\tAlt+F4", A::Quit),
                 ],
             )
         };
         self.act(a)
     }
-    pub fn tools_menu(&mut self){
-        let a=choose(self.h,&[
+    fn tool_entries(&self) -> [(&'static str,A);12] {
+        [
             ("Список вкладок\tCtrl+Shift+Y",A::Page(3)),
             (if self.split.is_some(){"Завершить разделение"}else{"Две вкладки рядом"},A::Split(None)),
             ("Поменять местами",if self.split.is_some(){A::AdjustPair(0)}else{A::None}),
@@ -145,8 +112,10 @@ impl Browser {
             ("",A::None),
             ("Исходный код\tCtrl+U",A::ViewSource),("Разработчику\tF12",A::DevTools),
             ("Диспетчер задач\tShift+Esc",A::Page(6)),
-        ]);
-        self.act(a)
+        ]
+    }
+    pub fn tools_menu(&mut self){
+        self.act(choose(self.h,&self.tool_entries()))
     }
     pub fn insert_saved(&mut self, s: Saved, pos: usize) {
         self.next += 1;
@@ -314,7 +283,7 @@ impl Browser {
             46 => p.appearance.strong_focus = !p.appearance.strong_focus,
             47 => p.appearance.dividers = !p.appearance.dividers,
             48 => p.appearance.compact_nav = !p.appearance.compact_nav,
-            10 => p.motion = !p.motion,
+            10 => { p.motion = !p.motion; design::set_theme(p); }
             11 => p.glass = !p.glass,
             31=>{self.tiles_menu();return}
             32|33=>{self.limit_menu(j==32);return}

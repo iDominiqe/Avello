@@ -28,9 +28,11 @@ thread_local! {
 }
 
 pub unsafe fn cached_font(sz: i32, weight: i32, icon: bool) -> HFONT {
+    cached_family(sz, weight, if icon { "Segoe MDL2 Assets" } else { design::family() })
+}
+pub unsafe fn cached_family(sz:i32,weight:i32,family:&'static str)->HFONT {
     FONT_CACHE.with(|cache| {
         let mut map = cache.borrow_mut();
-        let family=if icon { "Segoe MDL2 Assets" } else { design::family() };
         if let Some(&f) = map.get(&(sz, weight, family)) {
             return f;
         }
@@ -63,6 +65,25 @@ pub struct BackBuffer {
 }
 
 impl BackBuffer {
+    // A top-down BGRA surface for the layered popup. The pixels stay valid
+    // until the buffer is resized or released.
+    pub unsafe fn menu_surface(w:i32, h:i32)->Option<(Self,HDC,*mut u32)>{
+        if w<1 || h<1 || w.saturating_mul(h)>16_777_216 {return None;}
+        let mut layer=Self{dc:CreateCompatibleDC(null_mut()), w,h,..Default::default()};
+        if layer.dc.is_null(){return None;}
+        let info=BITMAPINFO{bmiHeader:BITMAPINFOHEADER{
+            biSize:std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth:w,biHeight:-h,biPlanes:1,biBitCount:32,biCompression:BI_RGB,
+            ..Default::default()
+        },..Default::default()};
+        let mut bits=null_mut();
+        layer.bmp=CreateDIBSection(layer.dc,&info,DIB_RGB_COLORS,&mut bits,null_mut(),0);
+        if layer.bmp.is_null() || bits.is_null(){return None;}
+        layer.old=SelectObject(layer.dc,layer.bmp);
+        if layer.old.is_null(){return None;}
+        let dc=layer.dc;
+        Some((layer,dc,bits.cast()))
+    }
     pub unsafe fn ensure(&mut self, out: HDC, w: i32, h: i32) -> Option<(HDC, bool)> {
         let w = w.max(1);
         let h = h.max(1);

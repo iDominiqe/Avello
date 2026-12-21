@@ -317,6 +317,25 @@ impl Browser {
         self.transfers.save(&self.downloads, true);
     }
 
+    pub fn download_menu(&mut self, id: usize) {
+        let Some(d)=self.downloads.iter().find(|d|d.id==id) else {return};
+        let mut rows=Vec::new();
+        if d.completed {rows.push(("Открыть файл",A::Download(id,2)));}
+        if d.running || d.resumable || d.queued.is_some(){
+            let action=if d.queued.is_some() {"Убрать из очереди"}
+                else if d.running {"Приостановить"} else {"Продолжить"};
+            rows.push((action,A::Download(id,0)));
+            rows.push(("Отменить загрузку",A::Download(id,1)));
+        }
+        rows.push(("Показать в папке",if d.path.as_os_str().is_empty(){A::None}else{A::Download(id,3)}));
+        if matches!(d.kind,DownloadKind::Past){
+            rows.push(("",A::None));
+            rows.push(("Убрать из списка",A::Download(id,4)));
+        }
+        if let A::Download(id,op)=actions::choose(self.h,&rows){
+            self.download_action(id,op);
+        }
+    }
     pub fn download_action(&mut self, id: usize, op: u8) {
         let Some(i) = self.downloads.iter().position(|d| d.id == id) else {
             return;
@@ -356,23 +375,24 @@ impl Browser {
     pub fn download_control(&mut self, control: Control) {
         use Control::*;
         let mut choices: Vec<(String, A)> = vec![];
+        let marked = |active:bool,s:String| if active {format!("✓  {s}")}else{s};
         let mut pref = false;
         let mut reset = false;
         match control {
             Type => {
                 for (i, label) in TYPES.iter().enumerate() {
-                    choices.push((label.to_string(), A::Downloads(Filter(i))))
+                    choices.push((marked(self.transfers.filter==i,label.to_string()), A::Downloads(Filter(i))))
                 }
             }
             Slots => {
                 for i in PARALLEL {
-                    choices.push((format!("Одновременно · {i}"), A::Downloads(Parallel(i))))
+                    choices.push((marked(self.prefs.parallel_downloads==i,format!("Одновременно · {i}")), A::Downloads(Parallel(i))))
                 }
             }
             Rate => {
                 choices.push(("Только потоки Avello".into(), A::None));
                 for i in RATES {
-                    choices.push((rate_label(i), A::Downloads(Limit(i))))
+                    choices.push((marked(self.prefs.download_kib==i,rate_label(i)), A::Downloads(Limit(i))))
                 }
             }
             Clear => {

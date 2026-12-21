@@ -272,10 +272,11 @@ impl Browser {
     pub(super) fn draw_download_card(&self, c: &mut Canvas, d: &web::Download, y: i32, w: i32) {
         let right = 64 + w;
         let live = d.running || d.resumable;
+        c.hit(R(64,y,w,62),A::DownloadMenu(d.id));
         let label_w = w - if d.completed { 180 } else { 144 };
         c.list_card(
             R(64, y, w, 62),
-            matches!(c.hover,A::Download(id,_) if id==d.id),
+            matches!(c.hover,A::Download(id,_) | A::DownloadMenu(id) if id==d.id),
             d.running,
         );
         file_badge(c, d, 76, y + 13);
@@ -368,7 +369,7 @@ impl Browser {
             hits: vec![],
         };
         c.fill(R(0, 0, w, h), 0, mix(dim, accent, 0.35));
-        c.card(R(0, 0, w, h), 12, field, mix(dim, accent, 0.35));
+        c.card(R(0, 0, w, h), design::menu_radius(), field, mix(dim, accent, 0.35));
         c.text(R(17, 1, w - 64, 40), "Загрузки", 16, ink, 600, false);
         c.icon(R(w - 47, 1, 36, 40), "\u{e711}", 13, dim);
         if self.downloads.is_empty() {

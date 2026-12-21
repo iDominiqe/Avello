@@ -1,4 +1,4 @@
-# Avello Native 1.18.2 · Windows x64
+# Avello Native 1.18.3 · Windows x64
 
 ### Page preloading
 
@@ -30,9 +30,9 @@ Bookmarks and history entries now have their own buttons. Use the pencil to edit
 
 Open **All tabs** (Ctrl+Shift+Y) and type to filter open tabs by title or address. **Ctrl+F** focuses the search field, and each page remembers its own query.
 
-### Menus and internal pages
+### Unified menu design
 
-All native utility pages now share navigation and selection styling. Lists and popup menus use the configured density. Shortcut hints have dedicated space beside the command labels. Standard system dialogs and menus inside websites keep their own styling.
+The browser main menu, tab, bookmark, download and split-view context menus, and website context menus use a single layered menu renderer with rounded corners, soft shadows, icons, shortcut alignment and screen edge clamping. Popup menus adapt their panel outline, highlight tint, density and corner radius to the active Native or Avello Studio theme. Hover redraws only changed rows, and standard Windows menus remain active when a screen reader or High Contrast mode is enabled.
 
 ### Appearance controls
 

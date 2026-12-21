@@ -159,7 +159,8 @@ impl Browser {
             let height = if p.media {322} else if p.downloads {download_height} else {12 + 46 * p.list.len() as i32};
             let w = self.px(width);
             let h = self.px(height);
-            let clip = CreateRoundRectRgn(0, 0, w + 1, h + 1, self.px(26), self.px(26));
+            let corner=if self.popup.downloads {design::menu_radius()*2}else{26};
+            let clip = CreateRoundRectRgn(0, 0, w + 1, h + 1, self.px(corner), self.px(corner));
             if SetWindowRgn(hwnd, clip, 0) == 0 {
                 DeleteObject(clip);
             }
@@ -387,7 +388,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                             if m==WM_MOUSEMOVE {
                                 if row!=b.popup.hover {b.popup.hover=row;InvalidateRect(h,null(),0);}
                             } else {
-                                let action=if !inside || m==WM_RBUTTONDOWN || y<42 {
+                                let action=if let (WM_RBUTTONDOWN,Some(i))=(m,row) {
+                                    A::DownloadMenu(b.downloads[i].id)
+                                } else if !inside || m==WM_RBUTTONDOWN || y<42 {
                                     A::DownloadPopup
                                 } else if let Some(i)=row {
                                     let d=&b.downloads[i];

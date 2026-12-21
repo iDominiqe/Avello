@@ -8,6 +8,7 @@ mod pages;
 mod preview;
 mod downloads;
 mod media;
+mod menu;
 mod extensions;
 mod find;
 mod first_frame;
@@ -207,6 +208,7 @@ enum A {
     Protect(usize),
     Option(usize),
     Download(usize, u8),
+    DownloadMenu(usize),
     Downloads(downloads::Control),
     DownloadPopup,
     Media(media::Control),
@@ -260,6 +262,7 @@ enum Event {
     EnvReady(Option<ICoreWebView2Environment>),
     TurboReady(u64, Option<turbo::Blank>),
     TurboDwell,
+    WebMenu(u64, menu::WebMenu),
     Favicon(u64),
     Icon(u64, String, web::Icon,Vec<u8>),
     Audio(u64, bool, bool),
@@ -868,6 +871,7 @@ impl Browser {
             }
         };
         tools::enable(&view);
+        menu::attach(&view,h,id);
         if website_scheme(&view,&self.prefs).is_err(){self.notify("WebView2 не поддерживает выбор темы сайтов");}
         preconnect::record_view_build(t_build.elapsed(), used_warm_env);
         unsafe {
@@ -1037,6 +1041,17 @@ impl Browser {
             Event::Full(id,enabled)=>{self.fullscreen_changed(id,enabled);return;}
             Event::ExitFull(id)=>{if self.full.as_ref().is_some_and(|s|s.id==id){self.exit_fullscreen(true);}return;}
             Event::TurboReady(id, blank) => { self.turbo_ready(id, blank); return; }
+            Event::WebMenu(id, request) => {
+                let visible = (self.current().id == id
+                    || self.split.is_some_and(|pair| pair.has(id)))
+                    && self.tabs.iter().any(|t| t.id == id && t.web.is_some());
+                if visible {
+                    self.clear_preview();
+                    self.hide_popup();
+                    request.show(self.h);
+                }
+                return;
+            }
             Event::TurboDwell => { self.turbo_dwell(); return; }
             Event::EnvReady(env) => {
                 self.warming_env = false;
@@ -1545,6 +1560,7 @@ impl Browser {
             A::CopyClean(j)=>self.copy_clean(j),
             A::Menu(tab) => self.menu(tab),
             A::Download(j, op) => self.download_action(j, op),
+            A::DownloadMenu(j) => self.download_menu(j),
             A::Downloads(control) => self.download_control(control),
             A::Mute(j) => {
                 let idx = if j == usize::MAX { i } else { j };
@@ -2063,12 +2079,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             return design::page_brush(w as HDC);
         }
         WM_CTLCOLOREDIT if l != 0 => return design::edit_color(w as HDC),
-        WM_MEASUREITEM | WM_DRAWITEM if w == 0 && l != 0 => {
-            if design::menu_event(h, m, l) {
-                return 1;
-            }
-        }
         WM_RBUTTONUP => {
+            let download = APP.with(|a| a.try_borrow().ok().and_then(|app| {
+                match app.as_ref()?.at(x,y) {
+                    A::Download(id,_) | A::DownloadMenu(id) => Some(id),
+                    _ => None,
+                }
+            }));
+            if let Some(id) = download {
+                send(h,Event::Act(A::DownloadMenu(id)));
+                return 0;
+            }
             if APP.with(|a| a.try_borrow().ok().is_some_and(|b|b.as_ref().is_some_and(|b|b.at(x,y)==A::Divider))){
                 send(h,Event::Act(A::PairMenu));return 0;
             }

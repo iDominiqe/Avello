@@ -88,9 +88,11 @@ thread_local! {
  static MENU_DENSITY:Cell<usize>=const{Cell::new(1)};
  static STYLE:Cell<Option<themes::Style>>=const{Cell::new(None)};
  static PALETTE:Cell<Colors>=Cell::new(colors(&Prefs::default()));
- static LABELS:RefCell<Vec<(String,char)>>=const{RefCell::new(Vec::new())};
+ static MENU_MOTION:Cell<bool>=const{Cell::new(true)};
+ static MENU_LAYOUT:Cell<themes::Layout>=const{Cell::new(themes::Layout::Classic)};
 }
 pub fn style()->Option<themes::Style>{STYLE.with(Cell::get)}
+pub fn menu_layout()->themes::Layout{MENU_LAYOUT.with(Cell::get)}
 pub fn family()->&'static str{FONT.with(Cell::get)}
 pub fn radius()->u8{RADIUS.with(Cell::get)}
 pub fn set_theme(p: &Prefs) {
@@ -98,6 +100,18 @@ pub fn set_theme(p: &Prefs) {
     RADIUS.with(|v|v.set(p.appearance.radius));
     MENU_DENSITY.with(|v|v.set(p.appearance.density));
     STYLE.with(|v|v.set(p.skin()));
+    MENU_LAYOUT.with(|v|v.set(if let Some(s) = p.skin() {
+        s.layout
+    } else if matches!(p.palette, 6 | 7) {
+        themes::Layout::Arcade
+    } else if p.palette == ROOM {
+        themes::Layout::Sakura
+    } else if p.glass {
+        themes::Layout::Glass
+    } else {
+        themes::Layout::Classic
+    }));
+    MENU_MOTION.with(|v|v.set(p.motion));
     PALETTE.with(|v| v.set(colors(p)))
 }
 pub unsafe fn page_brush(dc: HDC) -> isize {
@@ -120,7 +134,7 @@ pub unsafe fn edit_color(dc: HDC) -> isize {
     GetStockObject(DC_BRUSH) as isize
 }
 
-fn menu_glyph(a:A,title:&str)->char{
+pub(crate) fn menu_glyph(a:A,title:&str)->char{
     let title=title.trim_start();
     if title.starts_with("✓  ") {return '\u{f00c}'}
     for (prefix,icon) in [
@@ -145,148 +159,31 @@ fn menu_glyph(a:A,title:&str)->char{
         A::Close(_)=>'\u{f00d}',A::Mute(_)=>'\u{f028}',A::Duplicate(_)=>'\u{f0c5}',A::Release(..)=>'\u{f186}',
         A::Extension(_)|A::ExtensionItem(..)=>'\u{f12e}',A::Option(_)=>'\u{f1de}',
         A::BookmarkOp(101)=>'\u{f56e}',A::BookmarkOp(_)=>'\u{f56f}',
+        A::Download(_,0) if title.starts_with("Приостановить")=>'\u{f04c}',
+        A::Download(_,0)=>'\u{f04b}', A::Download(_,1)=>'\u{f05e}',
+        A::Download(_,2)=>'\u{f15b}', A::Download(_,3)=>'\u{f07c}', A::Download(_,4)=>'\u{f2ed}',
+        A::Downloads(downloads::Control::Limit(_))=>'\u{f625}',
+        A::Downloads(downloads::Control::Parallel(_))=>'\u{f0c9}',
+        A::Downloads(downloads::Control::Filter(_))=>'\u{f0b0}',
+        A::Item(_) if title.starts_with("Открыть в новой")=>'\u{f35d}',
         A::Downloads(_)=>'\u{f019}', A::PasswordEntry(..)=>'\u{f084}', A::ProfileItem(..)=>'\u{f007}',
         A::Palette(0)=>'\u{f186}', A::Palette(_)=>'\u{f185}', A::Look(appearance::Choice::Font(_))=>'\u{f031}',
         A::Look(_)=>'\u{f53f}', A::Item(_)=>'\u{f105}',A::None=>'\u{f05a}',_=>'\u{f105}'
     }
 }
-fn menu_label(label: &str) -> (&str, &str, bool) {
+pub(crate) fn menu_label(label: &str) -> (&str, &str, bool) {
     let (title, hint) = label.split_once('\t').unwrap_or((label, ""));
     let checked=title.starts_with("✓  ");
     (title.strip_prefix("✓  ").unwrap_or(title).trim_start(),hint,checked)
 }
-fn menu_height(density:usize)->i32 { [42,37,32][density.min(2)] }
-
-pub struct MenuStyle(HBRUSH);
-impl MenuStyle {
-    pub unsafe fn install(menu: HMENU, items: &[(&str, A)]) -> Self {
-        static INIT:std::sync::Once=std::sync::Once::new();
-        INIT.call_once(||{
-            let data=include_bytes!("../assets/fa-solid-900.ttf");
-            let mut count=0;
-            AddFontMemResourceEx(data.as_ptr() as _,data.len() as u32,null_mut(),&mut count);
-        });
-        LABELS.with(|list| *list.borrow_mut() = items.iter().map(|i| (i.0.to_owned(),menu_glyph(i.1,i.0))).collect());
-        let brush = CreateSolidBrush(rgb(PALETTE.with(Cell::get).base));
-        let info = MENUINFO {
-            cbSize: std::mem::size_of::<MENUINFO>() as _,
-            fMask: MIM_BACKGROUND,
-            hbrBack: brush,
-            ..Default::default()
-        };
-        SetMenuInfo(menu, &info);
-        Self(brush)
-    }
-    pub unsafe fn owner_draw(&self, menu: HMENU, i: usize) {
-        let info = MENUITEMINFOW {
-            cbSize: std::mem::size_of::<MENUITEMINFOW>() as _,
-            fMask: MIIM_FTYPE | MIIM_DATA,
-            fType: MFT_OWNERDRAW,
-            dwItemData: i + 1,
-            ..Default::default()
-        };
-        SetMenuItemInfoW(menu, i as u32, 1, &info);
-    }
-}
-impl Drop for MenuStyle {
-    fn drop(&mut self) {
-        LABELS.with(|l| l.borrow_mut().clear());
-        unsafe {
-            DeleteObject(self.0);
-        }
-    }
-}
-pub unsafe fn menu_event(h: HWND, m: u32, l: isize) -> bool {
-    let k = GetDpiForWindow(h) as f32 / 96.;
-    let px = |n: i32| (n as f32 * k).round() as i32;
-    let (kind, key) = if m == WM_MEASUREITEM {
-        let a = &*(l as *const MEASUREITEMSTRUCT);
-        (a.CtlType, a.itemData)
-    } else {
-        let a = &*(l as *const DRAWITEMSTRUCT);
-        (a.CtlType, a.itemData)
-    };
-    if kind != ODT_MENU || key == 0 {
-        return false;
-    }
-    let Some((label,glyph)) = LABELS.with(|list| list.borrow().get(key - 1).cloned()) else {
-        return false;
-    };
-    if m == WM_MEASUREITEM {
-        let a = &mut *(l as *mut MEASUREITEMSTRUCT);
-        a.itemWidth = px(328) as u32;
-        a.itemHeight = px(if label.is_empty() { 9 } else { menu_height(MENU_DENSITY.with(Cell::get)) }) as u32;
-        return true;
-    }
-    let a = &*(l as *const DRAWITEMSTRUCT);
-    let dc = a.hDC;
-    let saved = SaveDC(dc);
-    let c = PALETTE.with(Cell::get);
-    let mut r = a.rcItem;
-    let disabled = a.itemState & (ODS_GRAYED | ODS_DISABLED) != 0;
-    let selected = a.itemState & ODS_SELECTED != 0 && !disabled;
-    let brush = GetStockObject(DC_BRUSH);
-    SetDCBrushColor(dc, rgb(c.base));
-    FillRect(dc, &r, brush);
-    if label.is_empty() {
-        r.top += px(4);
-        r.bottom = r.top + 1;
-        r.left += px(14);
-        r.right -= px(14);
-        SetDCBrushColor(dc, rgb(mix(c.base,c.dim,0.24)));
-        FillRect(dc, &r, brush);
-    } else {
-        let (title,hint,checked)=menu_label(&label);
-        SelectObject(dc, GetStockObject(NULL_PEN));
-        SelectObject(dc,brush);
-        let rounded=|r:RECT,rad:i32,color:u32|{
-            SetDCBrushColor(dc,rgb(color));
-            RoundRect(dc,r.left,r.top,r.right,r.bottom,px(rad*2),px(rad*2));
-        };
-        let mut face=c.base;
-        if selected || checked {
-            let radius=match radius() {0=>style().map_or(10,|s|i32::from(s.radius)),n=>i32::from(n)};
-            let mut box_rect=r;
-            InflateRect(&mut box_rect,-px(4),-px(2));
-            face=mix(c.base,c.accent,if selected {0.15}else{0.07});
-            rounded(box_rect,radius,mix(c.base,c.accent,if selected {0.52}else{0.20}));
-            InflateRect(&mut box_rect,-px(1),-px(1));
-            rounded(box_rect,(radius-1).max(0),face);
-        }
-        let mid=(r.top+r.bottom)/2;
-        let mut icon_box=RECT{left:r.left+px(12),right:r.left+px(36),top:mid-px(12),bottom:mid+px(12)};
-        rounded(icon_box,8,if checked {c.accent}else{mix(face,if disabled{c.dim}else{c.accent},0.11)});
-        let flags=DT_NOPREFIX|DT_VCENTER|DT_SINGLELINE;
-        let subdued=mix(c.dim,c.base,0.29);
-        SetBkMode(dc,TRANSPARENT as i32);
-        let icon=paint::font(px(12),900,"Font Awesome 6 Free Solid");
-        let old=SelectObject(dc,icon);
-        SetTextColor(dc,rgb(if disabled{subdued}else if checked {c.base}else{c.accent}));
-        DrawTextW(dc,wide(&glyph.to_string()).as_ptr(),-1,&mut icon_box,flags|DT_CENTER);
-        SelectObject(dc,old);
-        DeleteObject(icon);
-        r.left+=px(47);
-        r.right-=px(15);
-        if !hint.is_empty() {
-            let font=paint::cached_font(px(12),500,false);
-            SelectObject(dc,font);
-            let mut size=RECT::default();
-            let hint=wide(hint);
-            DrawTextW(dc,hint.as_ptr(),-1,&mut size,flags|DT_CALCRECT);
-            let width=(size.right+px(15)).min((r.right-r.left)/2);
-            let mut chip=RECT{left:r.right-width,right:r.right,top:mid-px(10),bottom:mid+px(10)};
-            rounded(chip,6,mix(face,c.dim,0.12));
-            SetTextColor(dc,rgb(if disabled{subdued}else{c.dim}));
-            DrawTextW(dc,hint.as_ptr(),-1,&mut chip,flags|DT_CENTER|DT_END_ELLIPSIS);
-            r.right-=width+px(8);
-            SelectObject(dc,old);
-        }
-        SelectObject(dc,paint::cached_font(px(14),if selected || checked {600}else{500},false));
-        SetTextColor(dc,rgb(if disabled{subdued}else if selected || checked {c.accent}else{c.ink}));
-        DrawTextW(dc,wide(title).as_ptr(),-1,&mut r,flags|DT_END_ELLIPSIS);
-    }
-    RestoreDC(dc, saved);
-    true
+pub fn menu_height(density:usize)->i32 { [42,38,33][density.min(2)] }
+pub fn menu_density()->usize { MENU_DENSITY.with(Cell::get) }
+pub fn menu_motion()->bool { MENU_MOTION.with(Cell::get) }
+pub fn menu_radius()->i32 {
+    match radius() {
+        0 => style().map_or(14,|s|i32::from(s.radius)),
+        n => i32::from(n),
+    }.clamp(0,18)
 }
 
 #[link(name = "winmm")]

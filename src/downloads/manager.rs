@@ -141,30 +141,37 @@ impl Manager {
         }
         indices
     }
+    pub fn load_records(dir: &Path) -> history::Loaded {
+        history::load_raw(dir)
+    }
+    pub fn build_entries(&self, snapshot: history::Loaded) -> Vec<Download> {
+        snapshot.into_downloads(&self.limiter)
+    }
+    pub fn empty(limiter: Arc<Limiter>, guest: bool) -> Self {
+        Self {
+            limiter,
+            dir: path(),
+            persist: !guest,
+            filter: 0,
+            query: String::new(),
+            state: 0,
+            speeds: [0; 48],
+            ticket: 0,
+            changed: false,
+            saved: Instant::now(),
+            writer: history::Writer::default(),
+        }
+    }
+    #[cfg(test)]
     pub fn new(prefs: &Prefs, guest: bool) -> (Self, Vec<Download>) {
         let limiter = Limiter::new(prefs.download_kib);
-        let dir = path();
+        let mgr = Self::empty(limiter, guest);
         let entries = if guest {
             Vec::new()
         } else {
-            history::load(&dir, &limiter)
+            mgr.build_entries(Self::load_records(&mgr.dir))
         };
-        (
-            Self {
-                limiter,
-                dir,
-                persist: !guest,
-                filter: 0,
-                query: String::new(),
-                state: 0,
-                speeds: [0; 48],
-                ticket: 0,
-                changed: false,
-                saved: Instant::now(),
-                writer: history::Writer::default(),
-            },
-            entries,
-        )
+        (mgr, entries)
     }
 
     pub(super) fn enqueue(&mut self, d: &mut Download) {

@@ -98,6 +98,7 @@ impl Browser {
             .unwrap_or(current)
     }
     pub fn open_page(&mut self, page: u8) {
+        self.finish_startup();
         let Some(&(url, title, _)) = PAGES.get(page as usize).filter(|p| !p.0.is_empty()) else {
             return;
         };

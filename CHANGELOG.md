@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.18.5 · Faster cold startup
+
+- Parallelized password vault, download history (DPAPI) and updater rollback loading with native window creation and deferred completion until right after `ShowWindow`/`UpdateWindow` (with guards before page/view access and shutdown).
+- Removed intermediate `serde_json::Value` AST allocation from `Recovery::decode` and avoided synchronous `sync_all()` (`FlushFileBuffers`) on the ephemeral `session.running` startup marker.
+- Deferred Shield background cache/feed threads until after the first frame, started Studio wallpaper pre-decoding in parallel when launching to the Start Page, and started WebView2 environment warm-up immediately after startup paint.
+- Painted the Start Page on the initial frame when no web URL is queued at launch.
+
 ## 1.18.4 · Graphics and GPU optimization
 
 - Reused thread-local Direct2D factories, DirectWrite factories and `ID2D1DCRenderTarget` instances in Studio rendering, preferring hardware-capable `D2D1_RENDER_TARGET_TYPE_DEFAULT` with automatic software fallback and target recovery.

@@ -353,7 +353,13 @@ impl Browser {
                 self.tile_icons.load(&self.prefs.tiles);
             }
             if self.scene.is_empty() && self.prefs.wallpaper == themes::IMPORTED {
-                if let Some(pixels) = themes::image(&self.prefs.theme_id) {
+                let preloaded = self
+                    .wallpaper_job
+                    .take()
+                    .and_then(|job| job.join().ok().flatten())
+                    .filter(|(id, _)| id == &self.prefs.theme_id)
+                    .map(|(_, pixels)| pixels);
+                if let Some(pixels) = preloaded.or_else(|| themes::image(&self.prefs.theme_id)) {
                     self.scene = start::effects(pixels, &self.prefs);
                 } else {
                     // Retry on re-entry. A transient read failure must never change the saved theme.

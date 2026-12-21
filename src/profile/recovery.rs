@@ -30,16 +30,91 @@ fn read(dir: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
+fn has_profile_section(bytes: &[u8]) -> bool {
+    use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+    use std::fmt;
+
+    struct IsObject(bool);
+    impl<'de> Deserialize<'de> for IsObject {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = IsObject;
+                fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                    f.write_str("json value")
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<IsObject, A::Error> {
+                    while map
+                        .next_entry::<de::IgnoredAny, de::IgnoredAny>()?
+                        .is_some()
+                    {}
+                    Ok(IsObject(true))
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<IsObject, A::Error> {
+                    while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+                    Ok(IsObject(false))
+                }
+                fn visit_bool<E: de::Error>(self, _: bool) -> Result<IsObject, E> { Ok(IsObject(false)) }
+                fn visit_i64<E: de::Error>(self, _: i64) -> Result<IsObject, E> { Ok(IsObject(false)) }
+                fn visit_u64<E: de::Error>(self, _: u64) -> Result<IsObject, E> { Ok(IsObject(false)) }
+                fn visit_f64<E: de::Error>(self, _: f64) -> Result<IsObject, E> { Ok(IsObject(false)) }
+                fn visit_str<E: de::Error>(self, _: &str) -> Result<IsObject, E> { Ok(IsObject(false)) }
+                fn visit_unit<E: de::Error>(self) -> Result<IsObject, E> { Ok(IsObject(false)) }
+            }
+            deserializer.deserialize_any(V)
+        }
+    }
+
+    struct IsArray(bool);
+    impl<'de> Deserialize<'de> for IsArray {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = IsArray;
+                fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                    f.write_str("json value")
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<IsArray, A::Error> {
+                    while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+                    Ok(IsArray(true))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<IsArray, A::Error> {
+                    while map
+                        .next_entry::<de::IgnoredAny, de::IgnoredAny>()?
+                        .is_some()
+                    {}
+                    Ok(IsArray(false))
+                }
+                fn visit_bool<E: de::Error>(self, _: bool) -> Result<IsArray, E> { Ok(IsArray(false)) }
+                fn visit_i64<E: de::Error>(self, _: i64) -> Result<IsArray, E> { Ok(IsArray(false)) }
+                fn visit_u64<E: de::Error>(self, _: u64) -> Result<IsArray, E> { Ok(IsArray(false)) }
+                fn visit_f64<E: de::Error>(self, _: f64) -> Result<IsArray, E> { Ok(IsArray(false)) }
+                fn visit_str<E: de::Error>(self, _: &str) -> Result<IsArray, E> { Ok(IsArray(false)) }
+                fn visit_unit<E: de::Error>(self) -> Result<IsArray, E> { Ok(IsArray(false)) }
+            }
+            deserializer.deserialize_any(V)
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Probe {
+        #[serde(default)]
+        prefs: Option<IsObject>,
+        #[serde(default)]
+        tabs: Option<IsArray>,
+    }
+
+    serde_json::from_slice::<Probe>(bytes)
+        .is_ok_and(|p| p.prefs.is_some_and(|v| v.0) || p.tabs.is_some_and(|v| v.0))
+}
+
 fn decode(bytes: &[u8]) -> Option<Profile> {
     // serde(default) would otherwise silently accept an empty object as a
     // complete profile, even when a usable backup exists.
-    let value: Value = serde_json::from_slice(bytes).ok()?;
-    if !value.get("prefs").is_some_and(Value::is_object)
-        && !value.get("tabs").is_some_and(Value::is_array)
-    {
+    if !has_profile_section(bytes) {
         return None;
     }
-    serde_json::from_value(value).ok()
+    serde_json::from_slice(bytes).ok()
 }
 
 // Last resort for a syntactically valid file with one or more bad fields.
@@ -101,7 +176,7 @@ impl Recovery {
                     .get_or_insert("После сбоя восстановлен последний сохранённый сеанс");
             }
         }
-        if write_atomic(&state.dir, RUNNING, b"starting").is_ok() {
+        if write_fast(&state.dir, RUNNING, b"starting").is_ok() {
             state.starting = Some(Instant::now());
         } else {
             state.notice = Some("Не удалось записать состояние сеанса");
@@ -212,7 +287,7 @@ impl Recovery {
     pub fn tick(&mut self) {
         if self.starting.is_some_and(|t| t.elapsed() >= STARTUP) {
             self.starting = None;
-            let _ = write_atomic(&self.dir, RUNNING, b"running");
+            let _ = write_fast(&self.dir, RUNNING, b"running");
         }
     }
 
@@ -485,5 +560,13 @@ mod tests {
         store.save_marks(&vec![]).unwrap();
         store.clean_exit();
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn decode_requires_prefs_or_tabs_without_ast() {
+        assert!(decode(b"{}").is_none());
+        assert!(decode(br#"{"prefs":123,"tabs":"bad"}"#).is_none());
+        assert!(decode(br#"{"prefs":{}}"#).is_some());
+        assert!(decode(br#"{"tabs":[]}"#).is_some());
     }
 }

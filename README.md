@@ -1,4 +1,8 @@
-# Avello Native 1.18.4 · Windows x64
+# Avello Native 1.18.5 · Windows x64
+
+### Faster cold startup
+
+Non-visual startup disk reads and Windows DPAPI decryption (credential vault, download history and updater rollback metadata) now load on a parallel background worker overlapped with window creation instead of blocking `ShowWindow`. Ephemeral startup lock writes avoid synchronous `FlushFileBuffers` stalls, profile decoding validates required sections without building a full intermediate JSON AST, Shield cache/feed threads and WebView2 environment warm-up launch right after the first paint, and opening to the Start Page renders the home screen on the very first frame.
 
 ### Graphics and GPU optimization
 

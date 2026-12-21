@@ -13,6 +13,7 @@ mod manager;
 mod transfer_tests;
 mod history;
 pub use manager::{category,rate_label,Control,Manager,PARALLEL,RATES,STATES,TYPES};
+pub(crate) use history::Loaded;
 
 pub fn eta(total:u64, got:u64, rate:u64) -> Option<String> {
     if rate == 0 || total <= got { return None; }

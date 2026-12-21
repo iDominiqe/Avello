@@ -635,11 +635,29 @@ type Shared = Rc<RefCell<Rules>>;
 pub struct Engine {
     pub rules: Shared,
     updates: feed::Updates,
-    rx: mpsc::Receiver<(Lists, &'static str)>,
+    rx: Option<mpsc::Receiver<(Lists, &'static str)>>,
     status: &'static str,
+    started: bool,
 }
 impl Engine {
-    pub fn new(cfg: Config) -> Self {
+    pub fn deferred(cfg: Config) -> Self {
+        let rules = Rc::new(RefCell::new(Rules {
+            cfg,
+            ..Default::default()
+        }));
+        Self {
+            updates: feed::Updates::deferred(),
+            rules,
+            rx: None,
+            status: "Встроенные правила",
+            started: false,
+        }
+    }
+    pub fn start_background(&mut self) {
+        if self.started {
+            return;
+        }
+        self.started = true;
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let file = path().join(CACHE);
@@ -667,24 +685,19 @@ impl Engine {
                 let _ = tx.send((l, label));
             }
         });
-        let rules = Rc::new(RefCell::new(Rules {
-            cfg,
-            ..Default::default()
-        }));
-        Self {
-            updates: feed::Updates::new(&rules),
-            rules,
-            rx,
-            status: "Встроенные правила",
-        }
+        self.rx = Some(rx);
+        self.updates.start(&self.rules, true);
     }
     pub fn poll(&mut self) {
+        self.start_background();
         self.updates.poll(&self.rules);
-        while let Ok((l, s)) = self.rx.try_recv() {
-            let mut rules = self.rules.borrow_mut();
-            rules.lists = l;
-            rules.generation += 1;
-            self.status = s;
+        if let Some(rx) = &self.rx {
+            while let Ok((l, s)) = rx.try_recv() {
+                let mut rules = self.rules.borrow_mut();
+                rules.lists = l;
+                rules.generation += 1;
+                self.status = s;
+            }
         }
     }
     pub fn enabled(&self, t: &Tab) -> bool {

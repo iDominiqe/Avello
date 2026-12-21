@@ -8,11 +8,22 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const HISTORY: usize = 200;
 
 #[derive(Serialize, Deserialize)]
-struct Record {
+pub(super) struct Record {
     path: PathBuf,
     status: String,
     completed: bool,
     resume: Option<Checkpoint>,
+}
+
+pub struct Loaded(Vec<Record>);
+
+impl Loaded {
+    pub(super) fn into_downloads(self, limiter: &Arc<Limiter>) -> Vec<Download> {
+        self.0
+            .into_iter()
+            .map(|r| r.into_download(limiter.clone()))
+            .collect()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -148,29 +159,30 @@ impl Record {
     }
 }
 
-fn decode(bytes: &[u8], limiter: &Arc<Limiter>) -> Option<Vec<Download>> {
+fn decode_records(bytes: &[u8]) -> Option<Vec<Record>> {
     if bytes.len() > MAX_BYTES {
         return None;
     }
     let plain = passwords::unprotect_local(bytes, DOMAIN).ok()?;
-    let records: Vec<Record> = serde_json::from_slice(&plain).ok()?;
-    Some(
-        records
-            .into_iter()
-            .map(|r| r.into_download(limiter.clone()))
-            .collect(),
+    serde_json::from_slice(&plain).ok()
+}
+
+pub(super) fn load_raw(dir: &Path) -> Loaded {
+    let file = dir.join(FILE);
+    if !file.metadata().is_ok_and(|m| m.len() <= MAX_BYTES as u64) {
+        return Loaded(vec![]);
+    }
+    Loaded(
+        fs::read(file)
+            .ok()
+            .and_then(|b| decode_records(&b))
+            .unwrap_or_default(),
     )
 }
 
+#[cfg(test)]
 pub(super) fn load(dir: &Path, limiter: &Arc<Limiter>) -> Vec<Download> {
-    let file = dir.join(FILE);
-    if !file.metadata().is_ok_and(|m| m.len() <= MAX_BYTES as u64) {
-        return vec![];
-    }
-    fs::read(file)
-        .ok()
-        .and_then(|b| decode(&b, limiter))
-        .unwrap_or_default()
+    load_raw(dir).into_downloads(limiter)
 }
 
 fn save(dir: &Path, mut records: Vec<Record>) -> Result<(), ()> {

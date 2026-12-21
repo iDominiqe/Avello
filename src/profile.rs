@@ -294,12 +294,20 @@ pub fn write_json(file: &str, value: &impl Serialize) -> std::io::Result<()> {
     write_atomic(&path(), file, &serde_json::to_vec(value)?)
 }
 pub(crate) fn write_atomic(dir: &std::path::Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
+    write_temp(dir, file, bytes, true)
+}
+pub(crate) fn write_fast(dir: &std::path::Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
+    write_temp(dir, file, bytes, false)
+}
+fn write_temp(dir: &std::path::Path, file: &str, bytes: &[u8], sync: bool) -> std::io::Result<()> {
     use std::io::Write;
     let dest = dir.join(file);
     let temp = dest.with_extension("tmp");
     let mut out = fs::File::create(&temp)?;
     out.write_all(bytes)?;
-    out.sync_all()?;
+    if sync {
+        out.sync_all()?;
+    }
     drop(out);
     fs::rename(temp, dest)
 }

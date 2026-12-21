@@ -197,14 +197,12 @@ pub(super) struct Updates {
 }
 
 impl Updates {
-    pub fn new(rules: &Shared) -> Self {
-        let mut updates = Self {
+    pub fn deferred() -> Self {
+        Self {
             rx: None,
             next: Instant::now(),
-            status: "",
-        };
-        updates.start(rules, true);
-        updates
+            status: "Проверка…",
+        }
     }
     pub fn start(&mut self, rules: &Shared, initial: bool) {
         if self.rx.is_some() {

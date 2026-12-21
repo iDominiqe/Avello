@@ -273,6 +273,12 @@ enum Event {
     Download(ICoreWebView2DownloadOperation),
     DownloadProbe,
     DropTab(usize, usize),
+    FinishStartup,
+}
+struct BgStartup {
+    vault: (passwords::VaultData, bool),
+    updater: updater::Manager,
+    downloads: Option<downloads::Loaded>,
 }
 thread_local! {
  static QUEUE:RefCell<VecDeque<Event>>=RefCell::new(VecDeque::new());
@@ -480,10 +486,31 @@ struct Browser {
     link_undo: Option<RemovedLink>,
     minute: u16,
     first: Instant,
+    startup_job: Option<std::thread::JoinHandle<BgStartup>>,
+    wallpaper_job: Option<std::thread::JoinHandle<Option<(String, Vec<u32>)>>>,
 }
 impl Browser {
     fn current(&self) -> &Tab {
         &self.tabs[self.active]
+    }
+    pub(crate) fn finish_startup(&mut self) {
+        if let Some(job) = self.startup_job.take() {
+            if let Ok(bg) = job.join() {
+                self.passwords.vault = bg.vault.0;
+                self.passwords.vault_error = bg.vault.1;
+                self.updater = bg.updater;
+                if let Some(raw_dl) = bg.downloads {
+                    let entries = self.transfers.build_entries(raw_dl);
+                    if !entries.is_empty() {
+                        self.downloads = entries;
+                        if self.internal_page == pages::DOWNLOADS || self.popup.downloads {
+                            self.redraw();
+                        }
+                    }
+                }
+            }
+        }
+        self.shield.start_background();
     }
     fn px(&self, x: i32) -> i32 {
         (x as f32 * self.scale).round() as i32
@@ -823,6 +850,7 @@ impl Browser {
         self.create_view(self.active, url);
     }
     fn create_view(&mut self, index: usize, url: String) {
+        self.finish_startup();
         let h = self.h;
         self.tabs[index].batch = batch::State::Idle;
         let id = self.tabs[index].id;
@@ -1038,6 +1066,13 @@ impl Browser {
             if leave{self.exit_fullscreen(true);}
         }
         match e {
+            Event::FinishStartup => {
+                self.finish_startup();
+                if self.tabs.iter().all(|t| t.web.is_none()) {
+                    self.start_env_warmup();
+                }
+                return;
+            }
             Event::Full(id,enabled)=>{self.fullscreen_changed(id,enabled);return;}
             Event::ExitFull(id)=>{if self.full.as_ref().is_some_and(|s|s.id==id){self.exit_fullscreen(true);}return;}
             Event::TurboReady(id, blank) => { self.turbo_ready(id, blank); return; }
@@ -1124,7 +1159,10 @@ impl Browser {
             Event::ExtAdded(res) => self.on_ext_added(res),
             Event::ExtToggled(id, enabled, ok) => self.on_ext_toggled(id, enabled, ok),
             Event::ExtRemoved(id, ok) => self.on_ext_removed(id, ok),
-            Event::AutoUpdateCheck => self.start_update_check(false),
+            Event::AutoUpdateCheck => {
+                self.finish_startup();
+                self.start_update_check(false);
+            }
             Event::UpdateResult => self.on_update_result(),
             Event::AdvanceBatch => {self.advance_batch(); return;}
             Event::Background(urls) => {self.queue_background(urls); return;}
@@ -2358,9 +2396,18 @@ fn main() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
         let active_ctx = profiles::init_from_args();
-        if std::fs::create_dir_all(path()).is_err() {
+        let bg_dir = path();
+        if std::fs::create_dir_all(&bg_dir).is_err() {
             return;
         }
+        let bg_root = profiles::active_root();
+        let bg_guest = active_ctx.guest;
+        let dl_limiter = downloads::Limiter::new(0);
+        let startup_job = Some(std::thread::spawn(move || BgStartup {
+            vault: passwords::load_vault(&bg_dir),
+            updater: updater::Manager::load(&bg_root),
+            downloads: (!bg_guest).then(|| downloads::Manager::load_records(&bg_dir)),
+        }));
         use std::os::windows::fs::OpenOptionsExt;
         let Ok(_lock) = std::fs::OpenOptions::new()
             .create(true)
@@ -2460,12 +2507,24 @@ fn main() {
             1,
             wide("Найти на странице...").as_ptr() as isize,
         );
-        let (vault, vault_error) = passwords::load_vault(&path());
         let (recovery, mut profile, marks) = Recovery::open(path(), active_ctx.guest);
         profile.prefs.restore_theme();
         profile.prefs.sync_system_theme();
         let budget=limits::Budget::apply(&mut profile.prefs);
         let (mut tabs, active) = recovery.restore(&mut profile);
+        let cli_urls: Vec<String> = std::env::args().skip(1).filter(|s| allowed(s)).collect();
+        let launching = !cli_urls.is_empty() || allowed(&tabs[active].url);
+        let wallpaper_job = if !launching
+            && profile.prefs.wallpaper == themes::IMPORTED
+            && !profile.prefs.theme_id.is_empty()
+        {
+            let theme_id = profile.prefs.theme_id.clone();
+            Some(std::thread::spawn(move || {
+                themes::image(&theme_id).map(|pixels| (theme_id, pixels))
+            }))
+        } else {
+            None
+        };
         let next = tabs.iter().map(|t| t.id).max().unwrap_or(1);
         for t in &mut tabs {
             if t.url.is_empty() {
@@ -2473,7 +2532,9 @@ fn main() {
             }
         }
         let dl_threads = Arc::new(AtomicUsize::new(profile.prefs.valid_threads()));
-        let (transfers,downloads)=downloads::Manager::new(&profile.prefs,active_ctx.guest);
+        dl_limiter.set(profile.prefs.download_kib);
+        let transfers = downloads::Manager::empty(dl_limiter, active_ctx.guest);
+        let downloads = Vec::new();
         let mut b = Browser {
             first_frame: None,
             split:None,
@@ -2519,14 +2580,14 @@ fn main() {
             tile_drag: None,
             tile_icons: start::Icons::default(),
             game_active: false,
-            launching: true,
-            passwords: passwords::Manager::new(vault, vault_error, search_edit),
+            launching,
+            passwords: passwords::Manager::new(Default::default(), false, search_edit),
             find: find::State::new(find_edit),
             extensions: extensions::Manager::load(&path()),
             profiles: profiles::Manager::new(active_ctx),
             recovery,
-            updater: updater::Manager::load(&profiles::active_root()),
-            shield: shield::Engine::new(profile.prefs.shield.clone()),
+            updater: updater::Manager::default(),
+            shield: shield::Engine::deferred(profile.prefs.shield.clone()),
             prefs: profile.prefs,
             dirty: false,
             closed: profile.closed,
@@ -2542,6 +2603,8 @@ fn main() {
             link_undo: None,
             minute: 61,
             first,
+            startup_job,
+            wallpaper_job,
         };
         b.layout(false);
         b.motion.sync_refresh(h, b.prefs.target_hz);
@@ -2562,7 +2625,8 @@ fn main() {
         if start_auto_update {
             SetTimer(h, 8, 4000, None);
         }
-        let mut urls = std::env::args().skip(1).filter(|s| allowed(s)).peekable();
+        send(h, Event::FinishStartup);
+        let mut urls = cli_urls.into_iter().peekable();
         if urls.peek().is_none() {
             send(h, Event::Act(A::Select(active)))
         }
@@ -2650,6 +2714,7 @@ fn main() {
         let mut b = APP.with(|a| a.borrow_mut().take()).unwrap();
         b.exit_fullscreen(false);
         b.close_mini();
+        b.finish_startup();
         b.finish_downloads();
         b.recovery.force_backup();
         b.dirty = true;

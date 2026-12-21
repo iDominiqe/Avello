@@ -203,6 +203,7 @@ impl Browser {
             (38, "Avello Shield", "Открыть".into()),
             (41, "Оформление сайтов", self.prefs.sites.label().into()),
             (40, "Галерея тем","Открыть".into()),
+            (51, "Редактор тем","Конструктор…".into()),
             (39, "Диспетчер задач", "Открыть".into()),
         ]
     }
@@ -377,7 +378,7 @@ impl Browser {
                 self.download_threads
                     .store(next, std::sync::atomic::Ordering::Relaxed);
             }
-            42 => p.auto_pip=!p.auto_pip,
+            42 => p.auto_pip = !p.auto_pip,
             22 => {
                 p.preview = !p.preview;
                 if !p.preview {self.preview.images.clear();self.preview.capture=None;}

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0 · Final polish and full verification
+
+- Added Theme Editor (`51`) to Settings groups, search aliases, and setting hints so users can find it directly from Settings search.
+- Resolved `clippy::while_immutable_condition` and clean-lint issues across theme dialogs, menu font loading, actions, and page routing.
+- Verified full offline unit suite, local WebView2 runtime integration tests, updater transaction rollback test, and multi-theme release profile runs at version `2.0.0`.
+
 ## 1.19.0 · Full Theme Editor
 
 - Added an interactive Avello Studio **Theme Editor** (`src/themes/editor.rs`) accessible from **Settings → Appearance** and **My themes**, with real-time live preview for both New Tab and Settings pages.

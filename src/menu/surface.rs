@@ -61,12 +61,12 @@ impl<'a> Frame<'a> {
         static INIT: Once = Once::new();
         INIT.call_once(|| {
             let data = include_bytes!("../../assets/fa-solid-900.ttf");
-            let mut count = 0;
+            let count = 0;
             AddFontMemResourceEx(
                 data.as_ptr() as _,
                 data.len() as u32,
                 null_mut(),
-                &mut count,
+                &count,
             );
         });
         let scale = GetDpiForWindow(owner).max(96) as f32 / 96.;

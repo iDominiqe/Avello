@@ -471,6 +471,7 @@ pub(super) unsafe fn open(parent: HWND, prefs: &Prefs) -> Choice {
     EnableWindow(parent, 0);
     ShowWindow(h, SW_SHOW);
     let mut msg = MSG::default();
+    #[allow(clippy::while_immutable_condition)] // Mutated via GWLP_USERDATA in DispatchMessageW
     while state.result == 0 {
         if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
             PostQuitMessage(msg.wParam as i32);

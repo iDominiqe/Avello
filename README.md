@@ -1,4 +1,8 @@
-# Avello Native 1.19.0 · Windows x64
+# Avello Native 2.0.0 · Windows x64
+
+### Avello Native 2.0.0 milestone
+
+Avello Native 2.0.0 completes the Studio & performance architecture: Avello Studio themes and live previews (`1.18.0`), smooth stabilized tab strip and address bar (`1.18.1`), Turbo 2.0 page warm-up and foreground priority (`1.18.2`), unified layered Rust menus (`1.18.3`), Direct2D hardware-preferred rendering and wallpaper/offscreen caches (`1.18.4`), parallelized cold startup (`1.18.5`), full interactive Theme Editor (`1.19.0`), plus full Settings search coverage, Clippy lint hardening, and end-to-end Win32/WebView2 verification.
 
 ### Theme Editor
 

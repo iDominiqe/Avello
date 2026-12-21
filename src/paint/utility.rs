@@ -4,6 +4,7 @@ use super::*;
 fn setting_icon(key: usize) -> &'static str {
     match key {
         0 | 9 | 40 => "\u{e790}",
+        51 => "\u{e70f}",
         1 | 27 | 28 => "\u{e72c}",
         2 => "\u{e721}",
         3 => "\u{e8a3}",

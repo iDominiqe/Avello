@@ -151,6 +151,10 @@ pub struct DownloadReq {
     pub url: String,
     pub filename: String,
     pub video: bool,
+    #[serde(default)]
+    pub page_url: String,
+    #[serde(default)]
+    pub fallback_url: String,
 }
 
 pub fn parse_download(text: &str, prefix: &str) -> Option<DownloadReq> {
@@ -598,17 +602,30 @@ impl Browser {
                 let Some(view) = t.web.as_ref() else {
                     return;
                 };
-                if !allowed(&t.url) {
-                    self.notify("Медиа недоступно");
-                    return;
-                }
-                let folder = default_downloads_dir(view);
-                let title = if !t.title.is_empty() {
-                    t.title.clone()
+                let primary = if allowed(&req.page_url) {
+                    Some(req.page_url.clone())
+                } else if allowed(&t.url) {
+                    Some(t.url.clone())
                 } else {
-                    req.filename
+                    None
                 };
-                let task = ytdlp::Task::start(t.url.clone(), title, req.video, folder);
+                let fallback = allowed(&req.fallback_url).then(|| req.fallback_url.clone());
+                let (target_url, fallback_url) = match (primary, fallback) {
+                    (Some(p), Some(f)) if p != f => (p, Some(f)),
+                    (Some(p), _) => (p, None),
+                    (None, Some(f)) => (f, None),
+                    (None, None) => {
+                        self.notify("Медиа недоступно");
+                        return;
+                    }
+                };
+                let folder = default_downloads_dir(view);
+                let title = if !req.filename.is_empty() {
+                    req.filename
+                } else {
+                    t.title.clone()
+                };
+                let task = ytdlp::Task::start(target_url, fallback_url, title, req.video, folder);
                 self.add_download(web::Download::stream(task));
             }
             "ok" => {}

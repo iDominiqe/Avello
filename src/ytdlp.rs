@@ -334,7 +334,13 @@ pub struct Task {
 }
 
 impl Task {
-    pub fn start(page_url: String, title: String, video: bool, dest_dir: PathBuf) -> Arc<Self> {
+    pub fn start(
+        page_url: String,
+        fallback_url: Option<String>,
+        title: String,
+        video: bool,
+        dest_dir: PathBuf,
+    ) -> Arc<Self> {
         let initial_name = sanitize_title(&title, video);
         let initial_status = if find_ytdlp().is_some() {
             "Подготовка yt-dlp…"
@@ -351,7 +357,7 @@ impl Task {
             child: Mutex::new(None),
         });
         let bg = Arc::clone(&task);
-        std::thread::spawn(move || run_task(bg, page_url, video, dest_dir));
+        std::thread::spawn(move || run_task(bg, page_url, fallback_url, video, dest_dir));
         task
     }
 
@@ -413,49 +419,27 @@ fn update_dest(task: &Task, path_str: &str) {
     *task.path.lock().unwrap() = p;
 }
 
-fn run_task(task: Arc<Task>, page_url: String, video: bool, dest_dir: PathBuf) {
-    if task.state.load(Ordering::SeqCst) != STATE_RUNNING {
-        return;
-    }
-    if !allowed(&page_url) {
-        *task.status.lock().unwrap() = "Недопустимый URL".into();
-        task.state.store(STATE_FAILED, Ordering::SeqCst);
-        return;
-    }
-    if fs::create_dir_all(&dest_dir).is_err() {
-        *task.status.lock().unwrap() = "Ошибка папки загрузок".into();
-        task.state.store(STATE_FAILED, Ordering::SeqCst);
-        return;
-    }
-    let bin = match ensure_ytdlp() {
-        Ok(p) => p,
-        Err(e) => {
-            if task.state.load(Ordering::SeqCst) == STATE_RUNNING {
-                *task.status.lock().unwrap() = e;
-                task.state.store(STATE_FAILED, Ordering::SeqCst);
-            }
-            return;
-        }
-    };
-    if task.state.load(Ordering::SeqCst) != STATE_RUNNING {
-        return;
-    }
-    *task.status.lock().unwrap() = "Запуск yt-dlp…".into();
-    let ffmpeg = find_ffmpeg();
-    let args = build_args(video, ffmpeg.as_deref(), &dest_dir, &page_url);
-    let mut cmd = Command::new(&bin);
+pub fn is_unsupported_error(msg: &str) -> bool {
+    msg.to_ascii_lowercase().contains("unsupported url")
+}
+
+fn exec_ytdlp_once(
+    task: &Arc<Task>,
+    bin: &Path,
+    video: bool,
+    ffmpeg: Option<&Path>,
+    dest_dir: &Path,
+    target_url: &str,
+) -> Result<(), String> {
+    let args = build_args(video, ffmpeg, dest_dir, target_url);
+    let mut cmd = Command::new(bin);
     cmd.args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW);
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            *task.status.lock().unwrap() = format!("Не удалось запустить yt-dlp: {e}");
-            task.state.store(STATE_FAILED, Ordering::SeqCst);
-            return;
-        }
-    };
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Не удалось запустить yt-dlp: {e}"))?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     *task.child.lock().unwrap() = Some(child);
@@ -496,14 +480,14 @@ fn run_task(task: Arc<Task>, page_url: String, video: bool, dest_dir: PathBuf) {
                     *task.status.lock().unwrap() = downloads::format_size(got);
                 }
             } else if let Some(path) = line.strip_prefix("AVDONE:") {
-                update_dest(&task, path);
+                update_dest(task, path);
             } else if let Some(rest) = line.strip_prefix("[download] Destination:") {
-                update_dest(&task, rest);
+                update_dest(task, rest);
             } else if let Some(rest) = line.strip_prefix("[ExtractAudio] Destination:") {
-                update_dest(&task, rest);
+                update_dest(task, rest);
                 *task.status.lock().unwrap() = "Конвертация аудио…".into();
             } else if let Some(rest) = line.strip_prefix("[Merger] Merging formats into ") {
-                update_dest(&task, rest);
+                update_dest(task, rest);
                 *task.status.lock().unwrap() = "Сборка видео и аудио…".into();
             }
         }
@@ -520,28 +504,81 @@ fn run_task(task: Arc<Task>, page_url: String, video: bool, dest_dir: PathBuf) {
     if let Some(t) = err_thread {
         let _ = t.join();
     }
-    if task.state.load(Ordering::SeqCst) == STATE_CANCELLED {
-        return;
-    }
     if ok {
-        let final_path = task.path.lock().unwrap().clone();
-        if let Ok(meta) = fs::metadata(&final_path) {
-            let size = meta.len();
-            task.total.store(size, Ordering::Relaxed);
-            task.got.store(size, Ordering::Relaxed);
-            *task.status.lock().unwrap() = format!("Готово · {}", downloads::format_size(size));
-        } else {
-            *task.status.lock().unwrap() = "Готово".into();
-        }
-        task.state.store(STATE_COMPLETED, Ordering::SeqCst);
+        Ok(())
     } else {
         let msg = err_tail.lock().unwrap().clone();
-        *task.status.lock().unwrap() = if msg.is_empty() {
+        Err(if msg.is_empty() {
             "Ошибка yt-dlp".into()
         } else {
             msg
-        };
+        })
+    }
+}
+
+fn run_task(
+    task: Arc<Task>,
+    page_url: String,
+    fallback_url: Option<String>,
+    video: bool,
+    dest_dir: PathBuf,
+) {
+    if task.state.load(Ordering::SeqCst) != STATE_RUNNING {
+        return;
+    }
+    if !allowed(&page_url) {
+        *task.status.lock().unwrap() = "Недопустимый URL".into();
         task.state.store(STATE_FAILED, Ordering::SeqCst);
+        return;
+    }
+    if fs::create_dir_all(&dest_dir).is_err() {
+        *task.status.lock().unwrap() = "Ошибка папки загрузок".into();
+        task.state.store(STATE_FAILED, Ordering::SeqCst);
+        return;
+    }
+    let bin = match ensure_ytdlp() {
+        Ok(p) => p,
+        Err(e) => {
+            if task.state.load(Ordering::SeqCst) == STATE_RUNNING {
+                *task.status.lock().unwrap() = e;
+                task.state.store(STATE_FAILED, Ordering::SeqCst);
+            }
+            return;
+        }
+    };
+    if task.state.load(Ordering::SeqCst) != STATE_RUNNING {
+        return;
+    }
+    *task.status.lock().unwrap() = "Запуск yt-dlp…".into();
+    let ffmpeg = find_ffmpeg();
+    let mut res = exec_ytdlp_once(&task, &bin, video, ffmpeg.as_deref(), &dest_dir, &page_url);
+    if let Err(ref err) = res {
+        if task.state.load(Ordering::SeqCst) == STATE_RUNNING && is_unsupported_error(err) {
+            if let Some(fb) = fallback_url.as_deref().filter(|u| allowed(u)) {
+                res = exec_ytdlp_once(&task, &bin, video, ffmpeg.as_deref(), &dest_dir, fb);
+            }
+        }
+    }
+    if task.state.load(Ordering::SeqCst) == STATE_CANCELLED {
+        return;
+    }
+    match res {
+        Ok(()) => {
+            let final_path = task.path.lock().unwrap().clone();
+            if let Ok(meta) = fs::metadata(&final_path) {
+                let size = meta.len();
+                task.total.store(size, Ordering::Relaxed);
+                task.got.store(size, Ordering::Relaxed);
+                *task.status.lock().unwrap() = format!("Готово · {}", downloads::format_size(size));
+            } else {
+                *task.status.lock().unwrap() = "Готово".into();
+            }
+            task.state.store(STATE_COMPLETED, Ordering::SeqCst);
+        }
+        Err(msg) => {
+            *task.status.lock().unwrap() = msg;
+            task.state.store(STATE_FAILED, Ordering::SeqCst);
+        }
     }
 }
 
@@ -580,6 +617,12 @@ mod tests {
         assert_eq!(parse_progress_line("AVP:500|NA|2000|NA"), Some((500, 2000)));
         assert_eq!(parse_progress_line("AVP:500|NA|NA|NA"), Some((500, 0)));
         assert!(parse_progress_line("[download] 10% of 5MiB").is_none());
+    }
+
+    #[test]
+    fn detects_unsupported_url_messages() {
+        assert!(is_unsupported_error("Unsupported URL: https://www.reddit.com/"));
+        assert!(!is_unsupported_error("HTTP Error 403"));
     }
 
     #[test]

@@ -76,6 +76,14 @@ fn only_bounded_scoped_messages_are_accepted() {
     assert_eq!(safe_media_filename("Bad:Name/1?", true), "Bad Name 1.mp4");
     assert_eq!(safe_media_filename("podcast.ogg", false), "podcast.ogg");
     assert!(parse_download("wrong:DL:{}", "test:").is_none());
+
+    let stream = parse_download(
+        r#"test:DL:{"kind":"stream","url":"","filename":"Post.mp4","video":true,"page_url":"https://www.reddit.com/r/all/comments/abc/title/","fallback_url":"https://v.redd.it/xyz/HLSPlaylist.m3u8"}"#,
+        "test:",
+    )
+    .unwrap();
+    assert_eq!(stream.page_url, "https://www.reddit.com/r/all/comments/abc/title/");
+    assert_eq!(stream.fallback_url, "https://v.redd.it/xyz/HLSPlaylist.m3u8");
 }
 
 #[test]

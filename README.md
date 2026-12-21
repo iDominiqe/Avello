@@ -1,4 +1,4 @@
-# Avello Native 2.3.0 · Windows x64
+# Avello Native 2.3.1 · Windows x64
 
 ### Media Player Download Button & yt-dlp Support
 

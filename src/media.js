@@ -75,6 +75,76 @@
     const sendDl = data => {
         try { post(prefix + 'DL:' + JSON.stringify(data)); } catch {}
     };
+    const MANIFEST_RE = /\.(m3u8|mpd)(?:$|[?#])/i;
+    const POST_LINK_RE = /\/(?:comments|status|watch|shorts|reel|reels|video|videos|clip|clips)\b/i;
+    const absHttp = raw => {
+        if (!raw || typeof raw !== 'string') return '';
+        try {
+            const u = new URL(raw.trim(), location.href);
+            return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : '';
+        } catch { return ''; }
+    };
+    const findStreamContext = el => {
+        let postUrl = '';
+        let manifest = '';
+        let postTitle = '';
+        let cur = el;
+        for (let depth = 0; cur && depth < 14; depth++) {
+            if (cur.nodeType === 1) {
+                if (!postTitle) {
+                    const pt = cur.getAttribute?.('post-title') || cur.getAttribute?.('aria-label') || '';
+                    if (pt && pt.trim().length >= 3 && pt.trim().length <= 140) postTitle = safeName(pt);
+                }
+                if (!postUrl) {
+                    const perm = cur.getAttribute?.('permalink') || cur.getAttribute?.('content-href');
+                    const pAbs = absHttp(perm);
+                    if (pAbs && POST_LINK_RE.test(pAbs)) postUrl = pAbs;
+                }
+                if (!manifest) {
+                    for (const attr of ['src', 'data-hls', 'data-mpd', 'data-src', 'data-video-url', 'packaged-media-json']) {
+                        const v = cur.getAttribute?.(attr);
+                        if (!v) continue;
+                        if (attr === 'packaged-media-json' && v.includes('http')) {
+                            const m = v.match(/https?:\/\/[^"'\s\\]+?\.(?:m3u8|mpd|mp4)[^"'\s\\]*/i);
+                            if (m && !manifest) manifest = absHttp(m[0]);
+                        } else {
+                            const u = absHttp(v);
+                            if (u && (MANIFEST_RE.test(u) || MEDIA_EXT.test(u))) { manifest = u; break; }
+                        }
+                    }
+                }
+                const tag = cur.tagName;
+                if (!postUrl && (tag === 'ARTICLE' || tag === 'SHREDDIT-POST' || cur.getAttribute?.('role') === 'article' || cur.getAttribute?.('data-testid') === 'tweet')) {
+                    const links = cur.querySelectorAll?.('a[href]') || [];
+                    for (const a of links) {
+                        const u = absHttp(a.getAttribute('href'));
+                        if (u && POST_LINK_RE.test(u)) { postUrl = u; break; }
+                    }
+                }
+            }
+            const nextParent = cur.parentElement;
+            if (nextParent) {
+                cur = nextParent;
+            } else {
+                const root = cur.getRootNode?.();
+                cur = (root && root.host) ? root.host : null;
+            }
+        }
+        if (!manifest) {
+            try {
+                const entries = performance.getEntriesByType('resource');
+                for (let i = entries.length - 1; i >= 0; i--) {
+                    const name = entries[i]?.name || '';
+                    if (MANIFEST_RE.test(name)) {
+                        const u = absHttp(name);
+                        if (u) { manifest = u; break; }
+                    }
+                }
+            } catch {}
+        }
+        const pageUrl = postUrl || absHttp(location.href);
+        return { pageUrl, fallbackUrl: manifest, postTitle };
+    };
     const pick = el => {
         if (el !== current) { current = el; waitSince = 0; failure = 0; }
     };
@@ -172,7 +242,10 @@
                 const video = el instanceof HTMLVideoElement;
                 const src = (el.currentSrc || el.src || el.querySelector('source[src]')?.src || '').trim();
                 if (!src) { sendDl({kind:'none',url:'',filename:'',video}); return; }
-                const filename = guessName(src, video);
+                const ctx = findStreamContext(el);
+                const filename = ctx.postTitle
+                    ? (ctx.postTitle + (video ? '.mp4' : '.mp3'))
+                    : guessName(src, video);
                 if (src.startsWith('blob:') || src.startsWith('data:')) {
                     fetch(src).then(r => r.blob()).then(b => {
                         const obj = URL.createObjectURL(b);
@@ -184,10 +257,17 @@
                         a.click();
                         setTimeout(() => { a.remove(); URL.revokeObjectURL(obj); }, 4000);
                         sendDl({kind:'ok',url:'',filename,video});
-                    }).catch(() => sendDl({kind:'stream',url:'',filename,video}));
+                    }).catch(() => sendDl({
+                        kind:'stream',
+                        url:'',
+                        filename,
+                        video,
+                        page_url: ctx.pageUrl,
+                        fallback_url: ctx.fallbackUrl
+                    }));
                     return;
                 }
-                sendDl({kind:'http',url:src,filename,video});
+                sendDl({kind:'http',url:src,filename,video,page_url:ctx.pageUrl,fallback_url:ctx.fallbackUrl});
                 return;
             } else if (op==='mini') {
                 if (el.disablePictureInPicture || !el.videoWidth || !fit(el)) {

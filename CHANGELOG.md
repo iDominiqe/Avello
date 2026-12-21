@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.1 · Feed post & HLS/DASH fallback for yt-dlp downloads
+
+- Fixed `Unsupported URL` when downloading videos directly from social feeds (e.g. Reddit `https://www.reddit.com/`): `src/media.js` now walks Shadow DOM hosts and post containers (`shreddit-player`, `shreddit-post`, `article`, `[data-testid="tweet"]`) to extract the specific post permalink, post title, embedded iframe URL, or HLS/DASH manifest (`.m3u8` / `.mpd`).
+- Added automatic fallback in `src/ytdlp.rs` so if `yt-dlp` reports `Unsupported URL` on the page URL, it automatically retries using the extracted HLS/DASH manifest URL.
+
 ## 2.3.0 · Built-in yt-dlp Integration for Streaming Video & Audio
 
 - Added `src/ytdlp.rs` to automatically handle MSE/HLS and streaming media (YouTube, Twitch, SoundCloud, etc.) when clicking the **Download** button in the Media panel or Mini player.

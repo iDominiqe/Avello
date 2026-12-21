@@ -1,4 +1,8 @@
-# Avello Native 2.1.0 · Windows x64
+# Avello Native 2.2.0 · Windows x64
+
+### Built-in Webpage Translator
+
+Click the **Translate** icon inside the address bar (next to the bookmark star), right-click anywhere on a webpage and choose **Translate page…**, or use **Tools → Translate page…** to translate web pages in-place across 12 languages (**Русский**, **English**, **Deutsch**, **Español**, **Français**, **Українська**, **Polski**, **Português**, **Italiano**, **Türkçe**, **日本語**, **中文**). Avello translates visible page text, attributes, and newly rendered SPA content in parallel via WinHTTP while preserving original nodes for instant **Show original** restoration without reloading.
 
 ### Multi-language UI (RU / EN / DE / ES / FR)
 

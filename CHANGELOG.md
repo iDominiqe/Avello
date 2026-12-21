@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0 · Built-in Webpage Translator
+
+- Added an address-bar **Translate** button (`src/paint/header.rs`, `src/chrome.rs`), a right-click website context menu entry (`src/menu/web.rs`), and a **Tools → Translate page…** entry (`src/actions.rs`).
+- Built an on-demand, zero-startup-overhead DOM translator (`src/translate.js`, `src/translate.rs`) that traverses visible text nodes, page title, and UI attributes (`placeholder`, `title`, `alt`, `aria-label`, button `value`), skipping `<code>`, `<pre>`, `<script>`, `<style>`, `<svg>`, editable fields, and `.notranslate` blocks.
+- Added parallel WinHTTP Google Translate batching with string deduplication, automatic bisect fallback for exact node alignment, progressive DOM application, `MutationObserver` support for dynamic pages, instant **Show original** restoration, and 12 target languages (`ru`, `en`, `de`, `es`, `fr`, `uk`, `pl`, `pt`, `it`, `tr`, `ja`, `zh-CN`).
+
 ## 2.1.0 · Multi-language localization (RU / EN / DE / ES / FR)
 
 - Added a 5-language localization system (`src/i18n.rs`, `src/i18n/dict.rs`) supporting **Русский**, **English**, **Deutsch**, **Español**, and **Français**.

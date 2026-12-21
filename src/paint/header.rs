@@ -122,6 +122,14 @@ impl Browser {
             A::Page(7),
             self.internal_page == 7 || self.shield.enabled(t),
         );
+        if t.web.is_some() && w >= 160 {
+            c.tool(
+                R(x + w - 60, y + 2, 28, 28),
+                "\u{f2b7}",
+                A::TranslateMenu,
+                t.translate.active,
+            );
+        }
         let marked = !t.url.is_empty() && self.marks.iter().any(|(_, s)| s == &t.url);
         c.tool(
             R(x + w - 31, y + 2, 28, 28),

@@ -29,6 +29,7 @@ mod suggest;
 mod themes;
 mod tools;
 mod transfer;
+mod translate;
 mod turbo;
 mod updater;
 mod web;
@@ -216,6 +217,9 @@ enum A {
     Mute(usize),
     Find(u8),
     TrimRam,
+    TranslateMenu,
+    Translate(u64),
+    TranslateOriginal(u64),
 }
 enum Event {
     FirstFrame(u64),
@@ -223,6 +227,20 @@ enum Event {
     PaneFocus(u64),
     Cleared(passwords::Kind, bool),
     VaultMessage(u64, String, passwords::PageMsg),
+    TranslateScan {
+        tab_id: u64,
+        job: u64,
+        kind: String,
+        target: String,
+        items: Vec<(u64, String)>,
+    },
+    TranslateBatch {
+        tab_id: u64,
+        job: u64,
+        source: Option<String>,
+        pairs: Vec<(u64, String)>,
+        ok: bool,
+    },
     PasswordSearch,
     FindQuery,
     FindResult(u64, u64, usize, usize),
@@ -380,6 +398,7 @@ struct Tab {
     muted: bool,
     icon: Option<web::Icon>,
     zoom: i32,
+    translate: translate::TabState,
 }
 impl Tab {
     fn blank(id: u64) -> Self {
@@ -408,6 +427,7 @@ impl Tab {
             muted: false,
             icon: None,
             zoom: 10,
+            translate: Default::default(),
         }
     }
 }
@@ -862,6 +882,9 @@ impl Browser {
         let page = self.tabs[index].page.clone();
         let media_key=format!("av-media:{}:",passwords::random_nonce());
         let nonce = passwords::random_nonce();
+        let tr_nonce = passwords::random_nonce();
+        self.tabs[index].translate.reset();
+        self.tabs[index].translate.nonce = tr_nonce.clone();
         self.passwords.set_nonce(id, nonce.clone());
         let init_js = format!(
             "{}\n{}",
@@ -951,6 +974,7 @@ impl Browser {
         web::attach(&view, h, id, self.download_threads.clone());
         media::attach(&view,h,id,media_key);
         passwords::attach_ipc(&view, h, id, nonce);
+        translate::attach_ipc(&view, h, id, tr_nonce);
         self.passwords.unavailable =
             passwords::configure(&view, false, self.prefs.forms).is_err();
         if self.passwords.unavailable {
@@ -1077,15 +1101,49 @@ impl Browser {
             Event::Full(id,enabled)=>{self.fullscreen_changed(id,enabled);return;}
             Event::ExitFull(id)=>{if self.full.as_ref().is_some_and(|s|s.id==id){self.exit_fullscreen(true);}return;}
             Event::TurboReady(id, blank) => { self.turbo_ready(id, blank); return; }
-            Event::WebMenu(id, request) => {
+            Event::WebMenu(id, mut request) => {
+                let active_tr = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == id && t.web.is_some())
+                    .map(|t| t.translate.active);
                 let visible = (self.current().id == id
                     || self.split.is_some_and(|pair| pair.has(id)))
-                    && self.tabs.iter().any(|t| t.id == id && t.web.is_some());
+                    && active_tr.is_some();
                 if visible {
                     self.clear_preview();
                     self.hide_popup();
-                    request.show(self.h);
+                    request.append_separator();
+                    if active_tr == Some(true) {
+                        request.append_action("Показать оригинал", A::TranslateOriginal(id));
+                        request.append_action("Перевести на другой язык…", A::Translate(id));
+                    } else {
+                        request.append_action("Перевести страницу…", A::Translate(id));
+                    }
+                    if let Some(a) = request.show(self.h) {
+                        self.act(a);
+                    }
                 }
+                return;
+            }
+            Event::TranslateScan {
+                tab_id,
+                job,
+                kind,
+                target,
+                items,
+            } => {
+                self.on_translate_scan(tab_id, job, kind, target, items);
+                return;
+            }
+            Event::TranslateBatch {
+                tab_id,
+                job,
+                source,
+                pairs,
+                ok,
+            } => {
+                self.on_translate_batch(tab_id, job, source, pairs, ok);
                 return;
             }
             Event::TurboDwell => { self.turbo_dwell(); return; }
@@ -1182,6 +1240,7 @@ impl Browser {
                 };
                 let t = &mut self.tabs[i];
                 t.busy = false;
+                t.translate.reset();
                 t.health = Default::default();
                 t.asleep = false;
                 t.pending = false;
@@ -1511,7 +1570,10 @@ impl Browser {
                     if let Event::Busy(_, busy) = e {
                         preconnect::record_first_busy(self.first.elapsed(), busy);
                         t.busy = busy;
-                        if busy { t.media=Default::default(); }
+                        if busy {
+                            t.media=Default::default();
+                            t.translate.reset();
+                        }
                         t.health.loading(busy);
                         if !busy { t.batch = batch::State::Idle; }
                         if busy {
@@ -1597,6 +1659,9 @@ impl Browser {
             A::AdjustPair(op)=>self.adjust_pair(op),
             A::PairMenu=>self.pair_menu(),
             A::CopyClean(j)=>self.copy_clean(j),
+            A::TranslateMenu => self.translate_menu_for(self.current().id),
+            A::Translate(id) => self.translate_menu_for(id),
+            A::TranslateOriginal(id) => self.restore_translate(id),
             A::Menu(tab) => self.menu(tab),
             A::Download(j, op) => self.download_action(j, op),
             A::DownloadMenu(j) => self.download_menu(j),

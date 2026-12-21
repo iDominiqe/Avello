@@ -17,7 +17,7 @@ impl Toolbar {
         let width = (tools - left - 10).max(120);
         Self {
             bar: R(left, 41, width, 32),
-            edit: R(left + 36, 48, width - 72, 19),
+            edit: R(left + 36, 48, (width - 102).max(40), 19),
             step,
             tools,
         }

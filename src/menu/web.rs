@@ -19,19 +19,31 @@ impl Drop for WebMenu {
 }
 
 impl WebMenu {
-    pub fn show(mut self, owner: HWND) {
+    pub fn append_separator(&mut self) {
+        if self.list.last().is_some_and(|r| !r.title.is_empty() || r.action != A::None) {
+            self.list.push(Row::new("", A::None));
+        }
+    }
+
+    pub fn append_action(&mut self, label: &str, action: A) {
+        self.list.push(Row::new(label, action));
+    }
+
+    pub fn show(mut self, owner: HWND) -> Option<A> {
         unsafe {
             if GetForegroundWindow() != owner {
-                return;
+                return None;
             }
             match present(owner, &mut self.list, self.anchor) {
                 Some(A::Item(command)) => {
                     let _ = self.args.SetSelectedCommandId(command as i32);
+                    None
                 }
                 None => {
                     let _ = self.args.SetHandled(false);
+                    None
                 }
-                _ => {}
+                Some(other) => Some(other),
             }
         }
     }

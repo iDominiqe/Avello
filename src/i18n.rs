@@ -239,6 +239,27 @@ fn tr_dynamic<'a>(s: &'a str) -> Option<Cow<'a, str>> {
             p(["Профиль", "Profile", "Profil", "Perfil", "Profil"])
         )));
     }
+    if let Some(v) = s.strip_prefix("Перевод · ") {
+        let rest = tr(v);
+        return Some(Cow::Owned(format!(
+            "{} · {rest}",
+            p(["Перевод", "Translating", "Übersetzung", "Traduciendo", "Traduction"])
+        )));
+    }
+    if let Some(inner) = s.strip_prefix("Перевести (").and_then(|r| r.strip_suffix(')')) {
+        let rest = tr(inner);
+        return Some(Cow::Owned(format!(
+            "{} ({rest})",
+            p(["Перевести", "Translate", "Übersetzen", "Traducir", "Traduire"])
+        )));
+    }
+    if let Some(v) = s.strip_prefix("Переведено · ") {
+        let rest = tr(v);
+        return Some(Cow::Owned(format!(
+            "{} · {rest}",
+            p(["Переведено", "Translated", "Übersetzt", "Traducido", "Traduit"])
+        )));
+    }
     if let Some(v) = s.strip_prefix("Профиль создан: ") {
         return Some(Cow::Owned(format!(
             "{}: {v}",
@@ -425,9 +446,14 @@ mod tests {
                 "Галерея тем",
                 "Редактор тем",
                 "Язык интерфейса",
+                "Перевести страницу…",
+                "Показать оригинал",
             ] {
                 assert_ne!(tr(key), key, "missing translation for {key} in {lang:?}");
             }
+            assert!(!tr("Перевести (Русский)").contains("Перевести"));
+            assert!(!tr("Перевод · Китайский").contains("Перевод"));
+            assert!(!tr("Переведено · Українська").contains("Переведено"));
             let menu = tr("✓  Закрыть вкладку\tCtrl+W");
             assert!(menu.starts_with("✓  ") && menu.ends_with("\tCtrl+W"));
             assert!(!format_date(1, 21, 12, false).contains("Понедельник"));

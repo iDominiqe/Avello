@@ -536,4 +536,15 @@ pub(super) const ENTRIES: &[(&str, [&str; 4])] = &[
     ("Откройте сайт в активной вкладке", ["Open a website in the active tab", "Website im aktiven Tab öffnen", "Abre un sitio en la pestaña activa", "Ouvrez un site dans l'onglet actif"]),
     ("Откройте два сайта в разных вкладках", ["Open two websites in different tabs", "Zwei Websites in verschiedenen Tabs öffnen", "Abre dos sitios en pestañas distintas", "Ouvrez deux sites dans des onglets différents"]),
     ("Сначала откройте сайт", ["Open a website first", "Öffnen Sie zuerst eine Website", "Abre primero un sitio web", "Ouvrez d'abord un site web"]),
+
+    // Page translator
+    ("Перевести страницу…", ["Translate page…", "Seite übersetzen…", "Traducir página…", "Traduire la page…"]),
+    ("Перевести на другой язык…", ["Translate to another language…", "In andere Sprache übersetzen…", "Traducir a otro idioma…", "Traduire dans une autre langue…"]),
+    ("Показать оригинал", ["Show original", "Original anzeigen", "Mostrar original", "Afficher l'original"]),
+    ("Показан оригинал", ["Original restored", "Original wiederhergestellt", "Original restaurado", "Original restauré"]),
+    ("Текст для перевода не найден", ["No translatable text found", "Kein übersetzbarer Text gefunden", "No se encontró texto traducible", "Aucun texte à traduire"]),
+    ("Не удалось перевести страницу", ["Failed to translate page", "Seite konnte nicht übersetzt werden", "No se pudo traducir la página", "Impossible de traduire la page"]),
+    ("Русский", ["Russian", "Russisch", "Ruso", "Russe"]),
+    ("Українська", ["Ukrainian", "Ukrainisch", "Ucraniano", "Ukrainien"]),
+    ("Китайский", ["Chinese", "Chinesisch", "Chino", "Chinois"]),
 ];

@@ -155,6 +155,7 @@ pub(crate) fn menu_glyph(a:A,title:&str)->char{
             1=>'\u{f02e}',2=>'\u{f1da}',3=>'\u{f24d}',4=>'\u{f019}',5=>'\u{f013}',6=>'\u{f201}',
             7=>'\u{f3ed}',8=>'\u{f084}',9=>'\u{f12e}',10=>'\u{f007}',_=>'\u{f021}'},
         A::MoreTools=>'\u{f7d9}',A::Find(_)=>'\u{f002}',A::Quit=>'\u{f011}',A::Split(_)=>'\u{f0db}',
+        A::TranslateMenu|A::Translate(_)|A::TranslateOriginal(_)=>'\u{f1ab}',
         A::AdjustPair(_)=>'\u{f362}',A::CopyClean(_)=>'\u{f0c1}',A::Zoom(1)=>'\u{f00e}',A::Zoom(0)=>'\u{f010}',
         A::Zoom(_)=>'\u{f068}',A::DevTools=>'\u{f188}',A::ViewSource=>'\u{f121}',A::Pin(_)=>'\u{f08d}',
         A::Close(_)=>'\u{f00d}',A::Mute(_)=>'\u{f028}',A::Duplicate(_)=>'\u{f0c5}',A::Release(..)=>'\u{f186}',

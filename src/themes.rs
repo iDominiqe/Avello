@@ -5,7 +5,7 @@ mod style;
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path, sync::mpsc};
-pub use style::{Applied, Layout, Style};
+pub use style::{Applied, Backdrop, Layout, Shape, Style};
 // Stable profile value used by installed theme packages since 1.6.
 pub const IMPORTED: usize = 7;
 pub type Job = mpsc::Receiver<Result<Bundle, String>>;

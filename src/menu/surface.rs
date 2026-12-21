@@ -133,6 +133,12 @@ impl<'a> Frame<'a> {
         let position = origin.place(work, size.cx, size.cy);
         let (bitmap, dc, bits) = paint::BackBuffer::menu_surface(size.cx, size.cy)?;
         let c = design::edit_palette();
+        let menu_rad = match design::shape() {
+            crate::themes::Shape::Pill => p(design::menu_radius().max(16)),
+            crate::themes::Shape::Sharp => p(4),
+            crate::themes::Shape::Chamfer => p(design::menu_radius().clamp(6, 12)),
+            crate::themes::Shape::Rounded => p(design::menu_radius()),
+        };
         let mut frame = Self {
             rows,
             lines,
@@ -145,7 +151,7 @@ impl<'a> Frame<'a> {
             size,
             face: mix(c.base, c.field, 0.58),
             c,
-            radius: p(design::menu_radius()),
+            radius: menu_rad,
             _bitmap: bitmap,
             dc,
             bits,
@@ -161,19 +167,27 @@ impl<'a> Frame<'a> {
         let w = self.size.cx;
         let h = self.size.cy;
         let pixels = std::slice::from_raw_parts_mut(self.bits, (w * h) as usize);
+        let chamfer = design::shape() == crate::themes::Shape::Chamfer
+            || design::menu_layout() == crate::themes::Layout::Arcade;
+        let glow_norm = f32::from(design::glow()) / 100.;
         let edge = match design::menu_layout() {
-            crate::themes::Layout::Arcade => mix(self.face, self.c.accent, 0.56),
-            crate::themes::Layout::Sakura => mix(self.face, self.c.accent, 0.36),
-            crate::themes::Layout::Glass => mix(self.face, self.c.accent, 0.28),
-            crate::themes::Layout::Classic => mix(self.face, self.c.dim, 0.32),
+            crate::themes::Layout::Arcade => mix(self.face, self.c.accent, 0.42 + glow_norm * 0.36),
+            crate::themes::Layout::Sakura => mix(self.face, self.c.accent, 0.28 + glow_norm * 0.26),
+            crate::themes::Layout::Glass => mix(self.face, self.c.accent, 0.22 + glow_norm * 0.28),
+            crate::themes::Layout::Classic => mix(self.face, if glow_norm >= 0.35 { self.c.accent } else { self.c.dim }, 0.24 + glow_norm * 0.28),
         };
         let r = self.radius as f32;
         for y in 0..h {
             let dy = (pad + self.radius - y.min(h - 1 - y)) as f32 - 0.5;
             for x in 0..w {
                 let dx = (pad + self.radius - x.min(w - 1 - x)) as f32 - 0.5;
-                let d = if dx > 0. && dy > 0. {
+                let corner = if chamfer {
+                    (dx + dy) * std::f32::consts::FRAC_1_SQRT_2
+                } else {
                     (dx * dx + dy * dy).sqrt()
+                };
+                let d = if dx > 0. && dy > 0. {
+                    corner
                 } else {
                     dx.max(dy)
                 } - r;
@@ -391,10 +405,18 @@ impl<'a> Frame<'a> {
             0.
         };
         let face = mix(bg, accent, tint);
-        let rad = (self.radius - p(4)).max(0).min((h - p(2)) / 2);
+        let rad = match design::shape() {
+            crate::themes::Shape::Pill => (h - p(2)) / 2,
+            crate::themes::Shape::Sharp => p(3),
+            _ => (self.radius - p(4)).max(0).min((h - p(2)) / 2),
+        };
         if active || row.checked {
             self.fill(R(x, y + p(1), w, h - p(2)), rad, face);
-            if active && layout == crate::themes::Layout::Arcade {
+            if active
+                && (layout == crate::themes::Layout::Arcade
+                    || design::shape() == crate::themes::Shape::Chamfer
+                    || design::glow() >= 45)
+            {
                 self.fill(R(x + p(2), y + p(5), p(3).max(2), (h - p(10)).max(4)), p(2), accent);
             }
         }

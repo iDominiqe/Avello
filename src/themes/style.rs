@@ -10,6 +10,25 @@ pub enum Layout {
     Sakura,
 }
 
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Shape {
+    #[default]
+    Rounded,
+    Pill,
+    Chamfer,
+    Sharp,
+}
+
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Backdrop {
+    #[default]
+    Solid,
+    Aurora,
+    Mesh,
+}
+
 #[derive(Default, Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Typeface {
@@ -44,6 +63,12 @@ pub struct Style {
     // Optional for local Studio themes. Omit when unset to preserve package IDs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glass_opacity: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<Shape>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<Backdrop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -131,6 +156,30 @@ impl Swatches {
 }
 
 impl Style {
+    pub fn effective_shape(self) -> Shape {
+        self.shape.unwrap_or(match self.layout {
+            Layout::Arcade => Shape::Chamfer,
+            Layout::Glass => Shape::Pill,
+            Layout::Classic | Layout::Sakura => Shape::Rounded,
+        })
+    }
+
+    pub fn effective_backdrop(self) -> Backdrop {
+        self.backdrop.unwrap_or(match self.layout {
+            Layout::Classic => Backdrop::Solid,
+            Layout::Glass | Layout::Sakura => Backdrop::Aurora,
+            Layout::Arcade => Backdrop::Mesh,
+        })
+    }
+
+    pub fn effective_glow(self) -> u8 {
+        self.glow.map(|v| v.min(100)).unwrap_or(match self.layout {
+            Layout::Arcade => 75,
+            Layout::Glass | Layout::Sakura => 40,
+            Layout::Classic => 15,
+        })
+    }
+
     pub(super) fn from_prefs(p: &Prefs) -> Self {
         let c = design::colors(p);
         let fallback_layout = if design::cyber(p) {
@@ -163,6 +212,9 @@ impl Style {
                 accent: c.accent,
             },
             glass_opacity: p.glass.then_some(84),
+            shape: None,
+            backdrop: None,
+            glow: None,
         });
         if p.appearance.font != 0 {
             s.font = fallback_font;
@@ -180,6 +232,7 @@ impl Style {
         self.radius <= 28
             && self.depth <= 24
             && self.glass_opacity.is_none_or(|v| (65..=100).contains(&v))
+            && self.glow.is_none_or(|v| v <= 100)
             && (420..=740).contains(&self.search_width)
             && (54..=94).contains(&self.clock_size)
             && [c.window, c.field, c.text, c.secondary, c.hover, c.accent]
@@ -381,5 +434,28 @@ mod tests {
                 assert!(s.valid(light));
             }
         }
+    }
+
+    #[test]
+    fn shape_backdrop_and_glow_preserve_legacy_ids_and_validate() {
+        let base = vision();
+        let val = serde_json::to_value(&base).unwrap();
+        assert!(val["style"].get("shape").is_none());
+        assert!(val["style"].get("backdrop").is_none());
+        assert!(val["style"].get("glow").is_none());
+
+        let mut custom = val;
+        custom["style"]["shape"] = serde_json::json!("chamfer");
+        custom["style"]["backdrop"] = serde_json::json!("mesh");
+        custom["style"]["glow"] = serde_json::json!(85);
+        let parsed = parse(&serde_json::to_vec(&custom).unwrap()).unwrap();
+        let st = parsed.style.unwrap();
+        assert_eq!(st.effective_shape(), Shape::Chamfer);
+        assert_eq!(st.effective_backdrop(), Backdrop::Mesh);
+        assert_eq!(st.effective_glow(), 85);
+
+        let mut bad = custom;
+        bad["style"]["glow"] = serde_json::json!(101);
+        assert!(parse(&serde_json::to_vec(&bad).unwrap()).is_err());
     }
 }

@@ -90,9 +90,15 @@ thread_local! {
  static PALETTE:Cell<Colors>=Cell::new(colors(&Prefs::default()));
  static MENU_MOTION:Cell<bool>=const{Cell::new(true)};
  static MENU_LAYOUT:Cell<themes::Layout>=const{Cell::new(themes::Layout::Classic)};
+ static UI_SHAPE:Cell<themes::Shape>=const{Cell::new(themes::Shape::Rounded)};
+ static UI_BACKDROP:Cell<themes::Backdrop>=const{Cell::new(themes::Backdrop::Solid)};
+ static UI_GLOW:Cell<u8>=const{Cell::new(15)};
 }
 pub fn style()->Option<themes::Style>{STYLE.with(Cell::get)}
 pub fn menu_layout()->themes::Layout{MENU_LAYOUT.with(Cell::get)}
+pub fn shape()->themes::Shape{UI_SHAPE.with(Cell::get)}
+pub fn backdrop()->themes::Backdrop{UI_BACKDROP.with(Cell::get)}
+pub fn glow()->u8{UI_GLOW.with(Cell::get)}
 pub fn family()->&'static str{FONT.with(Cell::get)}
 pub fn radius()->u8{RADIUS.with(Cell::get)}
 pub fn set_theme(p: &Prefs) {
@@ -101,7 +107,7 @@ pub fn set_theme(p: &Prefs) {
     RADIUS.with(|v|v.set(p.appearance.radius));
     MENU_DENSITY.with(|v|v.set(p.appearance.density));
     STYLE.with(|v|v.set(p.skin()));
-    MENU_LAYOUT.with(|v|v.set(if let Some(s) = p.skin() {
+    let layout = if let Some(s) = p.skin() {
         s.layout
     } else if matches!(p.palette, 6 | 7) {
         themes::Layout::Arcade
@@ -111,7 +117,38 @@ pub fn set_theme(p: &Prefs) {
         themes::Layout::Glass
     } else {
         themes::Layout::Classic
-    }));
+    };
+    MENU_LAYOUT.with(|v| v.set(layout));
+    UI_SHAPE.with(|v| v.set(p.skin().map_or_else(
+        || if matches!(p.palette, 6 | 7) {
+            themes::Shape::Chamfer
+        } else if p.glass {
+            themes::Shape::Pill
+        } else {
+            themes::Shape::Rounded
+        },
+        |s| s.effective_shape(),
+    )));
+    UI_BACKDROP.with(|v| v.set(p.skin().map_or_else(
+        || if matches!(p.palette, 6 | 7) {
+            themes::Backdrop::Mesh
+        } else if p.glass || p.palette == ROOM {
+            themes::Backdrop::Aurora
+        } else {
+            themes::Backdrop::Solid
+        },
+        |s| s.effective_backdrop(),
+    )));
+    UI_GLOW.with(|v| v.set(p.skin().map_or_else(
+        || if matches!(p.palette, 6 | 7) {
+            65
+        } else if p.glass || p.palette == ROOM {
+            35
+        } else {
+            15
+        },
+        |s| s.effective_glow(),
+    )));
     MENU_MOTION.with(|v|v.set(p.motion));
     PALETTE.with(|v| v.set(colors(p)))
 }

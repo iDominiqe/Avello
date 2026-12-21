@@ -207,8 +207,12 @@ impl Canvas {
             SetDCBrushColor(self.dc, rgb(col));
             let rr = self.rect(r);
             let d = self.p(self.surface_radius(r,rad) * 2);
-            if self.cyber && rad>=5 && r.2>=26 && r.3>=20 && r.2>r.3 {
-                let cut=self.p(rad.min(9)).max(1);
+            let chamfer = self.cyber || design::shape() == themes::Shape::Chamfer;
+            if chamfer && rad >= 3 && r.2 >= 20 && r.3 >= 16 && r.2 >= r.3 {
+                let cut = self
+                    .p(rad.clamp(4, 10))
+                    .min((rr.bottom - rr.top) / 3)
+                    .max(2);
                 let (x,y,u,v)=(rr.left,rr.top,rr.right,rr.bottom);
                 let pts=[(x+cut,y),(u,y),(u,v-cut),(u-cut,v),(x,v),(x,y+cut)].map(|(x,y)|POINT{x,y});
                 let old=SelectObject(self.dc,b);
@@ -1601,11 +1605,17 @@ impl Browser {
         let opacity = self.prefs.skin().and_then(|s|s.glass_opacity)
             .map_or(208, |v| (u16::from(v)*255/100) as u8);
         let edge = mix(field, c.accent, 0.32);
+        let backdrop = design::backdrop();
         if plain {
-            c.fill(self.geometry().page,0,if light && self.prefs.skin().is_none(){0xffffff}else{c.base});
+            if backdrop == themes::Backdrop::Solid {
+                c.fill(self.geometry().page,0,if light && self.prefs.skin().is_none(){0xffffff}else{c.base});
+            } else {
+                c.studio_backdrop(x, y, width, height, dirty, field, backdrop, design::glow());
+            }
         } else {
             c.wallpaper(x, y, width, height, dirty, &self.scene, cyber);
         }
+        let plain = plain && backdrop == themes::Backdrop::Solid;
         if cyber {
             self.cyber_home(c);
             RestoreDC(c.dc,clip);
@@ -1653,7 +1663,12 @@ impl Browser {
                 c.room_search(search, self.home_input);
             } else {
                 let hot = c.hover == A::HomeSearch;
-                let radius = if glass { 20 } else { 24 };
+                let radius = match design::shape() {
+                    themes::Shape::Pill => 29,
+                    themes::Shape::Sharp => 4,
+                    _ if glass => 20,
+                    _ => 24,
+                };
                 if self.prefs.appearance.strong_focus && self.home_input {
                     c.fill(R(search.0-2, search.1-2, search.2+4, search.3+4), radius+2, c.accent);
                 }
@@ -1717,7 +1732,20 @@ impl Browser {
                 else if glass {
                     c.lens(R(xx-26,yy-2,52,52),fill,if hover || favicon.is_some(){opacity.max(244)}else{opacity},12,hover);
                 } else {
-                    c.card(R(xx-24,yy,48,48),16,fill,if hover{c.accent}else{edge});
+                    let tile_rad = match design::shape() {
+                        themes::Shape::Pill => 24,
+                        themes::Shape::Sharp => 4,
+                        themes::Shape::Chamfer => 9,
+                        _ => 16,
+                    };
+                    let tile_rim = if hover {
+                        c.accent
+                    } else if design::glow() >= 45 {
+                        mix(edge, c.accent, 0.30)
+                    } else {
+                        edge
+                    };
+                    c.card(R(xx-24,yy,48,48),tile_rad,fill,tile_rim);
                 }
                 if let Some(icon)=favicon{
                     DrawIconEx(c.dc,c.p(xx-13),c.p(yy+11),icon.0,c.p(26),c.p(26),0,null_mut(),DI_NORMAL);

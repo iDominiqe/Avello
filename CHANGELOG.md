@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.0 · Studio Visuals: UI Shapes, Glow & Atmospheric Gradients
+
+- Extended Studio `Style` tokens (`src/themes/style.rs`) with backward-compatible optional `shape` (`Rounded`, `Pill`, `Chamfer`, `Sharp`), `backdrop` (`Solid`, `Aurora`, `Mesh`), and `glow` (`0..=100`).
+- Added cached 320×180 GPU/DIB gradient backdrops (`Aurora` and `Mesh`) on the New Tab page (`src/paint/skin.rs`, `src/paint.rs`) so themes without custom image wallpapers still render rich atmospheric backgrounds.
+- Applied custom `Shape` silhouettes and accent `glow` across tabs, active tab indicator stripes, address bar, toolbar buttons (`src/paint/header.rs`), Start Page search/shortcuts, and layered popup menus including anti-aliased 45° chamfered corners (`src/menu/surface.rs`).
+- Upgraded the interactive Theme Editor (`src/themes/editor.rs`) with **Shape**, **Backdrop**, **Accent Glow** controls, DPI/screen-aware adaptive scaling, a larger live preview, and **6 one-click designer presets** (`Cyber`, `Sakura`, `Aurora`, `Sunset`, `Emerald`, `Nordic`).
+
 ## 2.3.1 · Feed post & HLS/DASH fallback for yt-dlp downloads
 
 - Fixed `Unsupported URL` when downloading videos directly from social feeds (e.g. Reddit `https://www.reddit.com/`): `src/media.js` now walks Shadow DOM hosts and post containers (`shreddit-player`, `shreddit-post`, `article`, `[data-testid="tweet"]`) to extract the specific post permalink, post title, embedded iframe URL, or HLS/DASH manifest (`.m3u8` / `.mpd`).

@@ -9,8 +9,8 @@ impl Canvas {
             return;
         }
         let radius = self.p(self.surface_radius(r, rad));
-        // Keep the deliberately angular geometry of Arcade packages.
-        if !self.cyber
+        let chamfer = self.cyber || design::shape() == themes::Shape::Chamfer;
+        if !chamfer
             && unsafe {
                 self.panel_layer(self.rect(r), fill, 255, radius, rim, (amount * 255.) as u8)
             }
@@ -99,15 +99,22 @@ impl Browser {
         } else {
             self.motion.focus_level(focused)
         };
-        let radius = 12;
+        let radius = match design::shape() {
+            themes::Shape::Pill => 16,
+            themes::Shape::Sharp => 3,
+            _ => 12,
+        };
+        let glow_norm = f32::from(design::glow()) / 100.;
         if focus > 0. {
             let strong = self.prefs.appearance.strong_focus;
             let outer = R(x - 2, y - 2, w + 4, h + 4);
-            let strength = if strong { 1. } else { 0.24 };
+            let strength = if strong { 1. } else { (0.24 + glow_norm * 0.28).min(0.6) };
             c.surface(outer, radius + 2, c.accent, c.accent, focus * strength);
         }
         let idle = if self.prefs.room() {
             0xdb86c1
+        } else if design::glow() >= 55 {
+            mix(field, c.accent, 0.34)
         } else {
             mix(field, c.dim, 0.24)
         };
@@ -295,13 +302,26 @@ impl Browser {
         let over = matches!(c.hover,A::Select(j)|A::Close(j)|A::Mute(j) if j==i);
         c.hit(tab, A::Select(i));
         if active {
-            let fill = mix(field, c.accent, 0.065);
-            let edge = mix(field, c.accent, 0.36);
+            let glow_norm = f32::from(design::glow()) / 100.;
+            let fill = mix(field, c.accent, 0.065 + glow_norm * 0.04);
+            let edge = mix(field, c.accent, 0.30 + glow_norm * 0.45);
             if self.prefs.room() {
                 c.fill(R(x + 2, 6, w, 30), 5, 0x90ddec);
                 c.card(tab, 5, field, 0xdb79bb);
             } else {
                 c.surface(tab, 10, fill, edge, 1.);
+                if design::glow() >= 25 && w >= 40 {
+                    let stripe_y = if c.cyber || design::shape() == themes::Shape::Chamfer {
+                        5
+                    } else {
+                        31
+                    };
+                    c.fill(
+                        R(x + 12, stripe_y, (w - 24).max(8), 2),
+                        1,
+                        mix(field, c.accent, 0.55 + glow_norm * 0.45),
+                    );
+                }
             }
         } else if over {
             c.surface(tab, 10, c.surf, c.surf, c.hover_t);

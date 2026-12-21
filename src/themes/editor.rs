@@ -1,20 +1,139 @@
 //! Interactive Studio theme editor with live preview, color picker, and package export.
 use super::*;
 use super::preview::snapshots;
-use super::style::{contrast_ratio, Layout, Style, Swatches, Typeface};
+use super::style::{contrast_ratio, Backdrop, Layout, Shape, Style, Swatches, Typeface};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     ChooseColorW, CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW,
 };
 
 const EDIT_NAME_ID: usize = 1001;
 const LOG_W: i32 = 960;
-const LOG_H: i32 = 656;
+const LOG_H: i32 = 752;
+
+struct Preset {
+    label: &'static str,
+    light: bool,
+    layout: Layout,
+    shape: Shape,
+    backdrop: Backdrop,
+    glow: u8,
+    radius: u8,
+    colors: Swatches,
+}
+
+const PRESETS: [Preset; 6] = [
+    Preset {
+        label: "Кибер",
+        light: false,
+        layout: Layout::Arcade,
+        shape: Shape::Chamfer,
+        backdrop: Backdrop::Mesh,
+        glow: 80,
+        radius: 10,
+        colors: Swatches {
+            window: 0x080b14,
+            field: 0x12182b,
+            text: 0xeef6ff,
+            secondary: 0x91a7cc,
+            hover: 0x1d2945,
+            accent: 0x2ee6d6,
+        },
+    },
+    Preset {
+        label: "Сакура",
+        light: true,
+        layout: Layout::Sakura,
+        shape: Shape::Pill,
+        backdrop: Backdrop::Aurora,
+        glow: 45,
+        radius: 22,
+        colors: Swatches {
+            window: 0xfef4f8,
+            field: 0xffffff,
+            text: 0x2f1829,
+            secondary: 0x7c5472,
+            hover: 0xfce3ee,
+            accent: 0xd9428c,
+        },
+    },
+    Preset {
+        label: "Аврора",
+        light: false,
+        layout: Layout::Glass,
+        shape: Shape::Pill,
+        backdrop: Backdrop::Aurora,
+        glow: 55,
+        radius: 20,
+        colors: Swatches {
+            window: 0x0e1320,
+            field: 0x182136,
+            text: 0xf0f6ff,
+            secondary: 0x9cb1d4,
+            hover: 0x23314f,
+            accent: 0x52d1ff,
+        },
+    },
+    Preset {
+        label: "Закат",
+        light: false,
+        layout: Layout::Glass,
+        shape: Shape::Rounded,
+        backdrop: Backdrop::Mesh,
+        glow: 60,
+        radius: 16,
+        colors: Swatches {
+            window: 0x16101c,
+            field: 0x241a2e,
+            text: 0xf9f1f7,
+            secondary: 0xb9a2c9,
+            hover: 0x342442,
+            accent: 0xff7a59,
+        },
+    },
+    Preset {
+        label: "Изумруд",
+        light: false,
+        layout: Layout::Classic,
+        shape: Shape::Rounded,
+        backdrop: Backdrop::Aurora,
+        glow: 50,
+        radius: 14,
+        colors: Swatches {
+            window: 0x0a1612,
+            field: 0x132620,
+            text: 0xebf8f3,
+            secondary: 0x92baa9,
+            hover: 0x1c382f,
+            accent: 0x2ceaa3,
+        },
+    },
+    Preset {
+        label: "Нордик",
+        light: true,
+        layout: Layout::Glass,
+        shape: Shape::Pill,
+        backdrop: Backdrop::Aurora,
+        glow: 30,
+        radius: 18,
+        colors: Swatches {
+            window: 0xeff4fa,
+            field: 0xffffff,
+            text: 0x141d31,
+            secondary: 0x4b5f7a,
+            hover: 0xdbe5f4,
+            accent: 0x2d6cdf,
+        },
+    },
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hit {
     None,
     Base(bool),
     LayoutBtn(usize),
+    ShapeBtn(usize),
+    BackdropBtn(usize),
+    PresetBtn(usize),
     FontBtn(usize),
     Swatch(usize),
     AutoContrast,
@@ -193,7 +312,7 @@ impl<'a> EditorState<'a> {
     }
 
     fn preview_dims(&self) -> (i32, i32) {
-        (self.px(526).max(64), self.px(368).max(48))
+        (self.px(526).max(64), self.px(420).max(48))
     }
 
     unsafe fn rebuild_preview(&mut self) {
@@ -341,15 +460,15 @@ impl<'a> EditorState<'a> {
         if fs::write(&dest, json).is_ok() {
             let _ = MessageBoxW(
                 h,
-                wide("Тема успешно экспортирована в файл .json.").as_ptr(),
-                wide("Экспорт темы").as_ptr(),
+                i18n::wide_tr("Тема успешно экспортирована в файл .json.").as_ptr(),
+                i18n::wide_tr("Экспорт темы").as_ptr(),
                 MB_OK | MB_ICONINFORMATION,
             );
         } else {
             let _ = MessageBoxW(
                 h,
-                wide("Не удалось записать файл темы.").as_ptr(),
-                wide("Экспорт темы").as_ptr(),
+                i18n::wide_tr("Не удалось записать файл темы.").as_ptr(),
+                i18n::wide_tr("Экспорт темы").as_ptr(),
                 MB_OK | MB_ICONWARNING,
             );
         }
@@ -373,6 +492,30 @@ impl<'a> EditorState<'a> {
                     self.draft.style.glass_opacity = Some(84);
                 }
                 self.rebuild_preview();
+            }
+            Hit::ShapeBtn(i) => {
+                let shape = [Shape::Rounded, Shape::Pill, Shape::Chamfer, Shape::Sharp][i];
+                self.draft.style.shape = Some(shape);
+                self.rebuild_preview();
+            }
+            Hit::BackdropBtn(i) => {
+                let bd = [Backdrop::Solid, Backdrop::Aurora, Backdrop::Mesh][i];
+                self.draft.style.backdrop = Some(bd);
+                self.rebuild_preview();
+            }
+            Hit::PresetBtn(i) => {
+                if let Some(p) = PRESETS.get(i) {
+                    self.draft.light = p.light;
+                    self.draft.style.layout = p.layout;
+                    self.draft.style.shape = Some(p.shape);
+                    self.draft.style.backdrop = Some(p.backdrop);
+                    self.draft.style.glow = Some(p.glow);
+                    self.draft.style.radius = p.radius;
+                    self.draft.style.colors = p.colors;
+                    self.draft.style.colors.ensure_contrast(p.light);
+                    self.draft.style.glass_opacity = (p.layout == Layout::Glass).then_some(84);
+                    self.rebuild_preview();
+                }
             }
             Hit::FontBtn(i) => {
                 self.draft.style.font = [Typeface::System, Typeface::Rounded, Typeface::Mono][i];
@@ -398,16 +541,21 @@ impl<'a> EditorState<'a> {
                         self.draft.style.radius = v;
                     }
                     1 => {
+                        let cur = i32::from(self.draft.style.effective_glow());
+                        let v = (cur + delta * 15).clamp(0, 100) as u8;
+                        self.draft.style.glow = Some(v);
+                    }
+                    2 => {
                         let v =
                             (i32::from(self.draft.style.clock_size) + delta * 4).clamp(54, 94) as u8;
                         self.draft.style.clock_size = v;
                     }
-                    2 => {
+                    3 => {
                         let v = (i32::from(self.draft.style.search_width) + delta * 20)
                             .clamp(420, 740) as u16;
                         self.draft.style.search_width = v;
                     }
-                    3 => {
+                    4 => {
                         self.draft.style.glass_opacity = match self.draft.style.glass_opacity {
                             None if delta > 0 => Some(65),
                             None => None,
@@ -539,43 +687,85 @@ impl<'a> EditorState<'a> {
 
         let old_font = SelectObject(dc, self.font);
         rect_fill(0, 0, LOG_W, LOG_H, 0, bg);
-        rect_card(14, 14, 384, 586, 12, card, edge);
+        rect_card(14, 14, 384, 678, 12, card, edge);
         draw_text(28, 25, 76, 28, "Название", dim, false);
         rect_card(108, 24, 276, 30, 8, bg, landscape::mix(edge, accent, 0.3));
 
         // Base mode
-        draw_text(28, 66, 76, 28, "База", dim, false);
-        pill_btn(&mut hits, 108, 66, 134, 28, "Тёмная", Hit::Base(false), !self.draft.light, false);
-        pill_btn(&mut hits, 248, 66, 136, 28, "Светлая", Hit::Base(true), self.draft.light, false);
+        draw_text(28, 62, 76, 26, "База", dim, false);
+        pill_btn(&mut hits, 108, 62, 134, 26, "Тёмная", Hit::Base(false), !self.draft.light, false);
+        pill_btn(&mut hits, 248, 62, 136, 26, "Светлая", Hit::Base(true), self.draft.light, false);
 
         // Layout
-        draw_text(28, 102, 76, 28, "Макет", dim, false);
+        draw_text(28, 94, 76, 26, "Макет", dim, false);
         for (i, label) in ["Классика", "Стекло", "Неон", "Сакура"].into_iter().enumerate() {
             let active = matches!(
                 (i, self.draft.style.layout),
                 (0, Layout::Classic) | (1, Layout::Glass) | (2, Layout::Arcade) | (3, Layout::Sakura)
             );
-            pill_btn(&mut hits, 108 + i as i32 * 70, 102, 66, 28, label, Hit::LayoutBtn(i), active, false);
+            pill_btn(&mut hits, 108 + i as i32 * 70, 94, 66, 26, label, Hit::LayoutBtn(i), active, false);
+        }
+
+        // Shape
+        draw_text(28, 126, 76, 26, "Форма", dim, false);
+        let cur_shape = self.draft.style.effective_shape();
+        for (i, label) in ["Скругл.", "Капсула", "Скос", "Чёткая"].into_iter().enumerate() {
+            let active = matches!(
+                (i, cur_shape),
+                (0, Shape::Rounded) | (1, Shape::Pill) | (2, Shape::Chamfer) | (3, Shape::Sharp)
+            );
+            pill_btn(&mut hits, 108 + i as i32 * 70, 126, 66, 26, label, Hit::ShapeBtn(i), active, false);
+        }
+
+        // Backdrop gradient
+        draw_text(28, 158, 76, 26, "Градиент", dim, false);
+        let cur_backdrop = self.draft.style.effective_backdrop();
+        for (i, label) in ["Сплошной", "Аврора", "Неон"].into_iter().enumerate() {
+            let active = matches!(
+                (i, cur_backdrop),
+                (0, Backdrop::Solid) | (1, Backdrop::Aurora) | (2, Backdrop::Mesh)
+            );
+            pill_btn(&mut hits, 108 + i as i32 * 93, 158, 89, 26, label, Hit::BackdropBtn(i), active, false);
         }
 
         // Font
-        draw_text(28, 138, 76, 28, "Шрифт", dim, false);
+        draw_text(28, 190, 76, 26, "Шрифт", dim, false);
         for (i, label) in ["System", "Rounded", "Mono"].into_iter().enumerate() {
             let active = matches!(
                 (i, self.draft.style.font),
                 (0, Typeface::System) | (1, Typeface::Rounded) | (2, Typeface::Mono)
             );
-            pill_btn(&mut hits, 108 + i as i32 * 93, 138, 89, 28, label, Hit::FontBtn(i), active, false);
+            pill_btn(&mut hits, 108 + i as i32 * 93, 190, 89, 26, label, Hit::FontBtn(i), active, false);
+        }
+
+        // One-click designer presets
+        draw_text(28, 224, 356, 18, "Готовые палитры (в 1 клик)", dim, false);
+        for (i, pr) in PRESETS.iter().enumerate() {
+            let px_x = 28 + i as i32 * 60;
+            let hit = Hit::PresetBtn(i);
+            let hot = self.hover == hit;
+            rect_card(
+                px_x,
+                245,
+                56,
+                26,
+                8,
+                if hot { surf } else { landscape::mix(card, pr.colors.window, 0.55) },
+                if hot { pr.colors.accent } else { edge },
+            );
+            rect_card(px_x + 4, 252, 10, 12, 5, pr.colors.accent, pr.colors.accent);
+            draw_text(px_x + 14, 245, 40, 26, pr.label, ink, true);
+            hits.push((R(px(px_x), px(245), px(56), px(26)), hit));
         }
 
         // Color swatches (2x3)
-        draw_text(28, 176, 356, 20, "Цвета палитры (клик для выбора RGB)", dim, false);
+        draw_text(28, 279, 356, 18, "Цвета палитры (клик для выбора RGB)", dim, false);
         let swatch_names = ["Фон окна", "Карточки", "Наведение", "Акцент", "Текст", "Подписи"];
         for (i, title) in swatch_names.into_iter().enumerate() {
             let col = i as i32 % 2;
             let row = i as i32 / 2;
             let sx = 28 + col * 180;
-            let sy = 200 + row * 38;
+            let sy = 301 + row * 34;
             let hit = Hit::Swatch(i);
             let hot = self.hover == hit;
             let val = swatch_get(c, i);
@@ -583,19 +773,19 @@ impl<'a> EditorState<'a> {
                 sx,
                 sy,
                 174,
-                32,
+                29,
                 8,
                 if hot { surf } else { landscape::mix(card, bg, 0.35) },
                 if hot { accent } else { edge },
             );
-            rect_card(sx + 7, sy + 6, 20, 20, 10, val, dim);
-            draw_text(sx + 32, sy, 80, 32, title, ink, false);
-            draw_text(sx + 110, sy, 58, 32, &format!("#{val:06X}"), dim, true);
-            hits.push((R(px(sx), px(sy), px(174), px(32)), hit));
+            rect_card(sx + 7, sy + 5, 19, 19, 9, val, dim);
+            draw_text(sx + 31, sy, 81, 29, title, ink, false);
+            draw_text(sx + 110, sy, 58, 29, &format!("#{val:06X}"), dim, true);
+            hits.push((R(px(sx), px(sy), px(174), px(29)), hit));
         }
 
-        pill_btn(&mut hits, 28, 318, 174, 28, "Автоконтраст", Hit::AutoContrast, false, false);
-        pill_btn(&mut hits, 208, 318, 176, 28, "Гармония от акцента", Hit::Harmony, false, false);
+        pill_btn(&mut hits, 28, 409, 174, 26, "Автоконтраст", Hit::AutoContrast, false, false);
+        pill_btn(&mut hits, 208, 409, 176, 26, "Гармония от акцента", Hit::Harmony, false, false);
 
         // Steppers
         let glass_txt = match self.draft.style.glass_opacity {
@@ -604,18 +794,19 @@ impl<'a> EditorState<'a> {
         };
         let steppers = [
             ("Скругление углов", format!("{} px", self.draft.style.radius)),
+            ("Свечение акцента", format!("{}%", self.draft.style.effective_glow())),
             ("Размер часов", format!("{} px", self.draft.style.clock_size)),
             ("Ширина поиска", format!("{} px", self.draft.style.search_width)),
             ("Прозрачность стекла", glass_txt),
             ("Затемнение обоев", format!("{}%", self.draft.dim)),
         ];
         for (idx, (label, val)) in steppers.into_iter().enumerate() {
-            let sy = 358 + idx as i32 * 36;
-            draw_text(28, sy, 180, 28, label, ink, false);
-            pill_btn(&mut hits, 214, sy, 32, 28, "−", Hit::Step(idx, -1), false, false);
-            rect_card(250, sy, 98, 28, 7, bg, edge);
-            draw_text(252, sy, 94, 28, &val, accent, true);
-            pill_btn(&mut hits, 352, sy, 32, 28, "+", Hit::Step(idx, 1), false, false);
+            let sy = 445 + idx as i32 * 33;
+            draw_text(28, sy, 180, 27, label, ink, false);
+            pill_btn(&mut hits, 214, sy, 32, 27, "−", Hit::Step(idx, -1), false, false);
+            rect_card(250, sy, 98, 27, 7, bg, edge);
+            draw_text(252, sy, 94, 27, &val, accent, true);
+            pill_btn(&mut hits, 352, sy, 32, 27, "+", Hit::Step(idx, 1), false, false);
         }
 
         // Wallpaper row
@@ -623,7 +814,7 @@ impl<'a> EditorState<'a> {
         pill_btn(
             &mut hits,
             28,
-            550,
+            647,
             if has_wp { 226 } else { 356 },
             34,
             if has_wp { "Заменить обои…" } else { "Выбрать обои (.jpg / .png)…" },
@@ -632,11 +823,11 @@ impl<'a> EditorState<'a> {
             false,
         );
         if has_wp {
-            pill_btn(&mut hits, 262, 550, 122, 34, "Убрать фон", Hit::ClearWallpaper, false, false);
+            pill_btn(&mut hits, 262, 647, 122, 34, "Убрать фон", Hit::ClearWallpaper, false, false);
         }
 
         // Right panel: preview + diagnostics
-        rect_card(412, 14, 534, 586, 12, card, edge);
+        rect_card(412, 14, 534, 678, 12, card, edge);
         pill_btn(&mut hits, 426, 26, 134, 30, "Новая вкладка", Hit::PreviewTab(0), self.preview_page == 0, false);
         pill_btn(&mut hits, 566, 26, 114, 30, "Настройки", Hit::PreviewTab(1), self.preview_page == 1, false);
 
@@ -662,11 +853,11 @@ impl<'a> EditorState<'a> {
         draw_text(700, 26, 226, 30, &status, if contrast_ok { accent } else { 0xe56b6f }, true);
 
         // Live preview bitmap
-        rect_card(424, 66, 510, 372, 10, bg, edge);
+        rect_card(424, 66, 510, 426, 10, bg, edge);
         if let Some((_, dcs)) = &self.frames {
             let (pw, ph) = self.preview_dims();
             let dst_w = px(504).min(pw);
-            let dst_h = px(366).min(ph);
+            let dst_h = px(420).min(ph);
             SetStretchBltMode(dc, HALFTONE as i32);
             StretchBlt(
                 dc,
@@ -684,12 +875,23 @@ impl<'a> EditorState<'a> {
         }
 
         // Token summary card
-        rect_card(424, 450, 510, 134, 10, bg, edge);
+        rect_card(424, 504, 510, 174, 10, bg, edge);
         let layout_name = match self.draft.style.layout {
             Layout::Classic => "Классика",
             Layout::Glass => "Стекло",
             Layout::Arcade => "Неон / Киберпанк",
             Layout::Sakura => "Сакура",
+        };
+        let shape_name = match cur_shape {
+            Shape::Rounded => "Скругл.",
+            Shape::Pill => "Капсула",
+            Shape::Chamfer => "Скос",
+            Shape::Sharp => "Чёткая",
+        };
+        let bd_name = match cur_backdrop {
+            Backdrop::Solid => "Сплошной",
+            Backdrop::Aurora => "Аврора",
+            Backdrop::Mesh => "Неон",
         };
         let wp_label = if self.draft.image_data.is_empty() {
             "Без обоев".into()
@@ -698,7 +900,7 @@ impl<'a> EditorState<'a> {
         };
         draw_text(
             440,
-            462,
+            516,
             478,
             24,
             &format!("Пакет: {}  ·  {layout_name}", self.draft.sanitized_name()),
@@ -707,7 +909,19 @@ impl<'a> EditorState<'a> {
         );
         draw_text(
             440,
-            490,
+            544,
+            478,
+            22,
+            &format!(
+                "{shape_name}  ·  {bd_name}  ·  {}%",
+                self.draft.style.effective_glow()
+            ),
+            accent,
+            false,
+        );
+        draw_text(
+            440,
+            570,
             478,
             22,
             &format!(
@@ -719,7 +933,7 @@ impl<'a> EditorState<'a> {
         );
         draw_text(
             440,
-            516,
+            596,
             478,
             22,
             &format!(
@@ -729,14 +943,14 @@ impl<'a> EditorState<'a> {
             false,
         );
         for i in 0..6 {
-            rect_card(440 + i as i32 * 44, 548, 36, 22, 6, swatch_get(c, i), edge);
+            rect_card(440 + i as i32 * 44, 634, 36, 22, 6, swatch_get(c, i), edge);
         }
 
         // Bottom actions bar
-        pill_btn(&mut hits, 14, 610, 174, 34, "Экспорт в .json…", Hit::Export, false, false);
-        pill_btn(&mut hits, 198, 610, 134, 34, "Сбросить", Hit::Reset, false, false);
-        pill_btn(&mut hits, 638, 610, 114, 34, "Отмена", Hit::Cancel, false, false);
-        pill_btn(&mut hits, 762, 610, 184, 34, "Сохранить и применить", Hit::Apply, false, true);
+        pill_btn(&mut hits, 14, 704, 174, 34, "Экспорт в .json…", Hit::Export, false, false);
+        pill_btn(&mut hits, 198, 704, 134, 34, "Сбросить", Hit::Reset, false, false);
+        pill_btn(&mut hits, 638, 704, 114, 34, "Отмена", Hit::Cancel, false, false);
+        pill_btn(&mut hits, 762, 704, 184, 34, "Сохранить и применить", Hit::Apply, false, true);
 
         SelectObject(dc, old_font);
         BitBlt(out, 0, 0, cw, ch, dc, 0, 0, SRCCOPY);
@@ -819,7 +1033,17 @@ pub(super) fn open(b: &mut Browser) {
     unsafe {
         let draft = Draft::from_browser(b);
         let parent = b.h;
-        let k = b.scale;
+        let mon = MonitorFromWindow(parent, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let work_h = if GetMonitorInfoW(mon, &mut mi) != 0 {
+            (mi.rcWork.bottom - mi.rcWork.top - 48).max(480) as f32
+        } else {
+            752.0
+        };
+        let k = b.scale.min(work_h / LOG_H as f32);
         let colors = design::colors(&b.prefs);
         let px = |x: i32| (x as f32 * k).round() as i32;
         let instance = GetModuleHandleW(null());

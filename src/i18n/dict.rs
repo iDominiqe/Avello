@@ -650,4 +650,19 @@ pub(super) const ENTRIES: &[(&str, [&str; 4])] = &[
     ("Конвертация аудио…", ["Converting audio…", "Audio wird konvertiert…", "Convirtiendo audio…", "Conversion audio…"]),
     ("Сборка видео и аудио…", ["Merging video and audio…", "Video und Audio werden zusammengefügt…", "Uniendo vídeo y audio…", "Fusion vidéo et audio…"]),
     ("Ошибка yt-dlp", ["yt-dlp error", "yt-dlp-Fehler", "Error de yt-dlp", "Erreur yt-dlp"]),
+
+    // Theme Editor v2
+    ("Форма", ["Shape", "Form", "Forma", "Forme"]),
+    ("Скругл.", ["Rounded", "Abgerundet", "Redond.", "Arrondi"]),
+    ("Капсула", ["Pill", "Kapsel", "Cápsula", "Pilule"]),
+    ("Скос", ["Chamfer", "Fase", "Bisel", "Biseau"]),
+    ("Чёткая", ["Sharp", "Scharf", "Recto", "Net"]),
+    ("Градиент", ["Backdrop", "Verlauf", "Fondo", "Dégradé"]),
+    ("Сплошной", ["Solid", "Einfarbig", "Sólido", "Uni"]),
+    ("Аврора", ["Aurora", "Aurora", "Aurora", "Aurore"]),
+    ("Готовые палитры (в 1 клик)", ["Preset palettes (1-click)", "Voreingestellte Paletten", "Paletas predefinidas", "Palettes prédéfinies"]),
+    ("Кибер", ["Cyber", "Cyber", "Ciber", "Cyber"]),
+    ("Закат", ["Sunset", "Sonnenuntergang", "Atardecer", "Coucher de soleil"]),
+    ("Нордик", ["Nordic", "Nordisch", "Nórdico", "Nordique"]),
+    ("Свечение акцента", ["Accent glow", "Akzentleuchten", "Brillo de acento", "Lueur d'accent"]),
 ];

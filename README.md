@@ -1,4 +1,8 @@
-# Avello Native 2.3.1 · Windows x64
+# Avello Native 2.4.0 · Windows x64
+
+### Studio Visuals: Shapes, Glow & Atmospheric Gradients
+
+Avello Studio themes now customize UI geometry and lighting across tabs, toolbar buttons, the address bar, popup menus, and the New Tab page. Choose between **Rounded**, **Pill**, **Chamfer** (45° angled cyberpunk edges), and **Sharp** silhouettes, adjust **Accent glow**, pick wallpaper-free **Aurora** or **Mesh** gradient backdrops, or try **6 one-click designer presets** directly inside the **Theme Editor**.
 
 ### Media Player Download Button & yt-dlp Support
 

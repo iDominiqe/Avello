@@ -23,10 +23,20 @@ struct StripKey {
     bands: i32,
 }
 
+#[derive(PartialEq)]
+struct BackdropKey {
+    base: u32,
+    field: u32,
+    accent: u32,
+    kind: u8,
+    glow: u8,
+}
+
 thread_local! {
     static TINT: RefCell<BackBuffer> = RefCell::new(BackBuffer::default());
     static WALLPAPER: RefCell<VecDeque<(WallpaperKey, BackBuffer)>> = const { RefCell::new(VecDeque::new()) };
     static STRIP: RefCell<Option<(StripKey, BackBuffer)>> = const { RefCell::new(None) };
+    static BACKDROP: RefCell<Option<(BackdropKey, BackBuffer)>> = const { RefCell::new(None) };
     static WALLPAPER_REV: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -34,11 +44,27 @@ pub(super) fn clear() {
     WALLPAPER_REV.with(|r| r.set(r.get().wrapping_add(1)));
     WALLPAPER.with(|w| w.borrow_mut().clear());
     STRIP.with(|s| *s.borrow_mut() = None);
+    BACKDROP.with(|b| *b.borrow_mut() = None);
     TINT.with(|t| *t.borrow_mut() = BackBuffer::default());
 }
 
 impl Canvas {
     pub(super) fn surface_radius(&self, r: R, rad: i32) -> i32 {
+        if rad < 3 {
+            return rad;
+        }
+        match design::shape() {
+            themes::Shape::Pill => {
+                if r.3 <= 64 {
+                    return (r.3.min(r.2) / 2).max(1);
+                }
+                return rad.max(16).min(r.3.min(r.2) / 2);
+            }
+            themes::Shape::Sharp => {
+                return rad.min(3);
+            }
+            _ => {}
+        }
         if rad < 5 || r.2 <= 25 || r.3 < 22 || (r.2 == r.3 && rad * 2 >= r.2) {
             return rad;
         }
@@ -281,6 +307,127 @@ impl Canvas {
                 DIB_RGB_COLORS,
                 SRCCOPY,
             );
+        }
+    }
+
+    pub(super) unsafe fn studio_backdrop(
+        &self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        dirty: RECT,
+        field: u32,
+        backdrop: themes::Backdrop,
+        glow: u8,
+    ) {
+        const BW: i32 = 320;
+        const BH: i32 = 180;
+        let kind = match backdrop {
+            themes::Backdrop::Solid => return,
+            themes::Backdrop::Aurora => 1,
+            themes::Backdrop::Mesh => 2,
+        };
+        let key = BackdropKey {
+            base: self.base,
+            field,
+            accent: self.accent,
+            kind,
+            glow,
+        };
+        let drawn = BACKDROP.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_none_or(|(k, _)| k != &key) {
+                let mut buffer = BackBuffer::default();
+                let Some((dst, _)) = buffer.ensure(self.dc, BW, BH) else {
+                    return false;
+                };
+                let (ar, ag, ab) = (
+                    (self.accent >> 16) & 255,
+                    (self.accent >> 8) & 255,
+                    self.accent & 255,
+                );
+                let companion = (((ab * 3 + ar) / 4) << 16)
+                    | (((ag * 2 + ab) / 3) << 8)
+                    | ((ar * 3 + ag) / 4);
+                let light = self.ink < self.base;
+                let g = (glow as f32 / 100.).clamp(0.05, 1.0);
+                let strength = if light { 0.58 } else { 1.0 };
+                let mut pixels = vec![0u32; (BW * BH) as usize];
+                for py in 0..BH {
+                    let v = py as f32 / (BH - 1) as f32;
+                    for px in 0..BW {
+                        let u = px as f32 / (BW - 1) as f32;
+                        let col = if kind == 1 {
+                            let wave = 0.27 + 0.14 * (u * 4.2).sin();
+                            let dw = ((v - wave) * 2.3).abs();
+                            let band = (1.0 - dw).max(0.0).powi(2);
+                            let drift = (v * 0.55) * (0.35 + 0.65 * u);
+                            let c1 = mix(self.base, self.accent, band * (0.16 + 0.22 * g) * strength);
+                            mix(c1, companion, drift * (0.10 + 0.14 * g) * strength)
+                        } else {
+                            let d1 = ((u - 0.12).powi(2) + (v - 0.18).powi(2) * 1.35).sqrt();
+                            let w1 = (1.0 - d1 * 1.12).max(0.0).powi(2);
+                            let d2 = ((u - 0.88).powi(2) + (v - 0.82).powi(2) * 1.35).sqrt();
+                            let w2 = (1.0 - d2 * 1.12).max(0.0).powi(2);
+                            let d3 = ((u - 0.50).powi(2) * 0.85 + (v - 0.36).powi(2) * 1.75).sqrt();
+                            let w3 = (1.0 - d3 * 1.5).max(0.0).powi(2);
+                            let c1 = mix(self.base, self.accent, w1 * (0.24 + 0.24 * g) * strength);
+                            let c2 = mix(c1, companion, w2 * (0.20 + 0.20 * g) * strength);
+                            mix(c2, mix(field, self.accent, 0.36), w3 * (0.14 + 0.12 * g) * strength)
+                        };
+                        pixels[(py * BW + px) as usize] = 0xff000000 | col;
+                    }
+                }
+                let mut info = BITMAPINFO::default();
+                info.bmiHeader = BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: BW,
+                    biHeight: -BH,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..Default::default()
+                };
+                SetDIBits(
+                    dst,
+                    buffer.bmp,
+                    0,
+                    BH as u32,
+                    pixels.as_ptr().cast(),
+                    &info,
+                    DIB_RGB_COLORS,
+                );
+                *slot = Some((key, buffer));
+            }
+            if let Some((_, buffer)) = slot.as_ref() {
+                let saved = SaveDC(self.dc);
+                IntersectClipRect(self.dc, dirty.left, dirty.top, dirty.right, dirty.bottom);
+                SetStretchBltMode(self.dc, HALFTONE as i32);
+                SetBrushOrgEx(self.dc, 0, 0, null_mut());
+                let ok = StretchBlt(
+                    self.dc,
+                    x,
+                    y,
+                    width,
+                    height,
+                    buffer.dc,
+                    0,
+                    0,
+                    BW,
+                    BH,
+                    SRCCOPY,
+                ) != 0;
+                RestoreDC(self.dc, saved);
+                ok
+            } else {
+                false
+            }
+        });
+        if !drawn {
+            let brush = GetStockObject(DC_BRUSH);
+            SetDCBrushColor(self.dc, rgb(self.base));
+            FillRect(self.dc, &dirty, brush);
         }
     }
 }

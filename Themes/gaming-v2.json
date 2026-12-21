@@ -1,23 +1,23 @@
 {
   "name": "Игры · Неон",
-  "image": "",
+  "image": "neon.jpg",
   "palette": 2,
   "accent": 1,
-  "dim": 0,
+  "dim": 8,
   "style": {
-    "layout": "classic",
-    "font": "mono",
-    "radius": 3,
-    "depth": 6,
-    "search_width": 620,
-    "clock_size": 82,
+    "layout": "glass",
+    "font": "rounded",
+    "radius": 14,
+    "depth": 0,
+    "search_width": 648,
+    "clock_size": 92,
     "colors": {
-      "window": 1250335,
-      "field": 2171703,
-      "text": 16184824,
-      "secondary": 12631520,
-      "hover": 3617871,
-      "accent": 13479935
+      "window": 1118501,
+      "field": 2368577,
+      "text": 16184575,
+      "secondary": 12895200,
+      "hover": 3617622,
+      "accent": 13019135
     }
   }
 }

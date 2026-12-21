@@ -144,7 +144,7 @@ pub fn create_environment(
     let data_dir = windows::core::HSTRING::from(dir);
     let opts = webview2_com::CoreWebView2EnvironmentOptions::default();
     unsafe {
-        opts.set_additional_browser_arguments(WEB_ARGS.into());
+        opts.set_additional_browser_arguments(crate::web_args().into());
         opts.set_are_browser_extensions_enabled(true);
         opts.set_scroll_bar_style(COREWEBVIEW2_SCROLLBAR_STYLE_DEFAULT);
         let iopts: ICoreWebView2EnvironmentOptions = opts.into();

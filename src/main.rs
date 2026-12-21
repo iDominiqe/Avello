@@ -64,6 +64,13 @@ use windows_sys::Win32::{
 use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 const WEB_ARGS:&str="--enable-smooth-scrolling --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+static WEB_BROWSER_ARGS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+fn init_web_args(lang: i18n::Lang) {
+    WEB_BROWSER_ARGS.get_or_init(|| format!("{WEB_ARGS} --lang={}", lang.bcp47()));
+}
+fn web_args() -> &'static str {
+    WEB_BROWSER_ARGS.get().map_or(WEB_ARGS, String::as_str)
+}
 const LINKS: [(&str, &str, u32); 5] = [
     ("Google", "https://www.google.com/", 0x4576de),
     ("YouTube", "https://www.youtube.com/", 0xe74555),
@@ -895,7 +902,7 @@ impl Browser {
         // A later SetDefaultBackgroundColor alone can expose the runtime default.
 
         let mut builder = WebViewBuilder::new_with_web_context(&mut self.context)
-            .with_additional_browser_args(WEB_ARGS)
+            .with_additional_browser_args(web_args())
             .with_background_color((255,255,255,255))
             .with_focused(false)
             .with_bounds(self.area.bounds())
@@ -1039,6 +1046,7 @@ impl Browser {
     fn theme(&mut self) {
         if self.sync_site_appearance().is_err(){self.notify("Не удалось применить тему сайтов");}
         unsafe {
+            init_web_args(self.prefs.lang);
             design::set_theme(&self.prefs);
             let c = design::colors(&self.prefs);
             design::apply_dwm(

@@ -1,4 +1,4 @@
-# Avello Native 2.2.0 · Windows x64
+# Avello Native 2.2.1 · Windows x64
 
 ### Built-in Webpage Translator
 

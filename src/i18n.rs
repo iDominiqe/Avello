@@ -32,6 +32,16 @@ impl Lang {
         }
     }
 
+    pub const fn bcp47(self) -> &'static str {
+        match self {
+            Self::Ru => "ru",
+            Self::En => "en-US",
+            Self::De => "de",
+            Self::Es => "es",
+            Self::Fr => "fr",
+        }
+    }
+
     const fn index(self) -> usize {
         match self {
             Self::Ru => 0,
@@ -379,6 +389,136 @@ fn tr_dynamic<'a>(s: &'a str) -> Option<Cow<'a, str>> {
             .replace("Акцента", p(["Акцента", "Accent", "Akzent", "Acento", "Accent"]));
         return Some(Cow::Owned(translated));
     }
+    if let Some(v) = s.strip_prefix("Заблокировано · ") {
+        return Some(Cow::Owned(format!(
+            "{} · {v}",
+            p(["Заблокировано", "Blocked", "Blockiert", "Bloqueado", "Bloqué"])
+        )));
+    }
+    if let Some(v) = s.strip_prefix("Скачать Avello v") {
+        return Some(Cow::Owned(format!(
+            "{} Avello v{v}",
+            p(["Скачать", "Download", "Herunterladen", "Descargar", "Télécharger"])
+        )));
+    }
+    if let Some(v) = s
+        .strip_prefix("Обновление Avello v")
+        .and_then(|r| r.strip_suffix(" проверено и готово к установке"))
+    {
+        return Some(Cow::Owned(match get() {
+            Lang::Ru => s.into(),
+            Lang::En => format!("Avello v{v} update verified and ready to install"),
+            Lang::De => format!("Update Avello v{v} geprüft und bereit zur Installation"),
+            Lang::Es => format!("Actualización Avello v{v} verificada y lista para instalar"),
+            Lang::Fr => format!("Mise à jour Avello v{v} vérifiée et prête à installer"),
+        }));
+    }
+    if let Some(base) = s.strip_suffix(" · выкл.") {
+        return Some(Cow::Owned(format!(
+            "{base} · {}",
+            p(["выкл.", "off", "aus", "desact.", "désact."])
+        )));
+    }
+    if let Some(rest) = s
+        .strip_prefix("Сохранить пароль для ")
+        .or_else(|| s.strip_prefix("Обновить пароль для "))
+    {
+        let update = s.starts_with("Обновить");
+        let verb = if update {
+            p(["Обновить", "Update", "Aktualisieren", "Actualizar", "Mettre à jour"])
+        } else {
+            p(["Сохранить", "Save", "Speichern", "Guardar", "Enregistrer"])
+        };
+        let rest_tr = rest.replace("(без логина)", &format!("({})", p(["без логина", "no username", "kein Benutzername", "sin usuario", "sans identifiant"])));
+        return Some(Cow::Owned(match get() {
+            Lang::Ru => s.into(),
+            Lang::En => format!("{verb} password for {rest_tr}"),
+            Lang::De => format!("Passwort für {rest_tr} {verb}?").replace("??", "?"),
+            Lang::Es => format!("¿{verb} contraseña para {rest_tr}"),
+            Lang::Fr => format!("{verb} le mot de passe pour {rest_tr}"),
+        }));
+    }
+    if let Some(v) = s.strip_prefix("Частота кадров    ·    ") {
+        let rest = tr(v);
+        return Some(Cow::Owned(format!(
+            "{}    ·    {rest}",
+            p(["Частота кадров", "Refresh rate", "Bildrate", "Frecuencia", "Fréquence"])
+        )));
+    }
+    if let Some(v) = s.strip_suffix(" пкс") {
+        return Some(Cow::Owned(format!(
+            "{v} {}",
+            p(["пкс", "px", "px", "px", "px"])
+        )));
+    }
+    if let Some(inner) = s.strip_prefix("Авто (").and_then(|r| r.strip_suffix(" Гц)")) {
+        return Some(Cow::Owned(format!(
+            "{} ({inner} {})",
+            p(["Авто", "Auto", "Auto", "Auto", "Auto"]),
+            p(["Гц", "Hz", "Hz", "Hz", "Hz"])
+        )));
+    }
+    if let Some(v) = s.strip_suffix(" Гц") {
+        return Some(Cow::Owned(format!(
+            "{v} {}",
+            p(["Гц", "Hz", "Hz", "Hz", "Hz"])
+        )));
+    }
+    if let Some(v) = s.strip_prefix("Одновременно  ") {
+        return Some(Cow::Owned(format!(
+            "{}  {v}",
+            p(["Одновременно", "Concurrent", "Gleichzeitig", "Simultáneas", "Simultanés"])
+        )));
+    }
+    if let Some(v) = s.strip_prefix("Одновременно · ") {
+        return Some(Cow::Owned(format!(
+            "{} · {v}",
+            p(["Одновременно", "Concurrent", "Gleichzeitig", "Simultáneas", "Simultanés"])
+        )));
+    }
+    if let Some(v) = s.strip_suffix(" · Своя") {
+        return Some(Cow::Owned(format!(
+            "{v} · {}",
+            p(["Своя", "Custom", "Eigene", "Propia", "Perso"])
+        )));
+    }
+    if s.contains("Пропущено кадров  ") {
+        let translated = s
+            .replace("Пропущено кадров  ", &format!("{}  ", p(["Пропущено кадров", "Dropped frames", "Verworfene Frames", "Fotogramas perdidos", "Images perdues"])))
+            .replace(" из ", &format!(" {} ", p(["из", "of", "von", "de", "sur"])));
+        return Some(Cow::Owned(translated));
+    }
+    if let Some(rest) = s.strip_prefix("Фильтры Avello  ·  версия ") {
+        if let Some((rev, st)) = rest.split_once("  ·  ") {
+            let st_tr = tr(st);
+            return Some(Cow::Owned(format!(
+                "{}  ·  {} {rev}  ·  {st_tr}",
+                p(["Фильтры Avello", "Avello filters", "Avello-Filter", "Filtros Avello", "Filtres Avello"]),
+                p(["версия", "version", "Version", "versión", "version"])
+            )));
+        }
+    }
+    if s.contains("  ·  EasyList ") {
+        let mut parts = s.splitn(2, "  ·  ");
+        if let (Some(st), Some(rest)) = (parts.next(), parts.next()) {
+            return Some(Cow::Owned(format!("{}  ·  {rest}", tr(st))));
+        }
+    }
+    if s.contains("  ·  ") {
+        let parts: Vec<String> = s.split("  ·  ").map(|part| tr(part).into_owned()).collect();
+        let joined = parts.join("  ·  ");
+        if joined != s {
+            return Some(Cow::Owned(joined));
+        }
+    }
+    if let Some(rest) = s.strip_suffix("/с") {
+        let unit_replaced = rest
+            .replace(" Б", &format!(" {}", p(["Б", "B", "B", "B", "o"])))
+            .replace(" КБ", &format!(" {}", p(["КБ", "KB", "KB", "KB", "Ko"])))
+            .replace(" МБ", &format!(" {}", p(["МБ", "MB", "MB", "MB", "Mo"])))
+            .replace(" ГБ", &format!(" {}", p(["ГБ", "GB", "GB", "GB", "Go"])));
+        return Some(Cow::Owned(format!("{unit_replaced}/{}", p(["с", "s", "s", "s", "s"]))));
+    }
     None
 }
 
@@ -441,6 +581,7 @@ mod tests {
         for lang in [Lang::En, Lang::De, Lang::Es, Lang::Fr] {
             set(lang);
             for key in [
+                "Мой Avello",
                 "Настройки",
                 "Новая вкладка",
                 "Галерея тем",
@@ -448,12 +589,26 @@ mod tests {
                 "Язык интерфейса",
                 "Перевести страницу…",
                 "Показать оригинал",
+                "Реклама · встроенные правила",
+                "Открыть файл",
             ] {
                 assert_ne!(tr(key), key, "missing translation for {key} in {lang:?}");
             }
             assert!(!tr("Перевести (Русский)").contains("Перевести"));
             assert!(!tr("Перевод · Китайский").contains("Перевод"));
             assert!(!tr("Переведено · Українська").contains("Переведено"));
+            assert!(!tr("Вернуться к версии 2.1.0").contains("Вернуться"));
+            assert!(!tr("Заблокировано · 5").contains("Заблокировано"));
+            assert!(!tr("Частота кадров    ·    Авто").contains("Частота кадров"));
+            assert!(!tr("Одновременно · 4").contains("Одновременно"));
+            assert!(!tr("Сохранить пароль для github.com (без логина)?").contains("Сохранить"));
+            assert!(!tr("v1.0 · MV3 · выкл.").contains("выкл."));
+            assert!(!tr("Скрипт  ·  Реклама · встроенные правила").contains("Скрипт"));
+            assert!(!tr("50%  ·  1.5 МБ/с").contains("МБ/с"));
+            assert!(!tr("50%  ·  1.5 МБ/с  ·  12 s").contains("МБ/с"));
+            assert!(!tr("Фильтры Avello  ·  версия 12  ·  Актуальны").contains("версия"));
+            assert!(!tr("CustomTheme · Своя").contains("Своя"));
+            assert!(!tr("Обновление Avello v2.2.1 проверено и готово к установке").contains("установке"));
             let menu = tr("✓  Закрыть вкладку\tCtrl+W");
             assert!(menu.starts_with("✓  ") && menu.ends_with("\tCtrl+W"));
             assert!(!format_date(1, 21, 12, false).contains("Понедельник"));
@@ -462,9 +617,11 @@ mod tests {
     }
 
     #[test]
-    fn dictionary_has_no_empty_translations() {
+    fn dictionary_has_no_empty_or_duplicate_translations() {
+        let mut seen = std::collections::HashSet::new();
         for &(src, targets) in dict::ENTRIES {
             assert!(!src.is_empty());
+            assert!(seen.insert(src), "duplicate dictionary key: {src}");
             for t in targets {
                 assert!(!t.is_empty(), "empty translation for {src}");
             }

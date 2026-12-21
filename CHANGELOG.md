@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.1 · Complete UI localization coverage & WebView2 language sync
+
+- Fixed remaining untranslated UI strings across all 5 languages (`RU / EN / DE / ES / FR`), including the Settings navigation header (**My Avello** / **Мой Avello**), Appearance designer options, Media and Download popups, Shield block reasons and filter statuses, Resource Manager hints, Updater status banners, and Theme Editor custom draft titles (`src/i18n.rs`, `src/i18n/dict.rs`).
+- Added duplicate-key dictionary checks and dynamic formatting pattern tests covering `MB/s` units, multi-segment `·` captions, update verification notices, and password save prompts.
+- Synchronized WebView2 `--lang=<bcp47>` browser environment arguments with the selected UI language at startup (`src/main.rs`, `src/turbo.rs`).
+
 ## 2.2.0 · Built-in Webpage Translator
 
 - Added an address-bar **Translate** button (`src/paint/header.rs`, `src/chrome.rs`), a right-click website context menu entry (`src/menu/web.rs`), and a **Tools → Translate page…** entry (`src/actions.rs`).

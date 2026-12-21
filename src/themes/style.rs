@@ -56,24 +56,127 @@ pub struct Swatches {
     pub hover: u32,
     pub accent: u32,
 }
+fn luminance(rgb: u32) -> f32 {
+    let channel = |shift: u32| {
+        let s = ((rgb >> shift) & 255) as f32 / 255.;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+}
+
+pub(super) fn contrast_ratio(a: u32, b: u32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn adjust_for_contrast(color: u32, backgrounds: &[u32; 3], min_ratio: f32, light_bg: bool) -> u32 {
+    if backgrounds.iter().all(|&bg| contrast_ratio(bg, color) >= min_ratio) {
+        return color;
+    }
+    let target = if light_bg { 0x090d16 } else { 0xf5f8ff };
+    for step in 1..=32 {
+        let candidate = landscape::mix(color, target, step as f32 / 32.);
+        if backgrounds.iter().all(|&bg| contrast_ratio(bg, candidate) >= min_ratio) {
+            return candidate;
+        }
+    }
+    if light_bg { 0x101828 } else { 0xf4f7ff }
+}
+
+impl Swatches {
+    pub(super) fn from_accent(accent: u32, light: bool) -> Self {
+        let base_window = if light { 0xedf2f9 } else { 0x111623 };
+        let base_field = if light { 0xffffff } else { 0x20273b };
+        let base_hover = if light { 0xd7e1ef } else { 0x2f3a54 };
+        let mut s = Self {
+            window: landscape::mix(base_window, accent, if light { 0.06 } else { 0.09 }),
+            field: landscape::mix(base_field, accent, if light { 0.02 } else { 0.08 }),
+            hover: landscape::mix(base_hover, accent, if light { 0.14 } else { 0.18 }),
+            text: if light { 0x141d31 } else { 0xf1f5ff },
+            secondary: if light { 0x455670 } else { 0xaebad3 },
+            accent,
+        };
+        s.ensure_contrast(light);
+        s
+    }
+
+    pub(super) fn contrast_ok(self, light: bool) -> bool {
+        let bgs = [self.window, self.field, self.hover];
+        (luminance(self.window) > luminance(self.text)) == light
+            && bgs.iter().all(|&bg| {
+                contrast_ratio(bg, self.text) >= 4.5
+                    && contrast_ratio(bg, self.secondary) >= 2.7
+                    && contrast_ratio(bg, self.accent) >= 2.7
+            })
+    }
+
+    pub(super) fn ensure_contrast(&mut self, light: bool) {
+        if luminance(self.window) == luminance(self.text)
+            || ((luminance(self.window) > luminance(self.text)) != light)
+        {
+            self.text = if light { 0x141d31 } else { 0xf1f5ff };
+        }
+        let bgs = [self.window, self.field, self.hover];
+        self.text = adjust_for_contrast(self.text, &bgs, 4.6, light);
+        self.secondary = adjust_for_contrast(self.secondary, &bgs, 2.8, light);
+        self.accent = adjust_for_contrast(self.accent, &bgs, 2.8, light);
+        if !self.contrast_ok(light) {
+            *self = Self::from_accent(self.accent, light);
+        }
+    }
+}
+
 impl Style {
+    pub(super) fn from_prefs(p: &Prefs) -> Self {
+        let c = design::colors(p);
+        let fallback_layout = if design::cyber(p) {
+            Layout::Arcade
+        } else if p.room() {
+            Layout::Sakura
+        } else if p.glass {
+            Layout::Glass
+        } else {
+            Layout::Classic
+        };
+        let fallback_font = match p.ui_family() {
+            "Consolas" => Typeface::Mono,
+            "Segoe UI Variable Display" => Typeface::Rounded,
+            _ => Typeface::System,
+        };
+        let mut s = p.skin().unwrap_or(Self {
+            layout: fallback_layout,
+            font: fallback_font,
+            radius: p.ui_radius().min(28),
+            depth: 0,
+            search_width: 600,
+            clock_size: 86,
+            colors: Swatches {
+                window: c.base,
+                field: c.field,
+                text: c.ink,
+                secondary: c.dim,
+                hover: c.surface,
+                accent: c.accent,
+            },
+            glass_opacity: p.glass.then_some(84),
+        });
+        if p.appearance.font != 0 {
+            s.font = fallback_font;
+        }
+        if p.appearance.radius != 0 {
+            s.radius = p.appearance.radius.min(28);
+        }
+        s.colors.accent = c.accent;
+        s.colors.ensure_contrast(p.light);
+        s
+    }
+
     pub fn valid(self, light: bool) -> bool {
         let c = self.colors;
-        let luminance = |rgb: u32| {
-            let channel = |shift: u32| {
-                let s = ((rgb >> shift) & 255) as f32 / 255.;
-                if s <= 0.04045 {
-                    s / 12.92
-                } else {
-                    ((s + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
-        };
-        let contrast = |a, b| {
-            let (a, b) = (luminance(a), luminance(b));
-            (a.max(b) + 0.05) / (a.min(b) + 0.05)
-        };
         self.radius <= 28
             && self.depth <= 24
             && self.glass_opacity.is_none_or(|v| (65..=100).contains(&v))
@@ -82,12 +185,7 @@ impl Style {
             && [c.window, c.field, c.text, c.secondary, c.hover, c.accent]
                 .iter()
                 .all(|&v| v <= 0xffffff)
-            && (luminance(c.window) > luminance(c.text)) == light
-            && [c.window, c.field, c.hover].iter().all(|&bg| {
-                contrast(bg, c.text) >= 4.5
-                    && contrast(bg, c.secondary) >= 2.7
-                    && contrast(bg, c.accent) >= 2.7
-            })
+            && c.contrast_ok(light)
     }
     pub fn palette(self) -> design::Colors {
         let c = self.colors;
@@ -264,5 +362,24 @@ mod tests {
         assert!(t.style.is_none());
         assert_eq!(t.ui_palette(), design::ROOM);
         assert!(serde_json::to_value(t).unwrap().get("style").is_none());
+    }
+
+    #[test]
+    fn theme_editor_harmony_and_contrast_always_produce_valid_style() {
+        for light in [false, true] {
+            for accent in [0x2784ff, 0x12cc89, 0xffd32e, 0xff4258, 0x9a6aff] {
+                let mut s = Style::from_prefs(&Prefs {
+                    light,
+                    ..Default::default()
+                });
+                s.colors = Swatches::from_accent(accent, light);
+                assert!(s.valid(light));
+                s.colors.text = s.colors.window;
+                s.colors.secondary = s.colors.field;
+                s.colors.accent = s.colors.hover;
+                s.colors.ensure_contrast(light);
+                assert!(s.valid(light));
+            }
+        }
     }
 }

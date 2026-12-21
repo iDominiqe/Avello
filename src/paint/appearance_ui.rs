@@ -518,7 +518,9 @@ impl Browser {
             false,
         );
         unsafe { self.sample(c, R(l, y + 71 + pad, w, 194 + pad * 4), bg) };
-        let gallery = R(l, y + 280 + pad * 6, w, 36);
+        let row_y = y + 280 + pad * 6;
+        let half = (w - 8) / 2;
+        let gallery = R(l, row_y, half, 36);
         let act = A::Option(40);
         c.hit(gallery, act);
         c.card(
@@ -527,16 +529,34 @@ impl Browser {
             mix(bg, c.accent, if c.hover == act { 0.24 } else { 0.11 }),
             mix(bg, c.accent, 0.45),
         );
-        c.icon(R(l + 8, gallery.1, 28, 36), "\u{e790}", 16, c.accent);
+        c.icon(R(gallery.0 + 6, row_y, 24, 36), "\u{e790}", 15, c.accent);
         c.text(
-            R(l + 42, gallery.1, w - 76, 36),
+            R(gallery.0 + 32, row_y, half - 38, 36),
             "Галерея тем",
-            14,
+            13,
             c.accent,
             600,
             false,
         );
-        c.icon(R(l + w - 29, gallery.1, 20, 36), "\u{e76c}", 11, c.accent);
+
+        let editor = R(l + half + 8, row_y, w - half - 8, 36);
+        let edit_act = A::Option(51);
+        c.hit(editor, edit_act);
+        c.card(
+            editor,
+            11,
+            mix(bg, c.accent, if c.hover == edit_act { 0.24 } else { 0.11 }),
+            mix(bg, c.accent, 0.45),
+        );
+        c.icon(R(editor.0 + 6, row_y, 24, 36), "\u{e70f}", 14, c.accent);
+        c.text(
+            R(editor.0 + 32, row_y, editor.2 - 38, 36),
+            "Редактор тем",
+            13,
+            c.accent,
+            600,
+            false,
+        );
         c.text(
             R(l, y + 332 + pad * 7, w, 21),
             "Оформление сайтов",

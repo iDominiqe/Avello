@@ -1,4 +1,5 @@
 mod catalog;
+mod editor;
 mod preview;
 mod style;
 use super::*;
@@ -308,11 +309,17 @@ impl Browser {
             .map(|(i, label)| (label.as_str(), A::Item(i))).collect();
         items.extend([
             ("", A::None),
+            ("Открыть редактор тем…", A::Option(51)),
             ("Из файла .json…", A::Item(usize::MAX - 1)),
             ("С GitHub…", A::Item(usize::MAX)),
         ]);
-        let A::Item(i) = actions::choose(self.h, &items) else {
-            return;
+        let i = match actions::choose(self.h, &items) {
+            A::Option(51) => {
+                self.open_theme_editor();
+                return;
+            }
+            A::Item(i) => i,
+            _ => return,
         };
         if i == usize::MAX {
             let initial = &self.site_tab().url;
@@ -367,6 +374,9 @@ impl Browser {
             self.notify(&err)
         }
     }
+    pub fn open_theme_editor(&mut self) {
+        editor::open(self);
+    }
     fn install_theme(&mut self, Bundle { mut theme, data }: Bundle) -> Result<(), String> {
         let mut prefs = self.prefs.clone();
         theme.configure(&mut prefs);
@@ -387,6 +397,23 @@ impl Browser {
         if !unsafe { preview::show(self, &mut prefs, &mut pixels) } {
             return Ok(());
         }
+        self.save_and_apply_bundle(Bundle { theme, data }, pixels)?;
+        if !self.dirty {
+            self.notify("Тема применена");
+        }
+        Ok(())
+    }
+    pub(crate) fn save_and_apply_bundle(
+        &mut self,
+        Bundle { mut theme, data }: Bundle,
+        pixels: Vec<u32>,
+    ) -> Result<(), String> {
+        let mut prefs = self.prefs.clone();
+        theme.configure(&mut prefs);
+        if !data.is_empty() {
+            prefs.wallpaper = IMPORTED;
+            theme.image = "image.jpg".into();
+        }
         let json = serde_json::to_vec(&theme).map_err(|_| "Ошибка темы")?;
         let id =
             updater::sha256_hex(&[json.as_slice(), updater::sha256_hex(&data).as_bytes()].concat());
@@ -400,6 +427,7 @@ impl Browser {
         let old = self.active_colors();
         self.prefs = prefs;
         self.settings_cache = None;
+        paint::release_studio_layers();
         self.layout(true);
         self.scene = pixels;
         self.motion.start_theme(self.h, self.prefs.motion, old);
@@ -407,9 +435,6 @@ impl Browser {
         self.dirty = true;
         self.save();
         self.redraw();
-        if !self.dirty {
-            self.notify("Тема применена");
-        }
         Ok(())
     }
 }

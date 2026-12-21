@@ -1,4 +1,8 @@
-# Avello Native 1.18.5 · Windows x64
+# Avello Native 1.19.0 · Windows x64
+
+### Theme Editor
+
+Open **Settings → Appearance → Theme Editor** (or **Theme Gallery → My themes**) to create or customize Avello Studio themes with live preview. Configure dark/light base mode, layout style (`Classic`, `Glass`, `Arcade`, `Sakura`), typography (`System`, `Rounded`, `Mono`), RGB palette colors via the native picker with WCAG contrast validation and one-click harmony/auto-contrast, corner radius, clock size, search bar width, glass opacity, and Start Page JPEG/PNG wallpapers with dim control. Save and apply packages directly or export shareable `.json` bundles.
 
 ### Faster cold startup
 

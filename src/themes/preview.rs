@@ -2,7 +2,7 @@ use super::*;
 
 // Render with the actual native painter, then put the live state back before
 // starting a nested message loop. No session, edit control or WebView changes.
-unsafe fn snapshots(
+pub(super) unsafe fn snapshots(
     b: &mut Browser,
     prefs: &mut Prefs,
     pixels: &mut Vec<u32>,

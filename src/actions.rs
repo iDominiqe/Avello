@@ -225,6 +225,7 @@ impl Browser {
                 }
             }
             40 => {self.theme_gallery();return;}
+            51 => {self.open_theme_editor();return;}
             0 => self.act(A::Theme),
             1 => {
                 p.restore = !p.restore;

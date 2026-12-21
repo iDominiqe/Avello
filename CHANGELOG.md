@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.19.0 · Full Theme Editor
+
+- Added an interactive Avello Studio **Theme Editor** (`src/themes/editor.rs`) accessible from **Settings → Appearance** and **My themes**, with real-time live preview for both New Tab and Settings pages.
+- Added full visual token editing: dark/light base, layout style (`Classic`, `Glass`, `Arcade`, `Sakura`), typography (`System`, `Rounded`, `Mono`), 6-swatch RGB color picker (`ChooseColorW`) with live WCAG contrast diagnostics, one-click auto-contrast (`Swatches::ensure_contrast`) and accent harmony generation (`Swatches::from_accent`), plus corner radius, clock size, search width, glass opacity, wallpaper JPEG/PNG selection and dim steppers.
+- Added direct Save & Apply into local Studio packages (`save_and_apply_bundle`) and portable `.json` + sidecar image export (`Экспорт в .json…`).
+
 ## 1.18.5 · Faster cold startup
 
 - Parallelized password vault, download history (DPAPI) and updater rollback loading with native window creation and deferred completion until right after `ShowWindow`/`UpdateWindow` (with guards before page/view access and shutdown).

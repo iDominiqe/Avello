@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.0 · Built-in yt-dlp Integration for Streaming Video & Audio
+
+- Added `src/ytdlp.rs` to automatically handle MSE/HLS and streaming media (YouTube, Twitch, SoundCloud, etc.) when clicking the **Download** button in the Media panel or Mini player.
+- Automatically detects system `yt-dlp.exe` / `ffmpeg.exe`, or downloads official `yt-dlp.exe` from GitHub Releases over HTTPS with SHA-256 verification into `%LOCALAPPDATA%\Avello\Tools\yt-dlp.exe` on first use.
+- Added `DownloadKind::Stream` in `src/web.rs`, `src/downloads/manager.rs`, and `src/paint/download_ui.rs` with live percentage/speed progress, cancellation (`child.kill()`), and seamless completion into the Download Manager (`Ctrl+J`).
+
 ## 2.2.2 · Download Button in Video & Audio Players
 
 - Added a **Download** button (`\u{e896}`) to both the **Media panel** popup (`src/paint/media_ui.rs`) and the floating **Mini player** titlebar (`src/media/mini.rs`).

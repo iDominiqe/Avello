@@ -100,6 +100,14 @@ pub(super) fn hold(d: &mut Download, cancel: bool) -> bool {
             }
             true
         }
+        DownloadKind::Stream(task) => {
+            if cancel {
+                task.cancel();
+                true
+            } else {
+                false
+            }
+        }
         DownloadKind::WebView(op) => unsafe {
             if cancel {
                 op.Cancel()
@@ -193,7 +201,7 @@ impl Manager {
                 DownloadKind::WebView(op) => {
                     unsafe { op.Resume() }.map_err(|_| "Не удалось продолжить загрузку".to_owned())
                 }
-                DownloadKind::Past => continue,
+                DownloadKind::Stream(_) | DownloadKind::Past => continue,
             };
             d.refresh();
             self.changed = true;
@@ -329,9 +337,11 @@ impl Browser {
         let mut rows=Vec::new();
         if d.completed {rows.push(("Открыть файл",A::Download(id,2)));}
         if d.running || d.resumable || d.queued.is_some(){
-            let action=if d.queued.is_some() {"Убрать из очереди"}
-                else if d.running {"Приостановить"} else {"Продолжить"};
-            rows.push((action,A::Download(id,0)));
+            if !matches!(d.kind, DownloadKind::Stream(_)) {
+                let action=if d.queued.is_some() {"Убрать из очереди"}
+                    else if d.running {"Приостановить"} else {"Продолжить"};
+                rows.push((action,A::Download(id,0)));
+            }
             rows.push(("Отменить загрузку",A::Download(id,1)));
         }
         rows.push(("Показать в папке",if d.path.as_os_str().is_empty(){A::None}else{A::Download(id,3)}));

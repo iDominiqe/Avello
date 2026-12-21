@@ -1,8 +1,8 @@
-# Avello Native 2.2.2 · Windows x64
+# Avello Native 2.3.0 · Windows x64
 
-### Media Player Download Button
+### Media Player Download Button & yt-dlp Support
 
-Both the **Media** popup panel and floating **Mini player** now feature a **Download** button for active `<video>` and `<audio>` players. Direct media sources save straight into Avello's Download Manager (supporting multi-thread Range downloads, cookies, `Referer`, and single-stream `200 OK` fallback), while non-streaming `blob:` media saves cleanly via WebView2.
+Both the **Media** popup panel and floating **Mini player** include a **Download** button for `<video>` and `<audio>` players. Direct files download natively via WinHTTP (`Range` multi-thread or `200 OK` single-stream), while streaming players (YouTube, MSE/HLS, Twitch, etc.) automatically use **`yt-dlp.exe`** (found on `PATH` or auto-downloaded once from GitHub Releases with SHA-256 verification into `%LOCALAPPDATA%\Avello\Tools\yt-dlp.exe`), showing live progress and speed right inside the Download Manager.
 
 ### Built-in Webpage Translator
 

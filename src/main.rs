@@ -34,6 +34,7 @@ mod turbo;
 mod updater;
 mod web;
 mod view_state;
+mod ytdlp;
 use profile::*;
 mod appearance;
 mod landscape;

@@ -393,6 +393,28 @@ impl Tab {
     }
 }
 
+fn default_downloads_dir(view: &WebView) -> std::path::PathBuf {
+    let mut dl_dir = None;
+    unsafe {
+        if let Ok(v13) = view.webview().cast::<ICoreWebView2_13>() {
+            if let Ok(prof) = v13.Profile() {
+                let mut p = PWSTR::null();
+                if prof.DefaultDownloadFolderPath(&mut p).is_ok() && !p.is_null() {
+                    let s = take_pwstr(p);
+                    if !s.is_empty() {
+                        dl_dir = Some(std::path::PathBuf::from(s));
+                    }
+                }
+            }
+        }
+    }
+    dl_dir
+        .or_else(|| {
+            std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join("Downloads"))
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("Downloads"))
+}
+
 fn spawn_media_download(
     h: HWND,
     url: String,
@@ -568,8 +590,27 @@ impl Browser {
 
     pub fn on_media_download(&mut self, id: u64, req: DownloadReq) {
         match req.kind.as_str() {
-            "none" => self.notify("Медиафайл не найден на странице"),
-            "stream" => self.notify("Потоковое медиа (MSE/HLS) нельзя скачать одним файлом"),
+            "none" => self.notify("Медиа не найдено"),
+            "stream" => {
+                let Some(t) = self.tabs.iter().find(|t| t.id == id) else {
+                    return;
+                };
+                let Some(view) = t.web.as_ref() else {
+                    return;
+                };
+                if !allowed(&t.url) {
+                    self.notify("Медиа недоступно");
+                    return;
+                }
+                let folder = default_downloads_dir(view);
+                let title = if !t.title.is_empty() {
+                    t.title.clone()
+                } else {
+                    req.filename
+                };
+                let task = ytdlp::Task::start(t.url.clone(), title, req.video, folder);
+                self.add_download(web::Download::stream(task));
+            }
             "ok" => {}
             "http" => {
                 let Some(t) = self.tabs.iter().find(|t| t.id == id) else {
@@ -588,26 +629,7 @@ impl Browser {
                     String::new()
                 };
                 let filename = safe_media_filename(&req.filename, req.video);
-                let mut dl_dir = None;
-                unsafe {
-                    if let Ok(v13) = view.webview().cast::<ICoreWebView2_13>() {
-                        if let Ok(prof) = v13.Profile() {
-                            let mut p = PWSTR::null();
-                            if prof.DefaultDownloadFolderPath(&mut p).is_ok() && !p.is_null() {
-                                let s = take_pwstr(p);
-                                if !s.is_empty() {
-                                    dl_dir = Some(std::path::PathBuf::from(s));
-                                }
-                            }
-                        }
-                    }
-                }
-                let folder = dl_dir
-                    .or_else(|| {
-                        std::env::var_os("USERPROFILE")
-                            .map(|p| std::path::PathBuf::from(p).join("Downloads"))
-                    })
-                    .unwrap_or_else(|| std::path::PathBuf::from("Downloads"));
+                let folder = default_downloads_dir(view);
                 let dest = folder.join(filename);
                 let url = req.url;
                 let threads = self.prefs.valid_threads();

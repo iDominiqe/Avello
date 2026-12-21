@@ -407,6 +407,7 @@ fn display_sizes() {
 pub enum DownloadKind {
     WebView(ICoreWebView2DownloadOperation),
     Multi(Arc<downloads::Job>),
+    Stream(Arc<ytdlp::Task>),
     Past,
 }
 
@@ -472,6 +473,24 @@ impl Download {
             path: snap.path,
         }
     }
+    pub fn stream(task: Arc<ytdlp::Task>) -> Self {
+        let snap = task.snapshot();
+        Self {
+            kind: DownloadKind::Stream(task),
+            sample: (Instant::now(), snap.got, 0.0),
+            got: snap.got,
+            total: snap.total,
+            id: TRANSFER_SEQ.fetch_add(1, Ordering::Relaxed),
+            queued: None,
+            name: snap.name,
+            status: snap.status,
+            running: snap.running,
+            resumable: snap.resumable,
+            completed: snap.completed,
+            progress: snap.progress,
+            path: snap.path,
+        }
+    }
     pub fn speed(&self)->u64 { if self.running { self.sample.2 as u64 } else { 0 } }
 
     pub fn refresh(&mut self) {
@@ -479,6 +498,18 @@ impl Download {
             DownloadKind::Past => return,
             DownloadKind::Multi(job) => {
                 let snap = job.snapshot();
+                self.got = snap.got;
+                self.total = snap.total;
+                self.name = snap.name;
+                self.status = snap.status;
+                self.running = snap.running;
+                self.resumable = snap.resumable;
+                self.completed = snap.completed;
+                self.progress = snap.progress;
+                self.path = snap.path;
+            }
+            DownloadKind::Stream(task) => {
+                let snap = task.snapshot();
                 self.got = snap.got;
                 self.total = snap.total;
                 self.name = snap.name;

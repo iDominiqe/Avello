@@ -306,16 +306,18 @@ impl Browser {
         );
         if live {
             progress_strip(c, d, 124, y + 50, label_w);
-            c.btn(
-                R(right - 76, y + 14, 32, 32),
-                if d.running || d.queued.is_some() {
-                    "\u{e769}"
-                } else {
-                    "\u{e768}"
-                },
-                A::Download(d.id, 0),
-                false,
-            );
+            if !matches!(d.kind, web::DownloadKind::Stream(_)) {
+                c.btn(
+                    R(right - 76, y + 14, 32, 32),
+                    if d.running || d.queued.is_some() {
+                        "\u{e769}"
+                    } else {
+                        "\u{e768}"
+                    },
+                    A::Download(d.id, 0),
+                    false,
+                );
+            }
             c.btn(
                 R(right - 40, y + 14, 32, 32),
                 "\u{e711}",

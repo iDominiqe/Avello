@@ -642,4 +642,12 @@ pub(super) const ENTRIES: &[(&str, [&str; 4])] = &[
     ("Потоковое медиа (MSE/HLS) нельзя скачать одним файлом", ["Streaming media (MSE/HLS) cannot be saved as a single file", "Streaming-Medien (MSE/HLS) können nicht als Einzeldatei geladen werden", "El streaming (MSE/HLS) no se puede descargar en un archivo", "Les flux (MSE/HLS) ne peuvent pas être téléchargés en un seul fichier"]),
     ("Ошибка записи файла на диск", ["Failed to write file to disk", "Fehler beim Schreiben auf Datenträger", "Error al escribir el archivo en disco", "Erreur d'écriture sur le disque"]),
     ("Загрузка завершилась раньше времени", ["Download ended prematurely", "Download wurde vorzeitig beendet", "La descarga terminó antes de tiempo", "Le téléchargement s'est arrêté prématurément"]),
+    ("Медиа не найдено", ["Media not found", "Medien nicht gefunden", "No se encontró multimedia", "Aucun média trouvé"]),
+    ("Медиа недоступно", ["Media unavailable", "Medien nicht verfügbar", "Multimedia no disponible", "Média indisponible"]),
+    ("Подготовка yt-dlp…", ["Preparing yt-dlp…", "yt-dlp wird vorbereitet…", "Preparando yt-dlp…", "Préparation de yt-dlp…"]),
+    ("Установка yt-dlp…", ["Installing yt-dlp…", "yt-dlp wird installiert…", "Instalando yt-dlp…", "Installation de yt-dlp…"]),
+    ("Запуск yt-dlp…", ["Starting yt-dlp…", "yt-dlp wird gestartet…", "Iniciando yt-dlp…", "Démarrage de yt-dlp…"]),
+    ("Конвертация аудио…", ["Converting audio…", "Audio wird konvertiert…", "Convirtiendo audio…", "Conversion audio…"]),
+    ("Сборка видео и аудио…", ["Merging video and audio…", "Video und Audio werden zusammengefügt…", "Uniendo vídeo y audio…", "Fusion vidéo et audio…"]),
+    ("Ошибка yt-dlp", ["yt-dlp error", "yt-dlp-Fehler", "Error de yt-dlp", "Erreur yt-dlp"]),
 ];

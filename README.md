@@ -19,6 +19,9 @@
 ### Live Web Browsing & Avello Shield
 ![Avello Native Web Browsing](docs/screenshots/browsing-web.png)
 
+### Multi-Threaded Download Manager (`Ctrl+J`)
+![Avello Native Multi-Threaded Downloads](docs/screenshots/downloads-dark.png)
+
 ---
 
 ## Why Rust?
@@ -32,6 +35,8 @@ Most modern browsers bundle an extra Chromium/Node.js UI layer (Electron/CEF) on
 ---
 
 ## Speed & Memory vs. Chrome and Edge
+
+![Avello Native Performance Benchmarks](docs/screenshots/benchmark-chart.png)
 
 Measured on Windows x64 in isolated temporary profiles against local 300-card test pages (full methodology and raw runs in [PERFORMANCE.md](PERFORMANCE.md)):
 
@@ -52,6 +57,8 @@ Measured on Windows x64 in isolated temporary profiles against local 300-card te
 ---
 
 ## Turbo Boost, Streaming Connections & Downloads
+
+![Turbo 2.0 & Multi-Threaded Download Architecture](docs/screenshots/streaming-architecture.png)
 
 - **🚀 Turbo 2.0 & Streaming Site Connections (`Settings → Performance`)**
   - **Preconnect & DNS Warm-up**: **Standard** mode resolves eligible HTTPS shortcut hosts on hover (320 ms) and hints connections to related hosts; **Extended** adds preconnect hints for articles, docs, blogs, and wiki links.

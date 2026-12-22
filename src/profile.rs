@@ -127,6 +127,8 @@ pub struct Prefs {
     pub glass: bool,
     pub wallpaper: usize,
     pub theme_id:String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub theme_choices: std::collections::BTreeMap<String, themes::ThemeChoices>,
     #[serde(skip)]
     pub applied:themes::Applied,
     pub auto_update: bool,
@@ -213,12 +215,13 @@ impl Default for Prefs {
             page_priority: false,
             exceptions: vec![],
             sleep_minutes: 5,
-            accent: 2,
+            accent: design::DEFAULT_ACCENT,
             motion: true,
             glass: false,
             wallpaper: start::PLAIN,
             applied: Default::default(),
             theme_id:String::new(),
+            theme_choices: Default::default(),
             auto_update: true,
             target_hz: 0,
             download_threads: 6,

@@ -6,6 +6,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path, sync::mpsc};
 pub use style::{Applied, Backdrop, Effect, Layout, Shape, Style};
+pub(crate) use style::{contrast_ratio, ThemeChoices};
 // Stable profile value used by installed theme packages since 1.6.
 pub const IMPORTED: usize = 7;
 pub type Job = mpsc::Receiver<Result<Bundle, String>>;
@@ -90,6 +91,11 @@ struct Theme {
     style: Option<Style>,
 }
 impl Theme {
+    fn package_id(&self, data: &[u8]) -> Result<(String, Vec<u8>), String> {
+        let json = serde_json::to_vec(self).map_err(|_| "Ошибка темы")?;
+        let id = updater::sha256_hex(&[json.as_slice(), updater::sha256_hex(data).as_bytes()].concat());
+        Ok((id, json))
+    }
     // The shared catalog keeps a light fallback for older clients.
     fn ui_palette(&self) -> usize {
         if self.palette == 1 && self.name == "Аниме · Комната" {
@@ -239,6 +245,8 @@ impl Browser {
         fs::remove_file(file).map_err(|_| "Не удалось удалить тему")?;
         if self.prefs.theme_id == id {
             self.act(A::Palette(usize::from(self.prefs.light)));
+        }
+        if self.prefs.theme_choices.remove(id).is_some() {
             self.dirty = true;
             self.save();
         }
@@ -402,8 +410,8 @@ impl Browser {
     }
     fn install_theme(&mut self, Bundle { mut theme, data }: Bundle) -> Result<(), String> {
         let mut prefs = self.prefs.clone();
-        theme.configure(&mut prefs);
-        prefs.theme_id.clear();
+        if !theme.image.is_empty() { theme.image = "image.jpg".into(); }
+        prefs.select_package(&theme, theme.package_id(&data)?.0);
         let mut pixels = vec![];
         if !theme.image.is_empty() {
             if !(data.starts_with(&[255, 216, 255]) || data.starts_with(b"\x89PNG\r\n\x1a\n")) {
@@ -414,8 +422,6 @@ impl Browser {
             let decoded = start::decode(&temp);
             let _ = fs::remove_file(temp);
             pixels = start::effects(decoded.ok_or("Некорректная картинка")?, &prefs);
-            prefs.wallpaper = IMPORTED;
-            theme.image = "image.jpg".into();
         }
         if !unsafe { preview::show(self, &mut prefs, &mut pixels) } {
             return Ok(());
@@ -432,21 +438,17 @@ impl Browser {
         pixels: Vec<u32>,
     ) -> Result<(), String> {
         let mut prefs = self.prefs.clone();
-        theme.configure(&mut prefs);
         if !data.is_empty() {
-            prefs.wallpaper = IMPORTED;
             theme.image = "image.jpg".into();
         }
-        let json = serde_json::to_vec(&theme).map_err(|_| "Ошибка темы")?;
-        let id =
-            updater::sha256_hex(&[json.as_slice(), updater::sha256_hex(&data).as_bytes()].concat());
+        let (id, json) = theme.package_id(&data)?;
         let folder = root().join(&id);
         fs::create_dir_all(&folder).map_err(|_| "Не удалось создать папку темы")?;
         if !data.is_empty() {
             fs::write(folder.join("image.jpg"), data).map_err(|_| "Ошибка записи фона")?;
         }
         fs::write(folder.join("theme.json"), json).map_err(|_| "Ошибка сохранения темы")?;
-        prefs.theme_id = id;
+        prefs.select_package(&theme, id);
         let old = self.active_colors();
         self.prefs = prefs;
         self.settings_cache = None;

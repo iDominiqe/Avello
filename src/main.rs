@@ -288,6 +288,8 @@ enum Event {
     Suspended(u64),
     Capture(u64),
     Permission(u64, web::PermissionReq),
+    PermissionsReady(bool),
+    PermissionStorageFailed,
     Checked(u64, Instant, bool),
     RendererExited(u64),
     RendererStalled(u64),
@@ -505,6 +507,7 @@ struct Browser {
     extensions: extensions::Manager,
     profiles: profiles::Manager,
     session_perms: Vec<profile::SitePerm>,
+    permission_gate: web::permissions::Gate,
     recovery: Recovery,
     updater: updater::Manager,
     prefs: Prefs,
@@ -881,6 +884,11 @@ impl Browser {
         unsafe {
             SetFocus(self.h);
         }
+        if self.current().web.is_some() && self.permission_gate.queue(self.tabs[self.active].id, &url) {
+            self.tabs[self.active].url = url;
+            self.address();
+            return;
+        }
         if let Some(v) = &self.current().web {
             if shield::load_url(v, &self.current().page, &url).is_err() {
                 self.notify("Не удалось открыть адрес")
@@ -1014,12 +1022,15 @@ impl Browser {
             self.notify("Не удалось подключить Shield");
             return;
         }
-        let t_load = Instant::now();
-        if shield::load_url(&view, &self.tabs[index].page, &url).is_err() {
-            self.notify("Не удалось открыть адрес");
-            return;
+        self.permission_gate.prepare(&view, h);
+        if !self.permission_gate.queue(id, &url) {
+            let t_load = Instant::now();
+            if shield::load_url(&view, &self.tabs[index].page, &url).is_err() {
+                self.notify("Не удалось открыть адрес");
+                return;
+            }
+            preconnect::record_load_url(t_load.elapsed());
         }
-        preconnect::record_load_url(t_load.elapsed());
         let saves = self.effective_mode().saves_memory();
         let t = &mut self.tabs[index];
         t.url = url;
@@ -1148,7 +1159,8 @@ impl Browser {
                     } else {
                         request.append_action("Перевести страницу…", A::Translate(id));
                     }
-                    match request.show(self.h) {
+                    let Some(view) = self.tabs.iter().find(|t| t.id == id).and_then(|t| t.web.as_ref()) else { return };
+                    match request.show(self.h, view) {
                         Some(A::IncognitoLink) => {
                             if profiles::spawn_incognito(link_url.as_deref()).is_ok() {
                                 self.notify("Открыто окно инкогнито");
@@ -1299,6 +1311,28 @@ impl Browser {
                     t.capture = true;
                     t.wake();
                 }
+            }
+            Event::PermissionsReady(ok) => {
+                use web::permissions::Gate;
+                let next = if ok { Gate::Ready } else { Gate::Failed };
+                if let Gate::Pending(loads) = std::mem::replace(&mut self.permission_gate, next) {
+                    for (id, url) in loads {
+                        let Some(t) = self.tabs.iter().find(|t| t.id == id && t.url == url) else {continue};
+                        let Some(view) = &t.web else {continue};
+                        let start = Instant::now();
+                        if shield::load_url(view, &t.page, &url).is_err() {
+                            self.notify("Не удалось открыть адрес");
+                        }
+                        preconnect::record_load_url(start.elapsed());
+                    }
+                }
+                if !ok { self.notify("Не удалось сбросить разрешения WebView2"); }
+            }
+            Event::PermissionStorageFailed => {
+                if !matches!(self.permission_gate, web::permissions::Gate::Pending(_)) {
+                    self.permission_gate = web::permissions::Gate::Failed;
+                }
+                self.notify("Не удалось сбросить разрешения WebView2");
             }
             Event::Permission(id, req) => self.handle_permission_request(id, req),
             Event::Checked(id, epoch, ok) => {
@@ -1514,22 +1548,8 @@ impl Browser {
                 self.cursor_px = (x, y);
                 let a = self.at(x, y);
                 self.preview_hover(a);
-                let on_home = self.internal_page == 0 && self.site_tab().web.is_none();
-                if self.prefs.motion && on_home && prev_cursor != self.cursor_px {
-                    if self.ambient_home_active() {
-                        self.motion.ensure_timer(self.h, true);
-                    } else if self.prefs.wallpaper == themes::IMPORTED {
-                        let R(pl, pt, pw, ph) = self.geometry().page;
-                        let rect = RECT {
-                            left: (pl as f32 * self.scale).floor() as i32,
-                            top: (pt as f32 * self.scale).floor() as i32,
-                            right: ((pl + pw) as f32 * self.scale).ceil() as i32,
-                            bottom: ((pt + ph) as f32 * self.scale).ceil() as i32,
-                        };
-                        unsafe {
-                            InvalidateRect(self.h, &rect, 0);
-                        }
-                    }
+                if prev_cursor != self.cursor_px && self.ambient_home_active() {
+                    self.motion.ensure_timer(self.h, true);
                 }
                 if self.hover == a {
                     if self.prefs.motion && self.motion.header_hover && prev_cursor.0 != x && design::glow() >= 20 {
@@ -1754,7 +1774,13 @@ impl Browser {
                     }
                 }
             } else {
-                let _ = req.args.SetState(COREWEBVIEW2_PERMISSION_STATE_DEFAULT);
+                // Cancel is a one-time refusal, without a second runtime prompt.
+                // Older runtimes would persist a denial, so defer to their own UI.
+                let _ = req.args.SetState(if req.transient {
+                    COREWEBVIEW2_PERMISSION_STATE_DENY
+                } else {
+                    COREWEBVIEW2_PERMISSION_STATE_DEFAULT
+                });
             }
         }
     }
@@ -2871,6 +2897,7 @@ fn main() {
             extensions: extensions::Manager::load(&path()),
             profiles: profiles::Manager::new(active_ctx),
             session_perms: vec![],
+            permission_gate: Default::default(),
             recovery,
             updater: updater::Manager::default(),
             shield: shield::Engine::deferred(profile.prefs.shield.clone()),

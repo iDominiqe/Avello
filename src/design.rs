@@ -21,6 +21,7 @@ pub fn theme_index(p:&Prefs)->usize{
 }
 
 pub const ACCENTS: usize = 9;
+pub const DEFAULT_ACCENT: usize = 2;
 pub const ACCENT_NAMES: [&str; ACCENTS] =
     ["Мята", "Сирень", "Небо", "Персик", "Изумруд", "Роза", "Солнце", "Красный", "Коралл"];
 
@@ -45,32 +46,40 @@ impl Colors {
         }
     }
 }
-pub fn colors(p: &Prefs) -> Colors {
-    let (_,base,field,ink,dim,surface,light)=THEMES[theme_index(p)];
+pub fn accent_color(p: &Prefs, index: usize) -> u32 {
+    if let Some(style) = p.skin().filter(|_| index == p.applied.accent) {
+        return style.palette().accent;
+    }
+    let light = THEMES[theme_index(p)].6;
     let accents=if light {
         [0x00645e, 0x633caa, 0x155796, 0x933818, 0x0a693f, 0xa52759, 0x805700, 0xb51b33, 0xac352b]
     }else{
         [0x5ee0d4, 0xb89cff, 0x73b7ff, 0xf5a97f, 0x56dca0, 0xf28eb2, 0xf5ca5c, 0xf27482, 0xf08c7a]
     };
-    let mut palette=Colors {
+    match (p.palette, index) {
+        (ROOM, 5) => 0xb32678,
+        (6, 6) => 0xc43809,
+        (7, 6) => 0xf4fa24,
+        _ => accents[index % ACCENTS],
+    }
+}
+pub fn colors(p: &Prefs) -> Colors {
+    if let Some(style) = p.skin() {
+        let mut palette = style.palette();
+        if p.accent != p.applied.accent {
+            palette.accent = accent_color(p, p.accent);
+        }
+        return palette;
+    }
+    let (_,base,field,ink,dim,surface,_)=THEMES[theme_index(p)];
+    Colors {
         base,
         field,
         ink,
         dim,
         surface,
-        accent: match (p.palette, p.accent) {
-            (ROOM,5) => 0xb32678,
-            (6,6) => 0xc43809,
-            (7,6) => 0xf4fa24,
-            _ => accents[p.accent % ACCENTS],
-        },
-    };
-    if let Some(style)=p.skin(){
-        let mut styled=style.palette();
-        if p.accent!=p.applied.accent {styled.accent=palette.accent;}
-        palette=styled;
+        accent: accent_color(p, p.accent),
     }
-    palette
 }
 pub unsafe fn apply_dwm(h: HWND, light: bool, border_rgb: u32) {
     let dark = (!light) as i32;

@@ -2,17 +2,7 @@
 use super::*;
 use crate::appearance::{Choice, DENSITY, PANEL_ROWS, ROW, SPLIT};
 
-const SWATCHES: [(usize, u32); 9] = [
-    (2, 0x2784ff),
-    (4, 0x12cc89),
-    (6, 0xffd32e),
-    (3, 0xff892a),
-    (7, 0xff4258),
-    (5, 0xff52bd),
-    (1, 0x9a6aff),
-    (0, 0x20e1d3),
-    (8, 0xff8b76),
-];
+const SWATCHES: [usize; design::ACCENTS] = [2, 4, 6, 3, 7, 5, 1, 0, 8];
 fn grow(R(x, y, w, h): R, d: i32) -> R {
     R(x - d, y - d, w + d * 2, h + d * 2)
 }
@@ -97,7 +87,7 @@ impl Canvas {
             design::ACCENT_NAMES[selected]
         };
         self.text(R(x + w - 94, y, 94, 20), label, 13, self.accent, 600, true);
-        for (j, (i, col)) in SWATCHES.into_iter().enumerate() {
+        for (j, i) in SWATCHES.into_iter().enumerate() {
             let cx = swatch_x(x, w, j as i32);
             let cy = y + 45;
             let a = A::Look(Choice::Tone(i));
@@ -112,13 +102,7 @@ impl Canvas {
                 11
             };
             let r = R(cx - d, cy - d, d * 2, d * 2);
-            let tint = if active
-                && (p.skin().is_some() && p.applied.accent == i || design::cyber(p) && i == 6)
-            {
-                self.accent
-            } else {
-                col
-            };
+            let tint = design::accent_color(p, i);
             self.halo(
                 r,
                 d,
@@ -136,7 +120,8 @@ impl Canvas {
             self.fill(grow(r, -3), d - 3, tint);
             self.fill(R(cx - 5, cy - d + 3, 10, 3), 2, mix(tint, 0xffffff, 0.39));
             if active {
-                self.icon(r, "\u{e73e}", 13, 0x101927);
+                let mark = if themes::contrast_ratio(tint, 0xffffff) >= 4.5 { 0xffffff } else { 0x080b10 };
+                self.icon(r, "\u{e73e}", 13, mark);
             }
         }
     }
@@ -587,7 +572,7 @@ impl Browser {
 
 #[test]
 fn swatches_fit_narrow_panel_and_cover_every_accent() {
-    let mut ids = SWATCHES.map(|s| s.0);
+    let mut ids = SWATCHES;
     ids.sort();
     assert_eq!(ids, std::array::from_fn::<_, { design::ACCENTS }, _>(|i| i));
     let w = (SPLIT - 20) * 47 / 100 - 38;

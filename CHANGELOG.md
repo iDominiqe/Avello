@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.6.4 · Permissions, theme preferences and download reliability
+
+- Avello stores decisions for camera, microphone, location, notifications, clipboard reads and multiple downloads. Before the first navigation, Avello clears legacy WebView2 overrides for these HTTP(S) permissions. Guest decisions remain in memory.
+- Website context menus accept keyboard navigation and return focus to the page on dismissal.
+- Installed themes remember individual accent, font, radius and glass preferences. Swatches use the same palette as the interface. Switching back to Native restores the previous choices or the default Sky accent.
+- Flat wallpapers stay stationary and no longer trigger full-page redraws on pointer movement. Ambient effects remain available.
+- Parallel downloads coordinate tool installation across processes. Verified tools are staged separately and become visible only after installation completes.
+
 ## 2.6.3 · Antigravity / Codex Dark Theme & Anti-Aliased D2D UI
 
 - Redesigned the default **Avello Dark** theme (`src/design.rs`, `src/profile.rs`) into a deep obsidian-graphite palette (`#0d0f14` base, `#161922` elevated surfaces, `#222633` hover, `#f3f5f9` / `#8f97a8` typography, crisp `#73b7ff` default accent, and restrained neutral dark accents).
@@ -13,6 +21,18 @@
 - Added inline progress percentage/bar and **Show update window** restore action on `avello://updates` and the update banner (`src/paint.rs`, `src/main.rs`).
 - Upgraded `src/updater/apply.ps1` with a centered theme-matched progress splash window during the brief browser close-and-relaunch swap (`--no-splash` preserved for automated headless tests).
 - Localized all new updater strings across `RU / EN / DE / ES / FR` (`src/i18n/dict.rs`) and bumped application metadata to `2.6.2` (`Cargo.toml`, `icon.rc`).
+
+## 2.6.1 · Streaming downloads
+
+- Added automatic FFmpeg installation and updated format selection for Pinterest and YouTube.
+
+## 2.6.0 · Browsing and site controls
+
+- Added incognito windows with Ctrl+Shift+N, print and save commands, site permission controls and improvements to video detection on Reddit and feed pages.
+
+## 2.5.0 · Living Themes
+
+- Added ambient particles, pointer lighting and motion for imported wallpapers. Version 2.6.4 removes the motion of flat backgrounds.
 
 ## 2.4.0 · Studio Visuals: UI Shapes, Glow & Atmospheric Gradients
 

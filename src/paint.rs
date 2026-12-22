@@ -1697,14 +1697,6 @@ impl Browser {
         let edge = mix(field, c.accent, 0.32);
         let backdrop = design::backdrop();
         let cursor = self.home_cursor_norm();
-        let parallax = if self.prefs.motion && !plain {
-            (
-                (-cursor.0 * 10.).round() as i32,
-                (-cursor.1 * 8.).round() as i32,
-            )
-        } else {
-            (0, 0)
-        };
         if plain {
             if backdrop == themes::Backdrop::Solid {
                 c.fill(self.geometry().page,0,if light && self.prefs.skin().is_none(){0xffffff}else{c.base});
@@ -1712,7 +1704,7 @@ impl Browser {
                 c.studio_backdrop(x, y, width, height, dirty, field, backdrop, design::glow());
             }
         } else {
-            c.wallpaper(x, y, width, height, dirty, &self.scene, cyber, parallax);
+            c.wallpaper(x, y, width, height, dirty, &self.scene, cyber);
         }
         if self.prefs.motion {
             effects::draw_home_effects(

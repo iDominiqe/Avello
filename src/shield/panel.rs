@@ -271,6 +271,21 @@ impl Browser {
         rows
     }
 
+    fn notify_permission_change(&mut self, message: &str) {
+        if self.dirty && !self.profiles.guest {
+            // save() has already reported the write error.
+            return;
+        }
+        if matches!(self.permission_gate, web::permissions::Gate::Failed) {
+            self.notify("Не удалось сбросить разрешения WebView2");
+            if let Some(view) = self.tabs.iter().find_map(|t| t.web.as_ref()) {
+                self.permission_gate.prepare(view, self.h);
+            }
+        } else {
+            self.notify(message);
+        }
+    }
+
     pub fn shield_action(&mut self, action: Action) {
         if self.internal_page != 7 {
             return;
@@ -304,7 +319,7 @@ impl Browser {
                         self.dirty = true;
                         self.save();
                     }
-                    self.notify("Обновите сайт клавишей F5");
+                    self.notify_permission_change("Обновите сайт клавишей F5");
                 }
                 return;
             }
@@ -316,7 +331,7 @@ impl Browser {
                     self.dirty = true;
                     self.save();
                 }
-                self.notify("Разрешения сайтов очищены");
+                self.notify_permission_change("Разрешения сайтов очищены");
                 return;
             }
             Action::Pause => {

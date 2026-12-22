@@ -34,12 +34,19 @@ impl WebMenu {
         self.link_url.take()
     }
 
-    pub fn show(mut self, owner: HWND) -> Option<A> {
+    pub fn show(mut self, owner: HWND, view: &WebView) -> Option<A> {
         unsafe {
             if GetForegroundWindow() != owner {
                 return None;
             }
-            match present(owner, &mut self.list, self.anchor) {
+            // The renderer has its own keyboard queue. Mouse capture alone
+            // doesn't route arrows and Escape to our non-activating popup.
+            SetFocus(owner);
+            let choice = present(owner, &mut self.list, self.anchor);
+            if GetForegroundWindow() == owner && GetFocus() == owner {
+                let _ = view.focus();
+            }
+            match choice {
                 Some(A::Item(command)) => {
                     let _ = self.args.SetSelectedCommandId(command as i32);
                     None

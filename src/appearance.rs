@@ -142,13 +142,7 @@ impl Prefs {
         true
     }
     fn switch_mode(&mut self, mode: usize, light: bool) {
-        let native = self.mode_index().is_some();
-        let (accent, glass) = (self.accent, self.glass);
         self.native_theme(usize::from(light));
-        if native {
-            self.accent = accent;
-            self.glass = glass;
-        }
         self.appearance.auto = mode == 0;
     }
 }

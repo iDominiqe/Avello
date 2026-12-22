@@ -107,7 +107,7 @@ fn luminance(rgb: u32) -> f32 {
     0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
 }
 
-pub(super) fn contrast_ratio(a: u32, b: u32) -> f32 {
+pub(crate) fn contrast_ratio(a: u32, b: u32) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
@@ -310,7 +310,45 @@ impl Theme {
     }
 }
 
+// Record only the four controls a package can override. Native light/dark
+// share one entry so an automatic Windows mode change keeps personal choices.
+#[derive(Serialize, Deserialize, Clone, Copy)]
+pub struct ThemeChoices {
+    accent: usize,
+    font: usize,
+    radius: u8,
+    glass: bool,
+}
+
 impl Prefs {
+    fn remember_style(&mut self) {
+        if (self.theme_id.is_empty() && self.skin().is_some())
+            || (!self.theme_id.is_empty() && !valid_id(&self.theme_id))
+        {
+            return;
+        }
+        self.theme_choices.insert(self.theme_id.clone(), ThemeChoices {
+            accent: self.accent,
+            font: self.appearance.font,
+            radius: self.appearance.radius,
+            glass: self.glass,
+        });
+    }
+    fn recall_style(&mut self) {
+        if let Some(choice) = self.theme_choices.get(&self.theme_id) {
+            if choice.accent < design::ACCENTS { self.accent = choice.accent; }
+            self.appearance.font = choice.font;
+            self.appearance.radius = choice.radius;
+            self.appearance.normalize();
+            self.glass = choice.glass;
+        }
+    }
+    pub(super) fn select_package(&mut self, theme: &Theme, id: String) {
+        self.remember_style();
+        theme.configure(self);
+        self.theme_id = id;
+        self.recall_style();
+    }
     pub fn skin(&self) -> Option<Style> {
         self.applied.style
     }
@@ -351,13 +389,17 @@ impl Prefs {
         self.native_theme(usize::from(self.light));
     }
     pub fn native_theme(&mut self, i: usize) {
+        self.remember_style();
         self.theme_id.clear();
         self.appearance.auto = false;
         self.applied = Applied::default();
         self.light = i == 1;
         self.palette = usize::from(self.light);
-        self.accent = 0;
+        self.accent = design::DEFAULT_ACCENT;
+        self.appearance.font = 0;
+        self.appearance.radius = 0;
         self.glass = false;
+        self.recall_style();
         self.wallpaper = start::PLAIN;
         self.dim_percent = 0;
         self.blur_radius = 0;
@@ -371,6 +413,31 @@ mod tests {
         parse(include_bytes!("../../docs/vision.json")).unwrap()
     }
     #[test]
+    fn installed_and_native_overrides_survive_switching_and_restart() {
+        let mut p = Prefs::default();
+        let theme = vision();
+        p.accent = 8;
+        p.appearance.font = 2;
+        p.select_package(&theme, "a".repeat(64));
+        p.accent = 4;
+        p.appearance.font = 3;
+        p.appearance.radius = 16;
+        p.glass = false;
+        p.select_package(&theme, "b".repeat(64));
+        assert_eq!(p.accent, theme.accent);
+        assert!(p.glass);
+        let mut p: Prefs = serde_json::from_value(serde_json::to_value(p).unwrap()).unwrap();
+        p.native_theme(0);
+        assert_eq!((p.accent, p.appearance.font, p.appearance.radius), (8, 2, 0));
+        p.select_package(&theme, "a".repeat(64));
+        assert_eq!((p.accent, p.appearance.font, p.appearance.radius), (4, 3, 16));
+        assert!(!p.glass);
+        for i in 0..design::ACCENTS {
+            p.accent = i;
+            assert_eq!(design::colors(&p).accent, design::accent_color(&p, i));
+        }
+    }
+    #[test]
     fn native_reset_preserves_site_settings_and_shortcuts() {
         let mut p = Prefs::default();
         assert_eq!(p.wallpaper, start::PLAIN);
@@ -382,6 +449,7 @@ mod tests {
         p.theme_id = "A".repeat(64);
         for n in 0..=1 {
             p.native_theme(n);
+            assert_eq!(p.accent, design::DEFAULT_ACCENT);
             assert!(p.skin().is_none() && p.theme_id.is_empty());
             assert!(!p.glass && p.wallpaper == start::PLAIN);
             assert_eq!(p.tiles.len(), links);

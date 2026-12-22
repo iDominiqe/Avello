@@ -1,4 +1,13 @@
-# Avello Native 2.4.0 · Windows x64
+# Avello Native 2.6.4 · Windows x64
+
+### Changes in 2.6.4
+
+- In **Settings → Appearance**, each installed theme remembers its accent, font, corner radius and glass setting. Native light and dark modes share these preferences. Single-image wallpapers stay still.
+- Arrow keys and Escape work in website context menus. Closing a menu returns keyboard input to the page.
+- Manage saved decisions under **Avello Shield → Site permissions**. Press F5 to reload an open page after changing access. Guest decisions expire when the session ends.
+- Concurrent video downloads share one installation per tool. Other tasks wait until yt-dlp or FFmpeg is ready.
+
+Open **Settings → Updates** to update Avello or download [AvelloSetup.exe](https://github.com/iDominiqe/Avello/releases/latest/download/AvelloSetup.exe) for a new installation.
 
 ### Studio Visuals: Shapes, Glow & Atmospheric Gradients
 

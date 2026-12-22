@@ -710,6 +710,7 @@ pub(super) const ENTRIES: &[(&str, [&str; 4])] = &[
     ("Разрешения сайтов", ["Site permissions", "Website-Berechtigungen", "Permisos del sitio", "Autorisations des sites"]),
     ("Очистить разрешения", ["Clear permissions", "Berechtigungen löschen", "Borrar permisos", "Effacer les autorisations"]),
     ("Сбросить сохранённые ответы для камер, микрофона и др.", ["Reset saved decisions for camera, microphone, etc.", "Gespeicherte Entscheidungen für Kamera, Mikrofon usw. zurücksetzen", "Restablecer decisiones guardadas para cámara, micrófono, etc.", "Réinitialiser les choix enregistrés pour caméra, micro, etc."]),
+    ("Не удалось сбросить разрешения WebView2", ["Could not reset WebView2 permissions", "WebView2-Berechtigungen konnten nicht zurückgesetzt werden", "No se pudieron restablecer los permisos de WebView2", "Impossible de réinitialiser les autorisations WebView2"]),
     ("Разрешения сайтов очищены", ["Site permissions cleared", "Website-Berechtigungen gelöscht", "Permisos del sitio borrados", "Autorisations des sites effacées"]),
     ("Разрешено", ["Allowed", "Erlaubt", "Permitido", "Autorisé"]),
     ("Запрещено", ["Blocked", "Blockiert", "Bloqueado", "Bloqué"]),

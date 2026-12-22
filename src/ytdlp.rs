@@ -254,12 +254,48 @@ fn http_get_https(initial_url: &str, max_bytes: usize, timeout_ms: i32) -> Resul
     Err("Слишком много редиректов".into())
 }
 
-fn ensure_ytdlp() -> Result<PathBuf, String> {
+// Each tool has one installer across worker threads and separate Avello
+// processes. The OS drops the lock even if an installer exits unexpectedly.
+fn installation_lock(dir: &Path, tool: &str, state: &AtomicU8) -> std::io::Result<fs::File> {
+    fs::create_dir_all(dir)?;
+    let file = fs::File::options().create(true).truncate(false).read(true).write(true)
+        .open(dir.join(format!(".{tool}.lock")))?;
+    loop {
+        if state.load(Ordering::SeqCst) != STATE_RUNNING {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(fs::TryLockError::Error(err)) => return Err(err),
+        }
+    }
+}
+
+struct Stage(PathBuf);
+impl Stage {
+    fn create(dir: &Path) -> std::io::Result<Self> {
+        let path = dir.join(format!(".install-{}", passwords::random_nonce()));
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn ensure_ytdlp(task: &Task) -> Result<PathBuf, String> {
     if let Some(p) = find_ytdlp() {
         return Ok(p);
     }
     let dir = tools_dir().ok_or("Не определена папка LOCALAPPDATA")?;
-    fs::create_dir_all(&dir).map_err(|e| format!("Ошибка создания папки Tools: {e}"))?;
+    let _lock = installation_lock(&dir, "yt-dlp", &task.state)
+        .map_err(|e| format!("Ошибка установки yt-dlp: {e}"))?;
+    if let Some(p) = find_ytdlp() {
+        return Ok(p);
+    }
     let json = http_get_https(RELEASE_API, MAX_API_BYTES, 8000)?;
     let (dl_url, expected_size, expected_hash) =
         parse_release_asset(&json).ok_or("Не найден yt-dlp.exe в релизе GitHub")?;
@@ -271,9 +307,9 @@ fn ensure_ytdlp() -> Result<PathBuf, String> {
         return Err("SHA-256 yt-dlp.exe не совпал".into());
     }
     let dest = dir.join("yt-dlp.exe");
-    let tmp = dir.join("yt-dlp.exe.tmp");
+    let stage = Stage::create(&dir).map_err(|e| format!("Ошибка установки yt-dlp: {e}"))?;
+    let tmp = stage.0.join("yt-dlp.exe");
     fs::write(&tmp, &bytes).map_err(|e| format!("Не удалось записать yt-dlp: {e}"))?;
-    let _ = fs::remove_file(&dest);
     fs::rename(&tmp, &dest).map_err(|e| format!("Не удалось сохранить yt-dlp: {e}"))?;
     Ok(dest)
 }
@@ -298,10 +334,11 @@ fn ensure_ffmpeg(task: &Task) -> Option<PathBuf> {
         return Some(p);
     }
     let dir = tools_dir()?;
-    if fs::create_dir_all(&dir).is_err() {
-        return None;
-    }
     *task.status.lock().unwrap() = "Установка ffmpeg…".into();
+    let _lock = installation_lock(&dir, "ffmpeg", &task.state).ok()?;
+    if let Some(p) = find_ffmpeg() {
+        return Some(p);
+    }
     let json = http_get_https(FFMPEG_RELEASE_API, MAX_API_BYTES, 8000).ok()?;
     let (dl_url, expected_size, expected_hash) =
         parse_release_asset_named(&json, FFMPEG_ASSET_NAME, MAX_FFMPEG_ZIP_BYTES as u64)?;
@@ -313,14 +350,12 @@ fn ensure_ffmpeg(task: &Task) -> Option<PathBuf> {
     }
     extensions::validate_zip_with_limit(&bytes, MAX_FFMPEG_UNPACK_BYTES).ok()?;
 
-    let zip_tmp = dir.join("ffmpeg-dl.zip");
-    let stage = dir.join(format!("ffmpeg-stage-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&stage);
-    if fs::write(&zip_tmp, &bytes).is_err() || fs::create_dir_all(&stage).is_err() {
-        let _ = fs::remove_file(&zip_tmp);
-        let _ = fs::remove_dir_all(&stage);
-        return None;
-    }
+    let work = Stage::create(&dir).ok()?;
+    let zip_tmp = work.0.join("ffmpeg.zip");
+    let stage = work.0.join("unpacked");
+    fs::write(&zip_tmp, &bytes).ok()?;
+    drop(bytes);
+    fs::create_dir(&stage).ok()?;
     let ok = Command::new(r"C:\Windows\System32\tar.exe")
         .arg("-xf")
         .arg(&zip_tmp)
@@ -329,32 +364,36 @@ fn ensure_ffmpeg(task: &Task) -> Option<PathBuf> {
         .creation_flags(CREATE_NO_WINDOW)
         .status()
         .is_ok_and(|s| s.success());
-    let _ = fs::remove_file(&zip_tmp);
     if !ok {
-        let _ = fs::remove_dir_all(&stage);
         return None;
     }
-    let bin_exe = find_file_in(&stage, "ffmpeg.exe");
-    let dest_dir = dir.join("ffmpeg");
-    let installed = bin_exe.and_then(|exe_path| {
-        let bin_dir = exe_path.parent()?;
-        let _ = fs::remove_dir_all(&dest_dir);
-        fs::create_dir_all(&dest_dir).ok()?;
-        for entry in fs::read_dir(bin_dir).ok()?.flatten() {
-            let p = entry.path();
-            if p.is_file() {
-                let name = entry.file_name();
-                let lower = name.to_string_lossy().to_ascii_lowercase();
-                if lower.ends_with(".exe") || lower.ends_with(".dll") {
-                    fs::copy(&p, dest_dir.join(name)).ok()?;
-                }
-            }
+    let exe = find_file_in(&stage, "ffmpeg.exe")?;
+    publish_ffmpeg(&dir, &work, exe.parent()?).ok()
+}
+
+fn publish_ffmpeg(dir: &Path, work: &Stage, bin_dir: &Path) -> std::io::Result<PathBuf> {
+    let ready = work.0.join("ready");
+    fs::create_dir(&ready)?;
+    for entry in fs::read_dir(bin_dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let lower = name.to_string_lossy().to_ascii_lowercase();
+        if entry.file_type()?.is_file() && (lower.ends_with(".exe") || lower.ends_with(".dll")) {
+            fs::rename(entry.path(), ready.join(name))?;
         }
-        let final_exe = dest_dir.join("ffmpeg.exe");
-        final_exe.is_file().then_some(final_exe)
-    });
-    let _ = fs::remove_dir_all(&stage);
-    installed
+    }
+    if !ready.join("ffmpeg.exe").is_file() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    let dest = dir.join("ffmpeg");
+    let exe = dest.join("ffmpeg.exe");
+    if exe.is_file() {return Ok(exe)}
+    if dest.exists() {
+        // Preserve incomplete directories from older versions outside staging.
+        fs::rename(&dest, dir.join(format!("ffmpeg-incomplete-{}", passwords::random_nonce())))?;
+    }
+    fs::rename(ready, dest)?;
+    Ok(exe)
 }
 
 pub fn parse_progress_line(line: &str) -> Option<(u64, u64)> {
@@ -635,7 +674,7 @@ fn run_task(
         task.state.store(STATE_FAILED, Ordering::SeqCst);
         return;
     }
-    let bin = match ensure_ytdlp() {
+    let bin = match ensure_ytdlp(&task) {
         Ok(p) => p,
         Err(e) => {
             if task.state.load(Ordering::SeqCst) == STATE_RUNNING {
@@ -687,6 +726,44 @@ fn run_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_installers_publish_one_complete_tool_and_keep_the_previous_copy() {
+        let dir = Stage::create(&std::env::temp_dir()).unwrap();
+        let starts = std::sync::Barrier::new(4);
+        let installs = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let state = AtomicU8::new(STATE_RUNNING);
+                    starts.wait();
+                    let _lock = installation_lock(&dir.0, "ffmpeg", &state).unwrap();
+                    if !dir.0.join("ffmpeg/ffmpeg.exe").exists() {
+                        installs.fetch_add(1, Ordering::SeqCst);
+                        let stage = Stage::create(&dir.0).unwrap();
+                        let bin = stage.0.join("bin");
+                        fs::create_dir(&bin).unwrap();
+                        fs::write(bin.join("ffmpeg.exe"), b"exe").unwrap();
+                        fs::write(bin.join("codec.dll"), b"dll").unwrap();
+                        fs::write(bin.join("notes.txt"), b"notes").unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(40));
+                        publish_ffmpeg(&dir.0, &stage, &bin).unwrap();
+                    }
+                    assert_eq!(fs::read(dir.0.join("ffmpeg/codec.dll")).unwrap(), b"dll");
+                    assert!(!dir.0.join("ffmpeg/notes.txt").exists());
+                });
+            }
+        });
+        assert_eq!(installs.load(Ordering::SeqCst), 1);
+        let failed = Stage::create(&dir.0).unwrap();
+        let empty = failed.0.join("empty");
+        fs::create_dir(&empty).unwrap();
+        assert!(publish_ffmpeg(&dir.0, &failed, &empty).is_err());
+        assert_eq!(fs::read(dir.0.join("ffmpeg/ffmpeg.exe")).unwrap(), b"exe");
+        let cancel = AtomicU8::new(STATE_CANCELLED);
+        assert_eq!(installation_lock(&dir.0, "ffmpeg", &cancel).unwrap_err().kind(),
+            std::io::ErrorKind::Interrupted);
+    }
 
     #[test]
     fn parses_ytdlp_release_asset_with_sha256() {

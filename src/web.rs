@@ -141,10 +141,13 @@ fn spawn_probe(id: u64, url: String, cookies: String, threads: usize, h: HWND) {
     });
 }
 
+pub mod permissions;
+
 pub struct PermissionReq {
     pub origin: String,
     pub kind: &'static str,
     pub capture: bool,
+    pub transient: bool,
     pub args: ICoreWebView2PermissionRequestedEventArgs,
     pub deferral: ICoreWebView2Deferral,
 }
@@ -200,16 +203,7 @@ pub fn attach(view: &WebView, h: HWND, id: u64, threads: Arc<AtomicUsize>) {
                     a.PermissionKind(&mut kind)?;
                     let capture = kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA
                         || kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE;
-                    let kind_key = match kind {
-                        COREWEBVIEW2_PERMISSION_KIND_CAMERA => Some("camera"),
-                        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => Some("microphone"),
-                        COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => Some("geolocation"),
-                        COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => Some("notifications"),
-                        COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => Some("clipboard"),
-                        COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS => Some("downloads"),
-                        _ => None,
-                    };
-                    if let Some(key) = kind_key {
+                    if let Some(key) = permissions::key(kind) {
                         let mut uri_pw = PWSTR::null();
                         if a.Uri(&mut uri_pw).is_ok() {
                             let raw_uri = take_pwstr(uri_pw);
@@ -219,6 +213,11 @@ pub fn attach(view: &WebView, h: HWND, id: u64, threads: Arc<AtomicUsize>) {
                                 .map(|u| u.origin().ascii_serialization())
                             {
                                 if let Ok(deferral) = a.GetDeferral() {
+                                    let transient = a.cast::<ICoreWebView2PermissionRequestedEventArgs3>()
+                                        .and_then(|args| args.SetSavesInProfile(false)).is_ok();
+                                    if !transient {
+                                        send(h, Event::PermissionStorageFailed);
+                                    }
                                     send(
                                         h,
                                         Event::Permission(
@@ -227,6 +226,7 @@ pub fn attach(view: &WebView, h: HWND, id: u64, threads: Arc<AtomicUsize>) {
                                                 origin,
                                                 kind: key,
                                                 capture,
+                                                transient,
                                                 args: a,
                                                 deferral,
                                             },

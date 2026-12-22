@@ -2,17 +2,21 @@
 //! Injects a reversible DOM text walker on demand and translates batches over WinHTTP.
 use super::*;
 use serde::Deserialize;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, Weak};
 use webview2_com::WebMessageReceivedEventHandler;
 use windows_sys::Win32::Foundation::HWND;
 use wry::WebView;
+mod local;
+pub use local::installed as local_installed;
 
 const SCRIPT: &str = include_str!("translate.js");
 const SEP: &str = "\n§§§\n";
 const MAX_BATCH_ITEMS: usize = 16;
 const MAX_BATCH_ENCODED: usize = 1150;
-const MAX_WORKERS: usize = 4;
+const MAX_WORKERS: usize = 3;
+const MAX_QUEUED: usize = 256;
+pub const READY: u32 = WM_APP + 12;
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
 pub const TARGETS: &[(&str, &str)] = &[
@@ -30,7 +34,7 @@ pub const TARGETS: &[(&str, &str)] = &[
     ("zh-CN", "中文"),
 ];
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 pub struct TabState {
     pub active: bool,
     pub target: Option<String>,
@@ -41,10 +45,18 @@ pub struct TabState {
     pub applied: usize,
     pub failed: usize,
     pub notified: bool,
+    pub local: Option<bool>,
+    pub install: bool,
+    inbox: Option<Arc<Mutex<Vec<Reply>>>>,
 }
 
 impl TabState {
     pub fn reset(&mut self) {
+        // Dropping the only long-lived strong reference cancels queued work
+        // and prevents a late reply from affecting a subsequent document.
+        self.inbox = None;
+        self.local = None;
+        self.install = false;
         self.active = false;
         self.target = None;
         self.source = None;
@@ -87,9 +99,7 @@ pub fn target_display(code: &str) -> String {
 pub fn start_script(nonce: &str, job: u64, target: &str) -> String {
     let n = serde_json::to_string(nonce).unwrap_or_else(|_| "\"\"".into());
     let t = serde_json::to_string(target).unwrap_or_else(|_| "\"ru\"".into());
-    format!(
-        "{SCRIPT}\nwindow.__avelloTr && window.__avelloTr.start({n}, {job}, {t});"
-    )
+    format!("{SCRIPT}\nwindow.__avelloTr && window.__avelloTr.start({n}, {job}, {t});")
 }
 
 pub fn apply_script(job: u64, pairs: &[(u64, String)]) -> String {
@@ -107,6 +117,8 @@ struct IpcPacket {
     kind: String,
     job: u64,
     target: String,
+    #[serde(default)]
+    source: String,
     #[serde(default)]
     items: Vec<(u64, String)>,
 }
@@ -130,7 +142,10 @@ pub fn attach_ipc(view: &WebView, h: HWND, id: u64, nonce: String) {
                 let Ok(pkt) = serde_json::from_str::<IpcPacket>(&json) else {
                     return Ok(());
                 };
-                if pkt.av_tr_n != nonce {
+                if pkt.av_tr_n != nonce
+                    || pkt.items.len() > 80
+                    || pkt.items.iter().any(|(_, s)| s.len() > 32 * 1024)
+                {
                     return Ok(());
                 }
                 send(
@@ -140,6 +155,7 @@ pub fn attach_ipc(view: &WebView, h: HWND, id: u64, nonce: String) {
                         job: pkt.job,
                         kind: pkt.kind,
                         target: pkt.target,
+                        source: pkt.source,
                         items: pkt.items,
                     },
                 );
@@ -154,10 +170,20 @@ pub fn percent_encode(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
-pub fn build_query_path(target: &str, text: &str) -> Vec<u16> {
+pub fn source_hint(lang: &str, target: &str) -> &'static str {
+    let base = lang.split(['-', '_']).next().unwrap_or("");
+    TARGETS
+        .iter()
+        .map(|(code, _)| *code)
+        .find(|code| code.eq_ignore_ascii_case(base) && !code.eq_ignore_ascii_case(target))
+        .unwrap_or("auto")
+}
+
+fn build_query_path(source: &str, target: &str, text: &str) -> Vec<u16> {
+    let sl = percent_encode(source);
     let tl = percent_encode(target);
     let q = percent_encode(text);
-    let path = format!("/translate_a/single?client=gtx&sl=auto&tl={tl}&dt=t&q={q}");
+    let path = format!("/translate_a/single?client=gtx&sl={sl}&tl={tl}&dt=t&q={q}");
     path.encode_utf16().chain(Some(0)).collect()
 }
 
@@ -167,14 +193,15 @@ pub fn parse_response(bytes: &[u8]) -> Option<(String, Option<String>)> {
     let segments = root.first()?.as_array()?;
     let mut out = String::new();
     for seg in segments {
-        if let Some(part) = seg.as_array().and_then(|a| a.first()).and_then(|v| v.as_str()) {
+        if let Some(part) = seg
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|v| v.as_str())
+        {
             out.push_str(part);
         }
     }
-    let src = root
-        .get(2)
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
+    let src = root.get(2).and_then(|v| v.as_str()).map(str::to_string);
     if out.is_empty() {
         return None;
     }
@@ -182,9 +209,7 @@ pub fn parse_response(bytes: &[u8]) -> Option<(String, Option<String>)> {
 }
 
 fn split_sep(text: &str) -> Vec<String> {
-    text.split("§§§")
-        .map(|s| s.trim().to_string())
-        .collect()
+    text.split("§§§").map(|s| s.trim().to_string()).collect()
 }
 
 fn split_long_text(text: &str, max_encoded: usize) -> Vec<String> {
@@ -216,12 +241,16 @@ fn split_long_text(text: &str, max_encoded: usize) -> Vec<String> {
     parts
 }
 
-fn translate_single_http(target: &str, text: &str) -> Option<(String, Option<String>)> {
+fn translate_single_http(
+    source: &str,
+    target: &str,
+    text: &str,
+) -> Option<(String, Option<String>)> {
     let chunks = split_long_text(text, MAX_BATCH_ENCODED);
     let mut combined = String::new();
     let mut detected = None;
     for chunk in chunks {
-        let path = build_query_path(target, &chunk);
+        let path = build_query_path(source, target, &chunk);
         let bytes = google::get("translate.googleapis.com", &path, MAX_RESPONSE_BYTES)?;
         let (part, src) = parse_response(&bytes)?;
         if detected.is_none() {
@@ -232,30 +261,34 @@ fn translate_single_http(target: &str, text: &str) -> Option<(String, Option<Str
     Some((combined, detected))
 }
 
-fn translate_batch_recursive(target: &str, texts: &[&str]) -> Option<(Vec<String>, Option<String>)> {
+fn translate_batch_recursive(
+    source: &str,
+    target: &str,
+    texts: &[&str],
+) -> Option<(Vec<String>, Option<String>)> {
     if texts.is_empty() {
         return Some((Vec::new(), None));
     }
     if texts.len() == 1 {
-        let (res, src) = translate_single_http(target, texts[0])?;
+        let (res, src) = translate_single_http(source, target, texts[0])?;
         return Some((vec![res], src));
     }
     let joined = texts.join(SEP);
     if percent_encode(&joined).len() <= MAX_BATCH_ENCODED {
-        let path = build_query_path(target, &joined);
-        if let Some(bytes) = google::get("translate.googleapis.com", &path, MAX_RESPONSE_BYTES) {
-            if let Some((out, src)) = parse_response(&bytes) {
-                let split = split_sep(&out);
-                if split.len() == texts.len() {
-                    return Some((split, src));
-                }
-            }
+        let path = build_query_path(source, target, &joined);
+        // Only bisect when the provider changed the separator. Never multiply
+        // requests on a timeout, rate limit or malformed server response.
+        let bytes = google::get("translate.googleapis.com", &path, MAX_RESPONSE_BYTES)?;
+        let (out, src) = parse_response(&bytes)?;
+        let split = split_sep(&out);
+        if split.len() == texts.len() && split.iter().all(|s| !s.is_empty()) {
+            return Some((split, src));
         }
     }
     // Automatic bisect fallback guarantees exact 1-to-1 correspondence with original nodes.
     let mid = texts.len() / 2;
-    let (left, src_l) = translate_batch_recursive(target, &texts[..mid])?;
-    let (right, src_r) = translate_batch_recursive(target, &texts[mid..])?;
+    let (left, src_l) = translate_batch_recursive(source, target, &texts[..mid])?;
+    let (right, src_r) = translate_batch_recursive(source, target, &texts[mid..])?;
     let mut out = left;
     out.extend(right);
     Some((out, src_l.or(src_r)))
@@ -306,64 +339,225 @@ fn pack_groups(items: Vec<(u64, String)>) -> Vec<Vec<Group>> {
     batches
 }
 
-pub fn enqueue(
-    h: HWND,
-    tab_id: u64,
-    job: u64,
+pub struct Reply {
+    pub source: Option<String>,
+    pub pairs: Vec<(u64, String)>,
+}
+
+struct Work {
+    hwnd: usize,
+    install: bool,
+    inbox: Weak<Mutex<Vec<Reply>>>,
+    source: &'static str,
     target: String,
-    items: Vec<(u64, String)>,
-) -> usize {
-    let batches = pack_groups(items);
-    let total_batches = batches.len();
-    if total_batches == 0 {
-        return 0;
-    }
-    let hwnd_raw = h as isize;
-    std::thread::spawn(move || {
-        let next = AtomicUsize::new(0);
-        let workers = total_batches.min(MAX_WORKERS);
-        std::thread::scope(|s| {
-            for _ in 0..workers {
-                s.spawn(|| loop {
-                    let idx = next.fetch_add(1, Ordering::Relaxed);
-                    if idx >= batches.len() {
-                        break;
-                    }
-                    let batch = &batches[idx];
-                    let refs: Vec<&str> = batch.iter().map(|g| g.text.as_str()).collect();
-                    let result = translate_batch_recursive(&target, &refs);
-                    let (pairs, source, ok) = match result {
-                        Some((translated, src)) => {
-                            let mut out = Vec::new();
-                            for (group, tr) in batch.iter().zip(translated) {
-                                for &id in &group.ids {
-                                    out.push((id, tr.clone()));
-                                }
-                            }
-                            (out, src, true)
-                        }
-                        None => (Vec::new(), None, false),
-                    };
-                    send(
-                        hwnd_raw as HWND,
-                        Event::TranslateBatch {
-                            tab_id,
-                            job,
-                            source,
-                            pairs,
-                            ok,
-                        },
-                    );
-                });
+    batch: Vec<Group>,
+}
+
+impl Work {
+    fn run(self, local: Option<&local::Engine>, offline: bool) {
+        if self.inbox.strong_count() == 0 {
+            return;
+        }
+        let texts: Vec<&str> = self.batch.iter().map(|group| group.text.as_str()).collect();
+        let mut reply = Reply {
+            source: None,
+            pairs: Vec::new(),
+        };
+        let translation = if offline {
+            local
+                .and_then(|e| e.translate(&texts))
+                .map(|v| (v, Some("de".to_owned())))
+        } else {
+            translate_batch_recursive(self.source, &self.target, &texts)
+        };
+        if let Some((translations, source)) = translation {
+            reply.source = source;
+            for (group, tr) in self.batch.iter().zip(translations) {
+                reply
+                    .pairs
+                    .extend(group.ids.iter().map(|&id| (id, tr.clone())));
             }
-        });
-    });
-    total_batches
+        }
+        self.deliver(reply);
+    }
+
+    fn deliver(&self, reply: Reply) {
+        let Some(inbox) = self.inbox.upgrade() else {
+            return;
+        };
+        // The browser event queue is thread-local. Only the window thread
+        // can enqueue a UI event. The message itself carries no pointers.
+        let mut ready = inbox.lock().unwrap();
+        ready.push(reply);
+        if ready.len() == 1 {
+            unsafe {
+                PostMessageW(self.hwnd as HWND, READY, 0, 0);
+            }
+        }
+    }
+}
+
+struct Pool {
+    work: VecDeque<Work>,
+    running: usize,
+}
+static POOL: Mutex<Pool> = Mutex::new(Pool {
+    work: VecDeque::new(),
+    running: 0,
+});
+
+static LOCAL: Mutex<Pool> = Mutex::new(Pool {
+    work: VecDeque::new(),
+    running: 0,
+});
+
+fn worker(offline: bool) {
+    let queue = if offline { &LOCAL } else { &POOL };
+    let mut engine = None;
+    let mut attempted = false;
+    loop {
+        let work = {
+            let mut pool = queue.lock().unwrap();
+            let Some(work) = pool.work.pop_front() else {
+                pool.running -= 1;
+                return;
+            };
+            work
+        };
+        if work.inbox.strong_count() == 0 {
+            continue;
+        }
+        if offline && !attempted {
+            attempted = true;
+            engine = local::Engine::start(work.install);
+        }
+        work.run(engine.as_ref(), offline);
+    }
+}
+
+impl TabState {
+    pub fn take_ready(&self) -> Vec<Reply> {
+        self.inbox
+            .as_ref()
+            .map(|queue| std::mem::take(&mut *queue.lock().unwrap()))
+            .unwrap_or_default()
+    }
+
+    pub fn enqueue(&mut self, h: HWND, lang: &str, items: Vec<(u64, String)>) {
+        let Some(target) = self.target.as_deref() else {
+            return;
+        };
+        let source = source_hint(lang, target);
+        let inbox = self.inbox.get_or_insert_with(Default::default);
+        let batches = pack_groups(items);
+        let offline = self.local == Some(true);
+        let queue = if offline { &LOCAL } else { &POOL };
+        let max_workers = if offline { 1 } else { MAX_WORKERS };
+        let mut pool = queue.lock().unwrap();
+        pool.work.retain(|w| w.inbox.strong_count() > 0);
+        for batch in batches {
+            if pool.work.len() >= MAX_QUEUED {
+                self.failed += 1;
+                continue;
+            }
+            self.pending += 1;
+            pool.work.push_back(Work {
+                hwnd: h as usize,
+                install: self.install,
+                inbox: Arc::downgrade(inbox),
+                source,
+                target: target.to_owned(),
+                batch,
+            });
+        }
+        let count = pool.work.len().min(max_workers - pool.running);
+        pool.running += count;
+        drop(pool);
+        for _ in 0..count {
+            std::thread::spawn(move || worker(offline));
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn german_hint_and_query_are_scoped_to_declared_languages() {
+        assert_eq!(source_hint("de-DE", "ru"), "de");
+        assert_eq!(source_hint("DE", "ru"), "de");
+        assert_eq!(source_hint("ru", "ru"), "auto");
+        assert_eq!(source_hint("unrecognized", "ru"), "auto");
+        let path = build_query_path("de", "ru", "Preis & Größe");
+        let path = String::from_utf16_lossy(&path);
+        assert!(path.contains("&sl=de&tl=ru&"));
+        assert!(path.contains("%26") && path.contains("%C3%B6"));
+    }
+
+    #[test]
+    fn worker_replies_reach_only_the_current_translation() {
+        let mut state = TabState {
+            inbox: Some(Default::default()),
+            ..Default::default()
+        };
+        let work = || Work {
+            hwnd: 0,
+            install: false,
+            inbox: Arc::downgrade(state.inbox.as_ref().unwrap()),
+            source: "de",
+            target: "ru".into(),
+            batch: vec![],
+        };
+        let current = work();
+        let late = work();
+        let result = || Reply {
+            source: Some("de".into()),
+            pairs: vec![(17, "Доставка".into())],
+        };
+        std::thread::spawn(move || current.deliver(result()))
+            .join()
+            .unwrap();
+        let batch = state.take_ready();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].pairs[0].1, "Доставка");
+        assert!(state.take_ready().is_empty());
+        state.reset();
+        state.inbox = Some(Default::default());
+        late.deliver(result());
+        assert!(state.take_ready().is_empty());
+    }
+
+    #[test]
+    #[ignore = "Sends a fixed German sample to the online translation service"]
+    fn german_listing_to_russian() {
+        let mut state = TabState {
+            target: Some("ru".into()),
+            ..Default::default()
+        };
+        state.enqueue(
+            null_mut(),
+            "de-DE",
+            vec![
+                (1, "Gebrauchte Computer kaufen".into()),
+                (2, "Kostenloser Versand".into()),
+                (3, "Kostenloser Versand".into()),
+            ],
+        );
+        assert_eq!(state.pending, 1);
+        let mut results = Vec::new();
+        runtime_test::pump(|| {
+            results.extend(state.take_ready());
+            !results.is_empty()
+        });
+        let reply = results.pop().unwrap();
+        assert_eq!(reply.pairs.len(), 3);
+        assert!(reply
+            .pairs
+            .iter()
+            .all(|(_, t)| t.chars().any(|c| ('А'..='я').contains(&c))));
+        assert_eq!(reply.pairs[1].1, reply.pairs[2].1);
+    }
 
     #[test]
     fn parses_google_translate_payload() {

@@ -542,6 +542,8 @@ pub(super) const ENTRIES: &[(&str, [&str; 4])] = &[
     ("Показать оригинал", ["Show original", "Original anzeigen", "Mostrar original", "Afficher l'original"]),
     ("Показан оригинал", ["Original restored", "Original wiederhergestellt", "Original restaurado", "Original restauré"]),
     ("Текст для перевода не найден", ["No translatable text found", "Kein übersetzbarer Text gefunden", "No se encontró texto traducible", "Aucun texte à traduire"]),
+    ("Переведена только часть страницы", ["Only part of the page was translated", "Die Seite wurde nur teilweise übersetzt", "Solo se tradujo parte de la página", "La page a été partiellement traduite"]),
+    ("Скачать переводчик с немецкого на русский (48 МБ)?\n\nДа — переводить на компьютере через английский.\nНет — отправить текст в Google для перевода.", ["Download the German-to-Russian translator (48 MB)?\n\nYes — translate locally via English.\nNo — send text to Google Translate.", "Deutsch-Russisch-Übersetzer herunterladen (48 MB)?\n\nJa — lokal über Englisch übersetzen.\nNein — Text an Google Übersetzer senden.", "¿Descargar el traductor de alemán a ruso (48 MB)?\n\nSí — traducir localmente vía inglés.\nNo — enviar texto a Google Traductor.", "Télécharger le traducteur allemand-russe (48 Mo) ?\n\nOui — traduire localement via l'anglais.\nNon — envoyer le texte à Google Traduction."]),
     ("Не удалось перевести страницу", ["Failed to translate page", "Seite konnte nicht übersetzt werden", "No se pudo traducir la página", "Impossible de traduire la page"]),
     ("Русский", ["Russian", "Russisch", "Ruso", "Russe"]),
     ("Українська", ["Ukrainian", "Ukrainisch", "Ucraniano", "Ukrainien"]),

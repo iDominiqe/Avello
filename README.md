@@ -1,4 +1,8 @@
-# Avello Native 2.6.4 · Windows x64
+# Avello Native 2.6.5 · Windows x64
+
+### Page translation in 2.6.5
+
+On a German page, open the translation menu in the address bar and choose **Русский**. Use **Show original** to undo the translation. Avello sends page text to the online Google translation service on request. Form values and editable fields are excluded.
 
 ### Changes in 2.6.4
 

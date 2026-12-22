@@ -413,6 +413,7 @@ impl Browser {
                     self.next += 1;
                     t.id = self.next;
                     t.media=Default::default();
+                    t.translate.reset();
                     t.web = None;
                     t.asleep = false;
                     discarded += 1;
@@ -488,6 +489,7 @@ impl Browser {
         self.next += 1;
         t.id = self.next;
         t.media=Default::default();
+        t.translate.reset();
         t.web = None;
         t.asleep = false;
         trim_working_set();

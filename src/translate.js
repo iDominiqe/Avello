@@ -2,7 +2,7 @@
   if (window.__avelloTr) return;
 
   const SKIP_TAGS = new Set([
-    'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION',
+    'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'SELECT', 'OPTION',
     'CODE', 'PRE', 'KBD', 'SAMP', 'VAR', 'SVG', 'MATH', 'CANVAS',
     'VIDEO', 'AUDIO', 'IFRAME', 'OBJECT', 'EMBED', 'TEMPLATE'
   ]);
@@ -33,7 +33,7 @@
   }
 
   function validText(str) {
-    if (!str) return false;
+    if (!str || str.length > 8192) return false;
     const t = str.trim();
     if (!t || !LETTER_RE.test(t)) return false;
     return t.length >= 2 || CJK_RE.test(t);
@@ -42,7 +42,8 @@
   function isSkippedEl(el) {
     let cur = el;
     while (cur && cur.nodeType === 1) {
-      if (SKIP_TAGS.has(cur.tagName)) return true;
+      if (SKIP_TAGS.has(cur.tagName.toUpperCase())) return true;
+      if (cur.tagName === 'INPUT' && ['password', 'hidden'].includes(cur.type)) return true;
       if (cur.classList && cur.classList.contains('notranslate')) return true;
       const tr = cur.getAttribute('translate');
       if (tr && tr.toLowerCase() === 'no') return true;
@@ -56,13 +57,15 @@
   }
 
   function trackAttr(el, attr, val, items) {
-    if (!validText(val)) return;
     let map = st.seenAttr.get(el);
     if (!map) {
       map = Object.create(null);
       st.seenAttr.set(el, map);
     }
-    if (map[attr]) return;
+    const prev = st.nodes.get(map[attr]);
+    if (prev && val === (prev.applied ?? prev.orig)) return;
+    if (prev) st.nodes.delete(map[attr]);
+    if (!validText(val)) return;
     const id = st.nextId++;
     map[attr] = id;
     st.nodes.set(id, { kind: 'attr', node: el, attr, orig: val });
@@ -70,10 +73,13 @@
   }
 
   function trackText(node, items) {
-    if (st.seenText.has(node)) return;
     const parent = node.parentElement;
     if (!parent || isSkippedEl(parent)) return;
     const raw = node.nodeValue;
+    const key = st.seenText.get(node);
+    const prev = st.nodes.get(key);
+    if (prev && raw === (prev.applied ?? prev.orig)) return;
+    if (prev) st.nodes.delete(key);
     if (!validText(raw)) return;
     const trimmed = raw.trim();
     const start = raw.indexOf(trimmed);
@@ -91,12 +97,6 @@
       for (const attr of ATTRS) {
         if (root.hasAttribute(attr)) {
           trackAttr(root, attr, root.getAttribute(attr), items);
-        }
-      }
-      if (root.tagName === 'INPUT') {
-        const tp = (root.getAttribute('type') || '').toLowerCase();
-        if ((tp === 'button' || tp === 'submit' || tp === 'reset') && root.hasAttribute('value')) {
-          trackAttr(root, 'value', root.getAttribute('value'), items);
         }
       }
     }
@@ -120,12 +120,6 @@
             trackAttr(cur, attr, cur.getAttribute(attr), items);
           }
         }
-        if (cur.tagName === 'INPUT') {
-          const tp = (cur.getAttribute('type') || '').toLowerCase();
-          if ((tp === 'button' || tp === 'submit' || tp === 'reset') && cur.hasAttribute('value')) {
-            trackAttr(cur, 'value', cur.getAttribute('value'), items);
-          }
-        }
       } else if (cur.nodeType === 3) {
         trackText(cur, items);
       }
@@ -144,6 +138,7 @@
         kind: 'scan',
         job: st.jobId,
         target: st.target,
+        source: document.documentElement.lang || 'auto',
         items: items.slice(i, i + CHUNK),
       });
     }
@@ -169,6 +164,12 @@
       const roots = Array.from(st.pendingRoots);
       st.pendingRoots.clear();
       const items = [];
+      if (st.prune) {
+        for (const [id, entry] of st.nodes) {
+          if (!entry.node.isConnected) st.nodes.delete(id);
+        }
+        st.prune = false;
+      }
       for (const r of roots) {
         if (r && r.isConnected) {
           if (r.nodeType === 3) {
@@ -188,30 +189,40 @@
       if (!st.active || st.applying) return;
       for (const m of muts) {
         if (m.type === 'childList') {
+          if (m.removedNodes.length) st.prune = true;
           for (const node of m.addedNodes) {
             if (node.nodeType === 1 || node.nodeType === 3) {
               st.pendingRoots.add(node);
             }
           }
+        } else if (m.type === 'characterData') {
+          const entry = st.nodes.get(st.seenText.get(m.target));
+          if (!entry || entry.applied !== m.target.nodeValue) st.pendingRoots.add(m.target);
+        } else if (m.type === 'attributes') {
+          const entry = st.nodes.get(st.seenAttr.get(m.target)?.[m.attributeName]);
+          if (!entry || entry.applied !== m.target.getAttribute(m.attributeName)) st.pendingRoots.add(m.target);
         }
       }
-      if (st.pendingRoots.size > 0) scheduleFlush();
+      if (st.prune || st.pendingRoots.size > 0) scheduleFlush();
     });
-    st.observer.observe(document.body, { childList: true, subtree: true });
+    st.observer.observe(document.body, {
+      childList: true, subtree: true, characterData: true, attributeFilter: ATTRS
+    });
   }
 
   function restoreNodes() {
     stopObserver();
     st.applying = true;
     try {
-      if (st.origTitle !== null) {
+      if (st.origTitle !== null && document.title === st.appliedTitle) {
         document.title = st.origTitle;
       }
       for (const entry of st.nodes.values()) {
         try {
-          if (entry.kind === 'text') {
+          if (entry.applied === undefined || !entry.node.isConnected) continue;
+          if (entry.kind === 'text' && entry.node.nodeValue === entry.applied) {
             entry.node.nodeValue = entry.orig;
-          } else if (entry.kind === 'attr' && entry.node && entry.node.isConnected) {
+          } else if (entry.kind === 'attr' && entry.node.getAttribute(entry.attr) === entry.applied) {
             entry.node.setAttribute(entry.attr, entry.orig);
           }
         } catch (_) {}
@@ -224,11 +235,13 @@
     st.seenAttr = new WeakMap();
     st.nextId = 1;
     st.origTitle = null;
+    st.appliedTitle = null;
+    st.prune = false;
   }
 
   window.__avelloTr = {
     start(nonce, jobId, target) {
-      if (st.nodes.size > 0 || st.origTitle !== null) {
+      if (st.active) {
         restoreNodes();
       }
       st.active = true;
@@ -244,7 +257,7 @@
         collectSubtree(document.body, items);
       }
       sendItems(items);
-      ensureObserver();
+      if (items.length) ensureObserver();
     },
 
     apply(jobId, pairs) {
@@ -256,15 +269,20 @@
           const text = pair[1];
           if (typeof text !== 'string' || !text) continue;
           if (id === 0) {
-            document.title = text;
+            if (document.title === st.origTitle) {
+              document.title = text;
+              st.appliedTitle = document.title;
+            }
             continue;
           }
           const entry = st.nodes.get(id);
-          if (!entry) continue;
-          if (entry.kind === 'text') {
-            entry.node.nodeValue = entry.lead + text + entry.trail;
-          } else if (entry.kind === 'attr' && entry.node) {
-            entry.node.setAttribute(entry.attr, text);
+          if (!entry || !entry.node.isConnected) continue;
+          if (entry.kind === 'text' && entry.node.nodeValue === entry.orig) {
+            entry.applied = entry.lead + text + entry.trail;
+            entry.node.nodeValue = entry.applied;
+          } else if (entry.kind === 'attr' && entry.node.getAttribute(entry.attr) === entry.orig) {
+            entry.applied = text;
+            entry.node.setAttribute(entry.attr, entry.applied);
           }
         }
       } finally {

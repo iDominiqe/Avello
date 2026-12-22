@@ -37,7 +37,17 @@ pub fn fetch(q: &str) -> Option<Vec<String>> {
     ));
     parse(&get("suggestqueries.google.com", &path, 65536)?)
 }
+static TRANSLATE_LIMIT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+pub fn translation_limited() -> bool {
+    TRANSLATE_LIMIT.lock().unwrap().is_some_and(|time| time.elapsed().as_secs() < 60)
+}
+
 pub fn get(host: &str, path: &[u16], limit: usize) -> Option<Vec<u8>> {
+    let translating = host == "translate.googleapis.com";
+    if translating && translation_limited() {
+        return None;
+    }
     unsafe {
         let session = Handle::new(WinHttpOpen(
             wide(concat!("Avello/", env!("CARGO_PKG_VERSION"))).as_ptr(),
@@ -46,7 +56,8 @@ pub fn get(host: &str, path: &[u16], limit: usize) -> Option<Vec<u8>> {
             null(),
             0,
         ))?;
-        if WinHttpSetTimeouts(session.0, 2000, 2000, 2000, 2500) == 0 {
+        let timeout = if translating { 10_000 } else { 2500 };
+        if WinHttpSetTimeouts(session.0, 2000, 2000, 2000, timeout) == 0 {
             return None;
         }
         let server = Handle::new(WinHttpConnect(session.0, wide(host).as_ptr(), 443, 0))?;
@@ -83,6 +94,9 @@ pub fn get(host: &str, path: &[u16], limit: usize) -> Option<Vec<u8>> {
         ) == 0
             || status != 200
         {
+            if translating && status == 429 {
+                *TRANSLATE_LIMIT.lock().unwrap() = Some(Instant::now());
+            }
             return None;
         }
         let mut body = vec![];

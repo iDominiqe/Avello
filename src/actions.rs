@@ -208,12 +208,14 @@ impl Browser {
         job: u64,
         kind: String,
         target: String,
+        source: String,
         items: Vec<(u64, String)>,
     ) {
+        let foreground = self.current().id == tab_id;
         let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return;
         };
-        if !t.translate.active || t.translate.job != job {
+        if !t.translate.active || t.translate.job != job || t.translate.target.as_ref() != Some(&target) {
             return;
         }
         if kind == "empty" {
@@ -226,47 +228,67 @@ impl Browser {
             return;
         }
         if kind == "scan" && !items.is_empty() {
-            let count = translate::enqueue(self.h, tab_id, job, target, items);
-            t.translate.pending += count;
+            if t.translate.local.is_none() {
+                let german = target == "ru" && translate::source_hint(&source, &target) == "de";
+                let mut local = german && translate::local_installed();
+                if german && !local {
+                    if !foreground {
+                        self.restore_translate(tab_id);
+                        return;
+                    }
+                    let choice = unsafe {
+                        MessageBoxW(self.h, i18n::wide_tr("Скачать переводчик с немецкого на русский (48 МБ)?\n\nДа — переводить на компьютере через английский.\nНет — отправить текст в Google для перевода.").as_ptr(),
+                            i18n::wide_tr("Перевести страницу…").as_ptr(), MB_YESNOCANCEL | MB_ICONQUESTION)
+                    };
+                    if choice != IDYES && choice != IDNO {
+                        self.restore_translate(tab_id);
+                        return;
+                    }
+                    local = choice == IDYES;
+                    t.translate.install = local;
+                }
+                t.translate.local = Some(local);
+            }
+            t.translate.enqueue(self.h, &source, items);
+            if t.translate.pending == 0 && t.translate.failed > 0 {
+                self.finish_translation(tab_id);
+            }
         }
     }
-    pub fn on_translate_batch(
-        &mut self,
-        tab_id: u64,
-        job: u64,
-        source: Option<String>,
-        pairs: Vec<(u64, String)>,
-        ok: bool,
-    ) {
-        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
-            return;
-        };
+    pub fn on_translate_batch(&mut self, idx: usize, reply: translate::Reply) {
         let t = &mut self.tabs[idx];
-        if !t.translate.active || t.translate.job != job {
-            return;
-        }
+        if !t.translate.active { return; }
         t.translate.pending = t.translate.pending.saturating_sub(1);
         if t.translate.source.is_none() {
-            t.translate.source = source;
+            t.translate.source = reply.source;
         }
-        if ok {
-            if !pairs.is_empty() {
-                if let Some(view) = t.web.as_ref() {
-                    let js = translate::apply_script(job, &pairs);
-                    let _ = view.evaluate_script(&js);
-                }
-                t.translate.applied += pairs.len();
-            }
+        if !reply.pairs.is_empty() && t.web.as_ref().is_some_and(|view| {
+            view.evaluate_script(&translate::apply_script(t.translate.job, &reply.pairs)).is_ok()
+        }) {
+            t.translate.applied += reply.pairs.len();
         } else {
             t.translate.failed += 1;
         }
+        if t.translate.pending == 0 {
+            let id = t.id;
+            self.finish_translation(id);
+        }
+    }
+    fn finish_translation(&mut self, tab_id: u64) {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {return};
+        let t = &mut self.tabs[idx];
         if t.translate.pending == 0 && !t.translate.notified {
             t.translate.notified = true;
             let code = t.translate.target.clone().unwrap_or_else(|| "en".into());
             if t.translate.applied == 0 && t.translate.failed > 0 {
+                if let Some(view) = &t.web {
+                    let _ = view.evaluate_script(translate::restore_script());
+                }
                 t.translate.reset();
                 self.redraw();
-                self.notify("Не удалось перевести страницу");
+                if idx == self.active { self.notify("Не удалось перевести страницу"); }
+            } else if idx == self.active && t.translate.failed > 0 {
+                self.notify("Переведена только часть страницы");
             } else if idx == self.active {
                 self.notify(&format!("Переведено · {}", translate::target_display(&code)));
             }

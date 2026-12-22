@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.6.5 · Page translation
+
+- Fixed delivery of translation results from background workers to the browser window. Navigation and cancellation invalidate outstanding results.
+- Use the page language as a hint for short phrases, translate search placeholders and track text changes in dynamically updated listings.
+- Limit translation work to three concurrent workers across all tabs. Report partial translations and avoid splitting requests repeatedly on network errors.
+
 ## 2.6.4 · Permissions, theme preferences and download reliability
 
 - Avello stores decisions for camera, microphone, location, notifications, clipboard reads and multiple downloads. Before the first navigation, Avello clears legacy WebView2 overrides for these HTTP(S) permissions. Guest decisions remain in memory.

@@ -244,15 +244,10 @@ enum Event {
         job: u64,
         kind: String,
         target: String,
+        source: String,
         items: Vec<(u64, String)>,
     },
-    TranslateBatch {
-        tab_id: u64,
-        job: u64,
-        source: Option<String>,
-        pairs: Vec<(u64, String)>,
-        ok: bool,
-    },
+    TranslateReady,
     PasswordSearch,
     FindQuery,
     FindResult(u64, u64, usize, usize),
@@ -1179,19 +1174,18 @@ impl Browser {
                 job,
                 kind,
                 target,
+                source,
                 items,
             } => {
-                self.on_translate_scan(tab_id, job, kind, target, items);
+                self.on_translate_scan(tab_id, job, kind, target, source, items);
                 return;
             }
-            Event::TranslateBatch {
-                tab_id,
-                job,
-                source,
-                pairs,
-                ok,
-            } => {
-                self.on_translate_batch(tab_id, job, source, pairs, ok);
+            Event::TranslateReady => {
+                for idx in 0..self.tabs.len() {
+                    for reply in self.tabs[idx].translate.take_ready() {
+                        self.on_translate_batch(idx, reply);
+                    }
+                }
                 return;
             }
             Event::TurboDwell => { self.turbo_dwell(); return; }
@@ -2550,6 +2544,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
         }
         0x2a3 => {
             send(h, Event::Hover(-1, -1));
+            return 0;
+        }
+        translate::READY => {
+            send(h, Event::TranslateReady);
             return 0;
         }
         n if n == WM_APP + 5 => {

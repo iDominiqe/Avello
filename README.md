@@ -21,6 +21,51 @@
 
 ---
 
+## Why Rust?
+
+Most modern browsers bundle an extra Chromium/Node.js UI layer (Electron/CEF) on top of the web engine, costing hundreds of megabytes before you even open a tab. **Avello Native** takes a different approach:
+
+- **Pure Native Shell (`Rust + Win32 + Direct2D + WebView2`)**: The browser UI, tab strip, layered menus, DPAPI password vault, ad blocker, and multi-threaded downloader are compiled directly to native x64 machine code — resulting in a **~70 KB** installer, **~3.9 MB** portable zip, and zero garbage-collector pauses.
+- **Zero-Idle Overhead**: When idle or minimized, animation and polling timers stop completely (`0.000%` idle CPU usage), while Direct2D / DirectWrite caches keep 60–240 Hz interactions crisp.
+- **Memory Safety & Concurrency**: Background workers (DPAPI decryption on startup, page translation pool, parallel HTTP range downloads, and SHA-256 transactional updates) run cleanly without data races.
+
+---
+
+## Speed & Memory vs. Chrome and Edge
+
+Measured on Windows x64 in isolated temporary profiles against local 300-card test pages (full methodology and raw runs in [PERFORMANCE.md](PERFORMANCE.md)):
+
+| Scenario | Browser | First Contentful Paint (FCP) | Working Set RAM | Idle CPU |
+|---|---|---:|---:|---:|
+| **10 Tabs** (`Avello 1.6.9`) | **Avello Native** | **1479 ms** | **646.7 MiB** | **0.000%** |
+| 10 Tabs | Google Chrome | 1598 ms | 1134.1 MiB | 0.000% |
+| 10 Tabs | Microsoft Edge | 3095 ms | 1211.9 MiB | 0.000% |
+| **5 Heavy Tabs** (`Avello 1.5.0`) | **Avello Native** | **486 ms** (median) | **480.0 MiB** | **0.000%** |
+| 5 Heavy Tabs | Google Chrome | 2789 ms | 821.2 MiB | 0.451% |
+| 5 Heavy Tabs | Microsoft Edge | 6183 ms | 727.1 MiB | 0.258% |
+| **30 Heavy Tabs** (`Avello 1.5.0`) | **Avello Native** | **489 ms** (median) | **1447.7 MiB** | **0.258%** |
+| 30 Heavy Tabs | Google Chrome | — | 2061.2 MiB | 0.773% |
+| 30 Heavy Tabs | Microsoft Edge | — | 1963.4 MiB | 0.578% |
+
+> *Note: Benchmarks use reproducible local HTTP test pages and clean temporary profiles (see [PERFORMANCE.md](PERFORMANCE.md) for caveats and scripts).*
+
+---
+
+## Turbo Boost, Streaming Connections & Downloads
+
+- **🚀 Turbo 2.0 & Streaming Site Connections (`Settings → Performance`)**
+  - **Preconnect & DNS Warm-up**: **Standard** mode resolves eligible HTTPS shortcut hosts on hover (320 ms) and hints connections to related hosts; **Extended** adds preconnect hints for articles, docs, blogs, and wiki links.
+  - **Turbo Mode**: Pre-warms a hidden WebView2 controller on an empty start tab so the first website opens instantaneously without cold engine startup latency.
+  - **Page & Video Bandwidth Priority**: Temporarily throttles background multi-part downloads during active page navigation or active tab video playback so browsing and video streams stay responsive.
+- **⚡ Multi-Threaded Streaming Downloads (`Ctrl+J`)**
+  - Splits files (`>= 2 MiB`) into **`4` / `6` / `8` parallel WinHTTP Range streams** for maximum download speed, with automatic single-stream fallback when servers do not support byte ranges.
+  - Full queue controls: Pause, Resume, Cancel, per-session download history, concurrent download caps, and speed limits.
+- **🎬 Built-in Video & Audio Player + Stream Downloader (`Ctrl+Shift+M`)**
+  - Unified **Media** popup panel and floating always-on-top **Mini Player** across tabs: play/pause, `±10s` seek, volume slider, per-tab mute (`Ctrl+M`), and quick switching between tabs playing media.
+  - One-click **Download** button inside both the Media panel and Mini Player: direct files download natively via multi-threaded WinHTTP, while MSE/HLS/DASH streams (YouTube, Pinterest, Reddit feeds, Twitch, etc.) automatically use SHA-256 verified **`yt-dlp.exe`** + **`ffmpeg.exe`**.
+
+---
+
 ## What's New (`v2.6.0 – v2.6.5`)
 
 - **Page Translation & Offline DE → RU Pack (`2.6.5`)**:

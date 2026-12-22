@@ -3,13 +3,32 @@ use serde_json::Value;
 use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler as Callback, ExecuteScriptCompletedHandler,
 };
-use windows::core::{w, HSTRING};
+use windows::core::{w, Interface, HSTRING};
 
 pub fn enable(view: &WebView) {
     unsafe {
         if let Ok(settings) = view.webview().Settings() {
             let _ = settings.SetAreDevToolsEnabled(true);
         }
+    }
+}
+
+pub fn print_page(view: &WebView) -> bool {
+    unsafe {
+        view.webview()
+            .cast::<ICoreWebView2_16>()
+            .is_ok_and(|core| core.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER).is_ok())
+    }
+}
+
+pub fn save_page(view: &WebView) -> bool {
+    unsafe {
+        view.webview().cast::<ICoreWebView2_25>().is_ok_and(|core| {
+            core.ShowSaveAsUI(&webview2_com::ShowSaveAsUICompletedHandler::create(
+                Box::new(|_, _| Ok(())),
+            ))
+            .is_ok()
+        })
     }
 }
 

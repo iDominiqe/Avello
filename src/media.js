@@ -84,32 +84,49 @@
             return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : '';
         } catch { return ''; }
     };
+    const VREDDIT_RE = /https?:\/\/v\.redd\.it\/([a-z0-9]+)/i;
     const findStreamContext = el => {
         let postUrl = '';
         let manifest = '';
         let postTitle = '';
+        const extractRedditId = raw => {
+            const m = String(raw || '').match(/(?:^|[^a-z0-9])t3_([a-z0-9]+)/i);
+            return m ? 'https://www.reddit.com/comments/' + m[1] + '/' : '';
+        };
+        const checkMediaHint = raw => {
+            if (!raw || typeof raw !== 'string') return;
+            const vm = raw.match(VREDDIT_RE);
+            if (vm && !manifest) manifest = 'https://v.redd.it/' + vm[1] + '/HLSPlaylist.m3u8';
+        };
+        checkMediaHint(el.currentSrc || el.src || el.getAttribute?.('poster'));
         let cur = el;
-        for (let depth = 0; cur && depth < 14; depth++) {
+        for (let depth = 0; cur && depth < 28; depth++) {
             if (cur.nodeType === 1) {
                 if (!postTitle) {
                     const pt = cur.getAttribute?.('post-title') || cur.getAttribute?.('aria-label') || '';
                     if (pt && pt.trim().length >= 3 && pt.trim().length <= 140) postTitle = safeName(pt);
                 }
                 if (!postUrl) {
-                    const perm = cur.getAttribute?.('permalink') || cur.getAttribute?.('content-href');
+                    const perm = cur.getAttribute?.('permalink') || cur.getAttribute?.('content-href') || cur.getAttribute?.('data-permalink');
                     const pAbs = absHttp(perm);
                     if (pAbs && POST_LINK_RE.test(pAbs)) postUrl = pAbs;
+                    else if (!postUrl) {
+                        const tid = extractRedditId(cur.getAttribute?.('thing-id') || cur.id);
+                        if (tid) postUrl = tid;
+                    }
                 }
                 if (!manifest) {
-                    for (const attr of ['src', 'data-hls', 'data-mpd', 'data-src', 'data-video-url', 'packaged-media-json']) {
+                    for (const attr of ['src', 'data-hls', 'data-mpd', 'data-src', 'data-video-url', 'packaged-media-json', 'poster']) {
                         const v = cur.getAttribute?.(attr);
                         if (!v) continue;
                         if (attr === 'packaged-media-json' && v.includes('http')) {
                             const m = v.match(/https?:\/\/[^"'\s\\]+?\.(?:m3u8|mpd|mp4)[^"'\s\\]*/i);
                             if (m && !manifest) manifest = absHttp(m[0]);
+                            checkMediaHint(v);
                         } else {
                             const u = absHttp(v);
                             if (u && (MANIFEST_RE.test(u) || MEDIA_EXT.test(u))) { manifest = u; break; }
+                            checkMediaHint(v);
                         }
                     }
                 }
@@ -122,13 +139,7 @@
                     }
                 }
             }
-            const nextParent = cur.parentElement;
-            if (nextParent) {
-                cur = nextParent;
-            } else {
-                const root = cur.getRootNode?.();
-                cur = (root && root.host) ? root.host : null;
-            }
+            cur = cur.assignedSlot || cur.parentElement || (cur.getRootNode?.()?.host || null);
         }
         if (!manifest) {
             try {

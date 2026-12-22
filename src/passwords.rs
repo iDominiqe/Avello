@@ -1471,6 +1471,9 @@ impl Browser {
     }
 
     pub fn handle_vault_message(&mut self, tab_id: u64, source: String, msg: PageMsg) {
+        if self.profiles.guest || self.profiles.incognito {
+            return;
+        }
         let Some((origin, host)) = origin_of(&source) else {
             return;
         };

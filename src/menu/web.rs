@@ -9,6 +9,7 @@ pub struct WebMenu {
     deferral: ICoreWebView2Deferral,
     anchor: Anchor,
     list: Vec<Row>,
+    link_url: Option<String>,
 }
 impl Drop for WebMenu {
     fn drop(&mut self) {
@@ -27,6 +28,10 @@ impl WebMenu {
 
     pub fn append_action(&mut self, label: &str, action: A) {
         self.list.push(Row::new(label, action));
+    }
+
+    pub fn take_link(&mut self) -> Option<String> {
+        self.link_url.take()
     }
 
     pub fn show(mut self, owner: HWND) -> Option<A> {
@@ -86,12 +91,24 @@ pub fn attach(view: &WebView, h: HWND, id: u64) {
                         anchor.point = pt;
                     }
                 }
+                let link_url = args.ContextMenuTarget().ok().and_then(|target| {
+                    let mut has_link = BOOL::default();
+                    if target.HasLinkUri(&mut has_link).is_ok() && has_link.as_bool() {
+                        let mut uri = PWSTR::null();
+                        if target.LinkUri(&mut uri).is_ok() {
+                            let s = take_pwstr(uri);
+                            return allowed(&s).then_some(s);
+                        }
+                    }
+                    None
+                });
                 if let Ok(deferral) = args.GetDeferral() {
                     let request = WebMenu {
                         args,
                         deferral,
                         anchor,
                         list,
+                        link_url,
                     };
                     if request.args.SetHandled(true).is_ok() {
                         send(h, Event::WebMenu(id, request));

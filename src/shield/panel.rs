@@ -13,6 +13,8 @@ pub enum Action {
     Mode,
     Cookies,
     Youtube,
+    PermToggle(usize),
+    PermClear,
 }
 
 pub enum Row {
@@ -25,6 +27,7 @@ pub enum Row {
         &'static str,
         &'static str,
     ),
+    SitePerm(usize, String, &'static str, bool),
     Section(String),
     Domain(Arc<str>, u64),
     Entry(String, Arc<str>, String),
@@ -242,6 +245,29 @@ impl Browser {
             hosts.sort_by_key(|(name, n)| (std::cmp::Reverse(**n), *name));
             rows.extend(hosts.into_iter().map(|(name, n)| Domain(name.clone(), *n)));
         }
+        let perms = if self.profiles.guest {
+            &self.session_perms
+        } else {
+            &self.prefs.site_perms
+        };
+        if !perms.is_empty() {
+            rows.push(Section("Разрешения сайтов".into()));
+            for (idx, item) in perms.iter().enumerate() {
+                rows.push(SitePerm(
+                    idx,
+                    item.origin.clone(),
+                    web::permission_kind_title(&item.kind),
+                    item.allow,
+                ));
+            }
+            rows.push(Control(
+                Action::PermClear,
+                "\u{e74d}",
+                "Очистить разрешения",
+                "Сбросить сохранённые ответы для камер, микрофона и др.",
+                "Очистить",
+            ));
+        }
         rows
     }
 
@@ -264,6 +290,33 @@ impl Browser {
             }
             Action::Update => {
                 self.shield.updates.start(&self.shield.rules, false);
+                return;
+            }
+            Action::PermToggle(idx) => {
+                let perms = if self.profiles.guest {
+                    &mut self.session_perms
+                } else {
+                    &mut self.prefs.site_perms
+                };
+                if let Some(entry) = perms.get_mut(idx) {
+                    entry.allow = !entry.allow;
+                    if !self.profiles.guest {
+                        self.dirty = true;
+                        self.save();
+                    }
+                    self.notify("Обновите сайт клавишей F5");
+                }
+                return;
+            }
+            Action::PermClear => {
+                if self.profiles.guest {
+                    self.session_perms.clear();
+                } else {
+                    self.prefs.site_perms.clear();
+                    self.dirty = true;
+                    self.save();
+                }
+                self.notify("Разрешения сайтов очищены");
                 return;
             }
             Action::Pause => {

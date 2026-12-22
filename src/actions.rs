@@ -80,6 +80,7 @@ impl Browser {
                 self.h, anchor, &self.tool_entries(),
                 &[
                     ("Новая вкладка\tCtrl+T", A::New),
+                    ("Новое окно инкогнито\tCtrl+Shift+N", A::Incognito),
                     ("Вернуть закрытую\tCtrl+Shift+T", undo),
                     ("", A::None),
                     ("Закладки\tCtrl+Shift+B", A::Page(1)),
@@ -101,13 +102,16 @@ impl Browser {
         };
         self.act(a)
     }
-    fn tool_entries(&self) -> [(&'static str, A); 13] {
+    fn tool_entries(&self) -> [(&'static str, A); 15] {
+        let on_web = self.current().web.is_some() && navigable(&self.current().url);
         [
             ("Список вкладок\tCtrl+Shift+Y",A::Page(3)),
             (if self.split.is_some(){"Завершить разделение"}else{"Две вкладки рядом"},A::Split(None)),
             ("Поменять местами",if self.split.is_some(){A::AdjustPair(0)}else{A::None}),
             ("Копировать чистую ссылку",if allowed(&self.current().url){A::CopyClean(self.active)}else{A::None}),
-            ("Перевести страницу…",if self.current().web.is_some() && navigable(&self.current().url){A::TranslateMenu}else{A::None}),
+            ("Перевести страницу…",if on_web{A::TranslateMenu}else{A::None}),
+            ("Печать…\tCtrl+P",if on_web{A::Print}else{A::None}),
+            ("Сохранить страницу…\tCtrl+S",if on_web{A::SavePage}else{A::None}),
             ("",A::None),
             ("Увеличить\tCtrl++",A::Zoom(1)),("Уменьшить\tCtrl+-",A::Zoom(-1)),("Сбросить масштаб\tCtrl+0",A::Zoom(0)),
             ("",A::None),

@@ -64,11 +64,13 @@ pub struct ActiveContext {
     pub id: String,
     pub dir: PathBuf,
     pub guest: bool,
+    pub incognito: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProfileRow {
     Create,
+    Incognito,
     Guest,
     Section(&'static str),
     Entry(usize),
@@ -79,6 +81,7 @@ pub struct Manager {
     pub registry: Registry,
     pub current_id: String,
     pub guest: bool,
+    pub incognito: bool,
 }
 
 impl Manager {
@@ -87,6 +90,7 @@ impl Manager {
             registry: Registry::load(&ctx.root),
             current_id: ctx.id.clone(),
             guest: ctx.guest,
+            incognito: ctx.incognito,
         }
     }
 }
@@ -115,6 +119,7 @@ pub fn is_valid_id(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
         && id != "guest"
+        && id != "incognito"
 }
 
 pub fn root_dir(test_profile: bool) -> PathBuf {
@@ -164,17 +169,23 @@ pub fn parse_cli<I: IntoIterator<Item = String>>(args: I) -> (Option<String>, bo
 pub fn init_from_args() -> &'static ActiveContext {
     ACTIVE.get_or_init(|| {
         let (requested, guest, test_profile) = parse_cli(std::env::args().skip(1));
+        let incognito = std::env::args().skip(1).any(|a| a == "--incognito");
         let root = root_dir(test_profile);
         let _ = fs::create_dir_all(&root);
         let mut reg = Registry::load(&root);
-        if guest {
-            let dir =
-                std::env::temp_dir().join(format!("AvelloNative-Guest-{}", std::process::id()));
+        if guest || incognito {
+            let prefix = if incognito {
+                "AvelloNative-Incognito"
+            } else {
+                "AvelloNative-Guest"
+            };
+            let dir = std::env::temp_dir().join(format!("{prefix}-{}", std::process::id()));
             return ActiveContext {
                 root,
-                id: "guest".into(),
+                id: if incognito { "incognito" } else { "guest" }.into(),
                 dir,
                 guest: true,
+                incognito,
             };
         }
         let chosen_id = if let Some(req) = requested {
@@ -196,6 +207,7 @@ pub fn init_from_args() -> &'static ActiveContext {
             id: chosen_id,
             dir,
             guest: false,
+            incognito: false,
         }
     })
 }
@@ -216,8 +228,15 @@ pub fn active_root() -> PathBuf {
 
 pub fn cleanup_guest_dir() {
     if let Some(ctx) = ACTIVE.get() {
-        if ctx.guest {
-            let _ = fs::remove_dir_all(&ctx.dir);
+        if ctx.guest || ctx.incognito {
+            for attempt in 0..4 {
+                if fs::remove_dir_all(&ctx.dir).is_ok() || !ctx.dir.exists() {
+                    break;
+                }
+                if attempt < 3 {
+                    std::thread::sleep(std::time::Duration::from_millis(45));
+                }
+            }
         }
     }
 }
@@ -327,6 +346,19 @@ pub fn is_profile_open(dir: &Path) -> bool {
         .share_mode(0)
         .open(&lock)
         .is_err()
+}
+
+pub fn spawn_incognito(url: Option<&str>) -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let mut cmd = Command::new(exe);
+    if std::env::args().any(|s| s == "--test-profile") {
+        cmd.arg("--test-profile");
+    }
+    cmd.arg("--incognito");
+    if let Some(u) = url.filter(|u| allowed(u)) {
+        cmd.arg(u);
+    }
+    cmd.spawn().map(|_| ())
 }
 
 fn spawn_profile(id: Option<&str>, guest: bool) -> std::io::Result<()> {
@@ -630,8 +662,10 @@ impl Browser {
     }
 
     pub fn update_window_title(&self) {
-        let title = if self.profiles.guest {
-            "Avello Native — Гость".to_string()
+        let title = if self.profiles.incognito {
+            i18n::tr("Avello Native — Инкогнито").into_owned()
+        } else if self.profiles.guest {
+            i18n::tr("Avello Native — Гость").into_owned()
         } else if let Some(entry) = self.current_profile_entry() {
             if entry.id == "default" && entry.name == "Основной" {
                 "Avello Native".to_string()
@@ -649,13 +683,16 @@ impl Browser {
     pub fn profile_rows(&self) -> Vec<ProfileRow> {
         let mut rows = vec![
             ProfileRow::Create,
+            ProfileRow::Incognito,
             ProfileRow::Guest,
             ProfileRow::Section("Профили"),
         ];
         for i in 0..self.profiles.registry.items.len() {
             rows.push(ProfileRow::Entry(i));
         }
-        let status = if self.profiles.guest {
+        let status = if self.profiles.incognito {
+            "Режим инкогнито (без сохранения)".into()
+        } else if self.profiles.guest {
             "Гостевая сессия (временная)".into()
         } else {
             let name = self
@@ -878,6 +915,8 @@ mod tests {
             (None, false, false)
         );
         assert_eq!(parse_cli(["--profile=guest".into()]), (None, false, false));
+        assert!(!is_valid_id("incognito"));
+        assert!(!is_valid_id("guest"));
     }
 
     #[test]

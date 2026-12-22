@@ -60,6 +60,17 @@ pub struct Config {
     #[serde(default)]
     youtube_off: bool,
 }
+impl Config {
+    pub fn for_incognito(&self) -> Self {
+        Self {
+            mode: self.mode,
+            exceptions: HashSet::new(),
+            compatibility: HashSet::new(),
+            cookies: self.cookies,
+            youtube_off: self.youtube_off,
+        }
+    }
+}
 #[derive(Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
 enum Mode {
     Basic,
@@ -117,6 +128,7 @@ pub struct Page {
     direct_host: Option<String>,
     site_root: String,
     is_youtube: bool,
+    pub(crate) last_manifest: Option<String>,
     ads: u64,
     trackers: u64,
     popups: u64,
@@ -832,25 +844,43 @@ pub fn attach(view: &WebView, h: HWND, page: State, rules: Shared) -> windows::c
                 }
                 let mut uri = PWSTR::null();
                 req.Uri(&mut uri)?;
-                let blocked = with_request_path(uri, |raw| {
-                    let (host_raw, path) = fast_host_path(raw)?;
-                    let mut lower_buf = [0u8; 256];
-                    let has_upper = host_raw.bytes().any(|b| b.is_ascii_uppercase());
-                    let owned;
-                    let target: &str = if !has_upper {
-                        host_raw
-                    } else if host_raw.len() <= lower_buf.len() {
-                        for (dst, &src) in lower_buf.iter_mut().zip(host_raw.as_bytes()) {
-                            *dst = src.to_ascii_lowercase();
-                        }
-                        std::str::from_utf8(&lower_buf[..host_raw.len()]).unwrap_or(host_raw)
+                let (blocked, manifest) = with_request_path(uri, |raw| {
+                    let is_manifest = raw
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|seg| {
+                            seg.len() >= 4
+                                && (seg.get(seg.len().saturating_sub(5)..).is_some_and(|s| s.eq_ignore_ascii_case(".m3u8"))
+                                    || seg.get(seg.len().saturating_sub(4)..).is_some_and(|s| s.eq_ignore_ascii_case(".mpd")))
+                        });
+                    let res = fast_host_path(raw).and_then(|(host_raw, path)| {
+                        let mut lower_buf = [0u8; 256];
+                        let has_upper = host_raw.bytes().any(|b| b.is_ascii_uppercase());
+                        let owned;
+                        let target: &str = if !has_upper {
+                            host_raw
+                        } else if host_raw.len() <= lower_buf.len() {
+                            for (dst, &src) in lower_buf.iter_mut().zip(host_raw.as_bytes()) {
+                                *dst = src.to_ascii_lowercase();
+                            }
+                            std::str::from_utf8(&lower_buf[..host_raw.len()]).unwrap_or(host_raw)
+                        } else {
+                            owned = host_raw.to_ascii_lowercase();
+                            &owned
+                        };
+                        r.classify_enabled(&mut pg, target, path, context)
+                            .map(|reason| (Arc::from(target), reason))
+                    });
+                    let manifest = if res.is_none() && is_manifest {
+                        Some(String::from_utf16_lossy(pwstr_slice(uri)))
                     } else {
-                        owned = host_raw.to_ascii_lowercase();
-                        &owned
+                        None
                     };
-                    r.classify_enabled(&mut pg, target, path, context)
-                        .map(|reason| (Arc::from(target), reason))
+                    (res, manifest)
                 });
+                if let Some(m) = manifest {
+                    pg.last_manifest = Some(m);
+                }
                 if let Some((host_name, reason)) = blocked {
                     let res = env.CreateWebResourceResponse(
                         None::<&windows::Win32::System::Com::IStream>,

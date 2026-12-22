@@ -776,6 +776,21 @@ impl Browser {
                                 false,
                             );
                         }
+                        profiles::ProfileRow::Incognito => {
+                            let a = A::Incognito;
+                            c.hit(row, a);
+                            c.list_card(row, self.hover == a, self.profiles.incognito);
+                            c.icon(R(70, y + 4, 28, 31), "\u{e72e}", 14, accent);
+                            c.text(
+                                R(100, y, 128 + extra, 39),
+                                "Окно инкогнито",
+                                13,
+                                ink,
+                                600,
+                                false,
+                            );
+                            c.text(R(210 + extra, y, 76, 39), "Ctrl+Shift+N", 11, dim, 500, true);
+                        }
                         profiles::ProfileRow::Guest => {
                             let a = A::Profile(1);
                             c.hit(row, a);
@@ -1139,6 +1154,21 @@ impl Browser {
                         Row::Domain(name, count) => {
                             c.text(R(74, y, width-90, 39),name,13,ink,500,false);
                             c.text(R(row.0+width-76, y, 68, 39), &count.to_string(), 13, accent, 600,true);
+                        }
+                        Row::SitePerm(idx, origin, kind, allow) => {
+                            let a = A::Shield(shield::Action::PermToggle(*idx));
+                            c.hit(row, a);
+                            c.list_card(row, self.hover == a, false);
+                            c.icon(R(70, y, 28, 39), "\u{e72e}", 14, if *allow { accent } else { dim });
+                            let control_w = 104;
+                            let text_w = width - 56 - control_w;
+                            c.text(R(104, y, text_w, 21), origin, 13, ink, 500, false);
+                            c.text(R(104, y + 19, text_w, 18), kind, 11, dim, 400, false);
+                            let pill = R(row.0 + width - control_w - 8, y + 6, control_w, 27);
+                            let status = if *allow { "Разрешено" } else { "Запрещено" };
+                            let col = if *allow { accent } else { dim };
+                            c.fill(pill, 8, mix(field, col, 0.12));
+                            c.text(pill, status, 12, col, 600, true);
                         }
                         Row::Entry(time, host, details) => {
                             c.list_card(row,false,false);
@@ -1659,6 +1689,22 @@ impl Browser {
         let count=(self.prefs.tiles.len()-offset).min(cap);
         let cols=((pw-32)/86).clamp(2,6);
         let R(_,cy,span,_)=self.search_box();
+        if self.profiles.incognito && cy - top >= 198 {
+            let bw = span.min(430).max(260);
+            let pill = R(mid - bw / 2, (cy - 204).max(top + 10), bw, 26);
+            if c.touches(pill, dirty) {
+                c.card(pill, 13, mix(c.base, c.accent, 0.14), mix(c.base, c.accent, 0.48));
+                c.icon(R(pill.0 + 10, pill.1, 22, 26), "\u{e72e}", 12, c.accent);
+                c.text(
+                    R(pill.0 + 34, pill.1, bw - 44, 26),
+                    "Инкогнито · История, cookie и формы не сохраняются",
+                    12,
+                    c.ink,
+                    500,
+                    false,
+                );
+            }
+        }
         let room=self.prefs.room();
         if c.touches(R(mid - 210, cy - 175, 420, 152), dirty) {
             if room {

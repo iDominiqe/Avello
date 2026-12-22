@@ -87,6 +87,34 @@ fn only_bounded_scoped_messages_are_accepted() {
 }
 
 #[test]
+fn feed_root_promotes_stream_manifest() {
+    assert!(is_feed_root_url("https://www.reddit.com/"));
+    assert!(is_feed_root_url("https://x.com/home"));
+    assert!(!is_feed_root_url("https://www.reddit.com/r/rust/comments/abc/clip/"));
+    assert_eq!(
+        select_stream_targets(
+            Some("https://www.reddit.com/".into()),
+            Some("https://v.redd.it/xyz/HLSPlaylist.m3u8".into()),
+        ),
+        (Some("https://v.redd.it/xyz/HLSPlaylist.m3u8".into()), None)
+    );
+    assert_eq!(
+        select_stream_targets(Some("https://www.reddit.com/".into()), None),
+        (None, None)
+    );
+    assert_eq!(
+        select_stream_targets(
+            Some("https://www.reddit.com/r/all/comments/1abc/clip/".into()),
+            Some("https://v.redd.it/xyz/HLSPlaylist.m3u8".into()),
+        ),
+        (
+            Some("https://www.reddit.com/r/all/comments/1abc/clip/".into()),
+            Some("https://v.redd.it/xyz/HLSPlaylist.m3u8".into())
+        )
+    );
+}
+
+#[test]
 fn volume_drag_clamps_at_slider_edges() {
     for (x, level) in [(-10, 0), (62, 0), (196, 50), (330, 100), (500, 100)] {
         assert_eq!(Browser::media_volume_at(x), Control::Volume(level));

@@ -82,6 +82,13 @@ impl Saved {
         tab
     }
 }
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Debug)]
+pub struct SitePerm {
+    pub origin: String,
+    pub kind: String,
+    pub allow: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Prefs {
@@ -129,6 +136,8 @@ pub struct Prefs {
     pub download_kib: usize,
     #[serde(default)]
     pub lang: i18n::Lang,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub site_perms: Vec<SitePerm>,
 }
 impl Prefs {
     pub fn valid_threads(&self) -> usize {
@@ -216,6 +225,7 @@ impl Default for Prefs {
             parallel_downloads: 3,
             download_kib: 0,
             lang: i18n::Lang::Ru,
+            site_perms: vec![],
         }
     }
 }
@@ -348,6 +358,9 @@ impl Browser {
         }
     }
     pub fn remember(&mut self, j: usize) {
+        if self.profiles.guest || self.profiles.incognito {
+            return;
+        }
         if self.prefs.history && safe_url(&self.tabs[j].url) {
             let t = &self.tabs[j];
             self.history.retain(|(_, s)| s != &t.url);

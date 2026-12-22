@@ -461,6 +461,37 @@ fn format_cookie_header(list: &ICoreWebView2CookieList) -> String {
     hdr
 }
 
+pub(crate) fn is_feed_root_url(raw: &str) -> bool {
+    let Ok(u) = url::Url::parse(raw) else {
+        return false;
+    };
+    let host = u
+        .host_str()
+        .unwrap_or_default()
+        .trim_start_matches("www.")
+        .to_ascii_lowercase();
+    let path = u.path().trim_matches('/');
+    let feed_host = matches!(
+        host.as_str(),
+        "reddit.com" | "old.reddit.com" | "x.com" | "twitter.com" | "instagram.com" | "tiktok.com" | "youtube.com" | "m.youtube.com"
+    );
+    feed_host && (path.is_empty() || matches!(path, "home" | "popular" | "all" | "explore" | "following" | "feed"))
+}
+
+pub(crate) fn select_stream_targets(
+    primary: Option<String>,
+    fallback: Option<String>,
+) -> (Option<String>, Option<String>) {
+    match (primary, fallback) {
+        (Some(p), Some(f)) if is_feed_root_url(&p) => (Some(f), None),
+        (Some(p), _) if is_feed_root_url(&p) => (None, None),
+        (Some(p), Some(f)) if p != f => (Some(p), Some(f)),
+        (Some(p), _) => (Some(p), None),
+        (None, Some(f)) => (Some(f), None),
+        (None, None) => (None, None),
+    }
+}
+
 impl Browser {
     pub fn selected_media(&self) -> Option<&Tab> {
         self.tabs.iter().filter(|t| t.has_media()).max_by_key(|t| {
@@ -609,15 +640,14 @@ impl Browser {
                 } else {
                     None
                 };
-                let fallback = allowed(&req.fallback_url).then(|| req.fallback_url.clone());
-                let (target_url, fallback_url) = match (primary, fallback) {
-                    (Some(p), Some(f)) if p != f => (p, Some(f)),
-                    (Some(p), _) => (p, None),
-                    (None, Some(f)) => (f, None),
-                    (None, None) => {
-                        self.notify("Медиа недоступно");
-                        return;
-                    }
+                let sniffed = t.page.borrow().last_manifest.clone().filter(|u| allowed(u));
+                let fallback = allowed(&req.fallback_url)
+                    .then(|| req.fallback_url.clone())
+                    .or(sniffed);
+                let (target_url, fallback_url) = select_stream_targets(primary, fallback);
+                let Some(target_url) = target_url else {
+                    self.notify("Откройте пост или страницу с видео перед скачиванием");
+                    return;
                 };
                 let folder = default_downloads_dir(view);
                 let title = if !req.filename.is_empty() {

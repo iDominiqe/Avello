@@ -184,7 +184,9 @@ impl Browser {
         );
         let pr = tool(4);
         c.fill(R(pr.0 - 6, 49, 1, 16), 0, mix(c.base, c.dim, 0.25));
-        let (pcol, picon) = if self.profiles.guest {
+        let (pcol, picon) = if self.profiles.incognito {
+            (c.accent, "\u{e72e}")
+        } else if self.profiles.guest {
             (c.dim, "\u{e77b}")
         } else if let Some(entry) = self.current_profile_entry() {
             (
@@ -240,14 +242,26 @@ impl Browser {
             c.text(logo, "✦", 20, c.accent, 600, true);
         }
         if left > 50 {
-            c.text(
-                R(43, 1, 64, 35),
-                if c.cyber { "AVELLO" } else { "Avello" },
-                15,
-                c.ink,
-                650,
-                false,
-            );
+            if self.profiles.incognito {
+                let badge = R(41, 8, 63, 22);
+                c.surface(
+                    badge,
+                    11,
+                    mix(c.base, c.accent, 0.20),
+                    mix(c.base, c.accent, 0.65),
+                    1.,
+                );
+                c.text(badge, "Инкогнито", 11, c.accent, 650, true);
+            } else {
+                c.text(
+                    R(43, 1, 64, 35),
+                    if c.cyber { "AVELLO" } else { "Avello" },
+                    15,
+                    c.ink,
+                    650,
+                    false,
+                );
+            }
         }
 
         // The closing silhouette is decorative and has no stale hit target.

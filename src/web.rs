@@ -141,6 +141,45 @@ fn spawn_probe(id: u64, url: String, cookies: String, threads: usize, h: HWND) {
     });
 }
 
+pub struct PermissionReq {
+    pub origin: String,
+    pub kind: &'static str,
+    pub capture: bool,
+    pub args: ICoreWebView2PermissionRequestedEventArgs,
+    pub deferral: ICoreWebView2Deferral,
+}
+impl Drop for PermissionReq {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.deferral.Complete();
+        }
+    }
+}
+
+pub fn permission_kind_label(kind: &str) -> &'static str {
+    match kind {
+        "camera" => "камере",
+        "microphone" => "микрофону",
+        "geolocation" => "геолокации",
+        "notifications" => "уведомлениям",
+        "clipboard" => "буферу обмена",
+        "downloads" => "множественным загрузкам",
+        _ => "разрешению сайта",
+    }
+}
+
+pub fn permission_kind_title(kind: &str) -> &'static str {
+    match kind {
+        "camera" => "Камера",
+        "microphone" => "Микрофон",
+        "geolocation" => "Геолокация",
+        "notifications" => "Уведомления",
+        "clipboard" => "Буфер обмена",
+        "downloads" => "Загрузки",
+        _ => "Доступ",
+    }
+}
+
 pub fn attach(view: &WebView, h: HWND, id: u64, threads: Arc<AtomicUsize>) {
     unsafe {
         let mut token = 0;
@@ -159,10 +198,47 @@ pub fn attach(view: &WebView, h: HWND, id: u64, threads: Arc<AtomicUsize>) {
                 if let Some(a) = a {
                     let mut kind = COREWEBVIEW2_PERMISSION_KIND_CAMERA;
                     a.PermissionKind(&mut kind)?;
-                    if kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA
-                        || kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
-                    {
-                        send(h, Event::Capture(id))
+                    let capture = kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA
+                        || kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE;
+                    let kind_key = match kind {
+                        COREWEBVIEW2_PERMISSION_KIND_CAMERA => Some("camera"),
+                        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => Some("microphone"),
+                        COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => Some("geolocation"),
+                        COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => Some("notifications"),
+                        COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => Some("clipboard"),
+                        COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS => Some("downloads"),
+                        _ => None,
+                    };
+                    if let Some(key) = kind_key {
+                        let mut uri_pw = PWSTR::null();
+                        if a.Uri(&mut uri_pw).is_ok() {
+                            let raw_uri = take_pwstr(uri_pw);
+                            if let Some(origin) = url::Url::parse(&raw_uri)
+                                .ok()
+                                .filter(|u| matches!(u.scheme(), "http" | "https"))
+                                .map(|u| u.origin().ascii_serialization())
+                            {
+                                if let Ok(deferral) = a.GetDeferral() {
+                                    send(
+                                        h,
+                                        Event::Permission(
+                                            id,
+                                            PermissionReq {
+                                                origin,
+                                                kind: key,
+                                                capture,
+                                                args: a,
+                                                deferral,
+                                            },
+                                        ),
+                                    );
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                    if capture {
+                        send(h, Event::Capture(id));
                     }
                 }
                 Ok(())

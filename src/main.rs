@@ -159,6 +159,8 @@ enum A {
     #[default]
     None,
     New,
+    Incognito,
+    IncognitoLink,
     Close(usize),
     Select(usize),
     Cycle(bool),
@@ -185,6 +187,8 @@ enum A {
     PasswordOffer(bool),
     DevTools,
     ViewSource,
+    Print,
+    SavePage,
     Extension(u8),
     ExtensionItem(usize, u8),
     Profile(u8),
@@ -282,6 +286,7 @@ enum Event {
     Thumbnail(u64, String, web::Thumb),
     Suspended(u64),
     Capture(u64),
+    Permission(u64, web::PermissionReq),
     Checked(u64, Instant, bool),
     RendererExited(u64),
     RendererStalled(u64),
@@ -343,9 +348,11 @@ fn shortcut(key: u32) -> A {
     let alt = unsafe { GetKeyState(VK_MENU as i32) < 0 };
     if ctrl {
         match key {
-            83 if shift => A::Split(None),
+            80 if !shift && !alt => A::Print,
             80 if shift => A::Page(8),
             69 if shift => A::Page(9),
+            83 if !shift && !alt => A::SavePage,
+            83 if shift => A::Split(None),
             85 if shift => A::Page(10),
             85 if !alt => A::ViewSource,
             73 if shift && !alt => A::DevTools,
@@ -354,6 +361,7 @@ fn shortcut(key: u32) -> A {
             76 => A::Focus,
             70 if !shift => A::Find(3),
             84 if shift => A::Undo,
+            78 if shift => A::Incognito,
             74 => A::Page(pages::DOWNLOADS),
             188 => A::Page(5),
             84 => A::New,
@@ -495,6 +503,7 @@ struct Browser {
     find: find::State,
     extensions: extensions::Manager,
     profiles: profiles::Manager,
+    session_perms: Vec<profile::SitePerm>,
     recovery: Recovery,
     updater: updater::Manager,
     prefs: Prefs,
@@ -912,7 +921,8 @@ impl Browser {
             .with_bounds(self.area.bounds())
             .with_visible(false)
             .with_browser_extensions_enabled(true)
-            .with_general_autofill_enabled(self.prefs.forms)
+            .with_general_autofill_enabled(self.prefs.forms && !self.profiles.guest)
+            .with_incognito(self.profiles.guest)
             .with_initialization_script_for_main_only(media::script(&media_key),false)
             .with_initialization_script(init_js)
             .with_navigation_handler(shield::navigation_handler(page, self.shield.rules.clone()))
@@ -1126,15 +1136,27 @@ impl Browser {
                 if visible {
                     self.clear_preview();
                     self.hide_popup();
+                    let link_url = request.take_link();
                     request.append_separator();
+                    if link_url.is_some() {
+                        request.append_action("Открыть в окне инкогнито", A::IncognitoLink);
+                    }
                     if active_tr == Some(true) {
                         request.append_action("Показать оригинал", A::TranslateOriginal(id));
                         request.append_action("Перевести на другой язык…", A::Translate(id));
                     } else {
                         request.append_action("Перевести страницу…", A::Translate(id));
                     }
-                    if let Some(a) = request.show(self.h) {
-                        self.act(a);
+                    match request.show(self.h) {
+                        Some(A::IncognitoLink) => {
+                            if profiles::spawn_incognito(link_url.as_deref()).is_ok() {
+                                self.notify("Открыто окно инкогнито");
+                            } else {
+                                self.notify("Не удалось открыть окно инкогнито");
+                            }
+                        }
+                        Some(a) => self.act(a),
+                        None => {}
                     }
                 }
                 return;
@@ -1276,6 +1298,7 @@ impl Browser {
                     t.wake();
                 }
             }
+            Event::Permission(id, req) => self.handle_permission_request(id, req),
             Event::Checked(id, epoch, ok) => {
                 let saves = self.effective_mode().saves_memory();
                 if let Some((i, t)) = self.tabs.iter_mut().enumerate().find(|(_, t)| t.id == id) {
@@ -1665,6 +1688,74 @@ impl Browser {
         }
         self.redraw();
     }
+    fn handle_permission_request(&mut self, id: u64, req: web::PermissionReq) {
+        let existing = if self.profiles.guest {
+            self.session_perms
+                .iter()
+                .find(|p| p.origin == req.origin && p.kind == req.kind)
+                .map(|p| p.allow)
+        } else {
+            self.prefs
+                .site_perms
+                .iter()
+                .find(|p| p.origin == req.origin && p.kind == req.kind)
+                .map(|p| p.allow)
+        };
+        let decision = match existing {
+            Some(allow) => Some(allow),
+            None => {
+                let kind_tr = i18n::tr(web::permission_kind_label(req.kind));
+                let prompt = i18n::tr("Разрешить сайту {} доступ к {}?")
+                    .replacen("{}", &req.origin, 1)
+                    .replacen("{}", &kind_tr, 1);
+                let ans = unsafe {
+                    MessageBoxW(
+                        self.h,
+                        wide(&prompt).as_ptr(),
+                        i18n::wide_tr("Avello · Разрешения сайта").as_ptr(),
+                        MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2,
+                    )
+                };
+                match ans {
+                    IDYES => Some(true),
+                    IDNO => Some(false),
+                    _ => None,
+                }
+            }
+        };
+        unsafe {
+            if let Some(allow) = decision {
+                if existing.is_none() {
+                    let rule = profile::SitePerm {
+                        origin: req.origin.clone(),
+                        kind: req.kind.to_string(),
+                        allow,
+                    };
+                    if self.profiles.guest {
+                        self.session_perms.push(rule);
+                    } else {
+                        self.prefs.site_perms.push(rule);
+                        self.dirty = true;
+                        self.save();
+                    }
+                }
+                let state = if allow {
+                    COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                } else {
+                    COREWEBVIEW2_PERMISSION_STATE_DENY
+                };
+                let _ = req.args.SetState(state);
+                if allow && req.capture {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        t.capture = true;
+                        t.wake();
+                    }
+                }
+            } else {
+                let _ = req.args.SetState(COREWEBVIEW2_PERMISSION_STATE_DEFAULT);
+            }
+        }
+    }
     fn act(&mut self, a: A) {
         self.settings_cache = None;
         self.clear_preview();
@@ -1764,6 +1855,13 @@ impl Browser {
             A::New => {
                 self.new_tab();
                 self.act(A::Focus)
+            }
+            A::Incognito | A::IncognitoLink => {
+                if profiles::spawn_incognito(None).is_ok() {
+                    self.notify("Открыто окно инкогнито");
+                } else {
+                    self.notify("Не удалось открыть окно инкогнито");
+                }
             }
             A::Select(j) => self.activate(j),
             A::Cycle(reverse) => {
@@ -1898,6 +1996,24 @@ impl Browser {
                         }
                     } else {
                         tools::request(view, self.h);
+                    }
+                } else {
+                    self.notify("Сначала откройте сайт");
+                }
+            }
+            A::Print => {
+                if let Some(view) = &self.current().web {
+                    if !tools::print_page(view) {
+                        self.notify("Печать недоступна для этой страницы");
+                    }
+                } else {
+                    self.notify("Сначала откройте сайт");
+                }
+            }
+            A::SavePage => {
+                if let Some(view) = &self.current().web {
+                    if !tools::save_page(view) {
+                        self.notify("Сохранение страницы недоступно");
                     }
                 } else {
                     self.notify("Сначала откройте сайт");
@@ -2516,7 +2632,11 @@ fn main() {
         let bg_guest = active_ctx.guest;
         let dl_limiter = downloads::Limiter::new(0);
         let startup_job = Some(std::thread::spawn(move || BgStartup {
-            vault: passwords::load_vault(&bg_dir),
+            vault: if bg_guest {
+                (Default::default(), false)
+            } else {
+                passwords::load_vault(&bg_dir)
+            },
             updater: updater::Manager::load(&bg_root),
             downloads: (!bg_guest).then(|| downloads::Manager::load_records(&bg_dir)),
         }));
@@ -2620,8 +2740,46 @@ fn main() {
             wide("Найти на странице...").as_ptr() as isize,
         );
         let (recovery, mut profile, marks) = Recovery::open(path(), active_ctx.guest);
+        if active_ctx.incognito {
+            let reg = profiles::Registry::load(&active_ctx.root);
+            let src_dir = profiles::profile_dir(&active_ctx.root, &reg.active);
+            if let Ok(bytes) = std::fs::read(src_dir.join("profile.json")) {
+                if let Ok(src) = serde_json::from_slice::<Profile>(&bytes) {
+                    profile.prefs.lang = src.prefs.lang;
+                    profile.prefs.engine = src.prefs.engine;
+                    profile.prefs.shield = src.prefs.shield.for_incognito();
+                    profile.prefs.zoom = src.prefs.zoom;
+                    profile.prefs.motion = src.prefs.motion;
+                    profile.prefs.target_hz = src.prefs.target_hz;
+                    profile.prefs.cpu_count = src.prefs.cpu_count;
+                    profile.prefs.ram_gb = src.prefs.ram_gb;
+                    profile.prefs.appearance.density = src.prefs.appearance.density;
+                    profile.prefs.appearance.font = src.prefs.appearance.font;
+                    profile.prefs.appearance.radius = src.prefs.appearance.radius;
+                    profile.prefs.appearance.dividers = src.prefs.appearance.dividers;
+                    profile.prefs.appearance.compact_nav = src.prefs.appearance.compact_nav;
+                    profile.prefs.appearance.strong_focus = src.prefs.appearance.strong_focus;
+                }
+            }
+            profile.prefs.light = false;
+            profile.prefs.palette = 0;
+            profile.prefs.accent = 1;
+            profile.prefs.wallpaper = start::PLAIN;
+            profile.prefs.glass = false;
+            profile.prefs.theme_id.clear();
+            profile.prefs.applied = Default::default();
+            profile.prefs.history = false;
+            profile.prefs.passwords = false;
+            profile.prefs.forms = false;
+            profile.prefs.restore = false;
+            profile.prefs.google_tips = false;
+            profile.prefs.preview = false;
+            profile.prefs.preload = turbo::Preload::Off;
+        }
         profile.prefs.restore_theme();
-        profile.prefs.sync_system_theme();
+        if !active_ctx.incognito {
+            profile.prefs.sync_system_theme();
+        }
         let budget=limits::Budget::apply(&mut profile.prefs);
         let (mut tabs, active) = recovery.restore(&mut profile);
         let cli_urls: Vec<String> = std::env::args().skip(1).filter(|s| allowed(s)).collect();
@@ -2698,6 +2856,7 @@ fn main() {
             find: find::State::new(find_edit),
             extensions: extensions::Manager::load(&path()),
             profiles: profiles::Manager::new(active_ctx),
+            session_perms: vec![],
             recovery,
             updater: updater::Manager::default(),
             shield: shield::Engine::deferred(profile.prefs.shield.clone()),

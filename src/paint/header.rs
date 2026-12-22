@@ -116,7 +116,7 @@ impl Browser {
         } else if design::glow() >= 55 {
             mix(field, c.accent, 0.34)
         } else {
-            mix(field, c.dim, 0.24)
+            mix(field, c.dim, 0.20)
         };
         c.surface(bar, radius, field, idle, 1.);
         if focus > 0. {
@@ -322,8 +322,12 @@ impl Browser {
         c.hit(tab, A::Select(i));
         if active {
             let glow_norm = f32::from(design::glow()) / 100.;
-            let fill = mix(field, c.accent, 0.065 + glow_norm * 0.04);
-            let edge = mix(field, c.accent, 0.30 + glow_norm * 0.45);
+            let fill = mix(field, c.accent, if design::glow() >= 25 { 0.065 + glow_norm * 0.04 } else { 0.02 });
+            let edge = if design::glow() >= 25 {
+                mix(field, c.accent, 0.30 + glow_norm * 0.45)
+            } else {
+                mix(field, c.dim, 0.26)
+            };
             if self.prefs.room() {
                 c.fill(R(x + 2, 6, w, 30), 5, 0x90ddec);
                 c.card(tab, 5, field, 0xdb79bb);

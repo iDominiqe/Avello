@@ -37,13 +37,13 @@ impl Canvas {
         let bg = mix(
             self.base,
             self.surf,
-            if selected { 0.50 } else { 0.27 } + focus * 0.52,
+            if selected { 0.46 } else { 0.26 } + focus * 0.48,
         );
-        let fill = mix(bg, self.accent, if selected { 0.11 } else { 0.035 * focus });
+        let fill = mix(bg, self.accent, if selected { 0.08 } else { 0.025 * focus });
         let line = mix(
-            mix(self.base, self.dim, 0.17),
+            mix(self.base, self.dim, 0.18),
             self.accent,
-            if selected { 0.49 } else { 0.48 * focus },
+            if selected { 0.42 } else { 0.36 * focus },
         );
         self.card(r, 12, fill, line);
         fill
@@ -51,7 +51,7 @@ impl Canvas {
     pub(super) fn toggle(&self, x: i32, cy: i32, on: bool, bg: u32) {
         let r = R(x, cy - 9, 34, 18);
         if on {
-            self.halo(r, 9, bg, self.accent, 6, 0.44);
+            self.halo(r, 9, bg, self.accent, 2, 0.20);
         }
         self.fill(
             r,

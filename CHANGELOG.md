@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.6.3 · Antigravity / Codex Dark Theme & Anti-Aliased D2D UI
+
+- Redesigned the default **Avello Dark** theme (`src/design.rs`, `src/profile.rs`) into a deep obsidian-graphite palette (`#0d0f14` base, `#161922` elevated surfaces, `#222633` hover, `#f3f5f9` / `#8f97a8` typography, crisp `#73b7ff` default accent, and restrained neutral dark accents).
+- Upgraded `Canvas::card` and `Canvas::fill` (`src/paint.rs`, `src/paint/studio.rs`) to render rounded rectangles and 1px hairline borders with anti-aliased **Direct2D** surfaces (`solid_panel`), plus explicit `NULL_PEN` in GDI fallback to eliminate jagged corner staircases and mismatched inner/outer arcs.
+- Fixed Settings sidebar visual bugs (`page_navigation` in `src/paint.rs`, `settings_frame` in `src/paint/appearance_ui.rs`): symmetric horizontal padding around navigation items, removed overflowing concentric halos on active pills, added a crisp `3px` left accent indicator bar with high-contrast text, and toned down toggle/swatch/selector halos (`src/paint/utility.rs`, `src/paint/header.rs`).
+
 ## 2.6.2 · One-Click Auto-Updater & Branded Progress Overlay
 
 - Added **1-click automatic installation** from both the in-browser update banner (`"Установить"`) and `avello://updates`: clicking install now immediately downloads, verifies SHA-256, unpacks, swaps binaries, and restarts Avello without extra confirmation prompts (`src/updater.rs`).

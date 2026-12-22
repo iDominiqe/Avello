@@ -277,6 +277,7 @@ struct Glass {
     tint: u32,
     rim: u32,
     opacity: u8,
+    rim_alpha: u8,
 }
 impl Glass {
     unsafe fn render(&self, dc: HDC) -> Option<BackBuffer> {
@@ -284,12 +285,13 @@ impl Glass {
         let brush = target
             .CreateSolidColorBrush(&color(self.tint, self.opacity as f32 / 255.), None)
             .ok()?;
+        let inset = if self.rim_alpha == 0 { 0. } else { 0.5 };
         let shape = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
-                left: 0.5,
-                top: 0.5,
-                right: self.width as f32 - 0.5,
-                bottom: self.height as f32 - 0.5,
+                left: inset,
+                top: inset,
+                right: self.width as f32 - inset,
+                bottom: self.height as f32 - inset,
             },
             radiusX: self.radius as f32,
             radiusY: self.radius as f32,
@@ -297,8 +299,10 @@ impl Glass {
         target.BeginDraw();
         target.Clear(None);
         target.FillRoundedRectangle(&shape, &brush);
-        brush.SetColor(&color(self.rim, 0.7));
-        target.DrawRoundedRectangle(&shape, &brush, 1., None);
+        if self.rim_alpha > 0 {
+            brush.SetColor(&color(self.rim, self.rim_alpha as f32 / 255.));
+            target.DrawRoundedRectangle(&shape, &brush, 1., None);
+        }
         if target.EndDraw(None, None).is_err() {
             drop_target();
             return None;
@@ -325,6 +329,19 @@ impl Canvas {
     ) -> bool {
         self.panel_layer(r, tint, opacity, radius, rim, 255)
     }
+    pub(super) unsafe fn solid_panel(
+        &self,
+        r: RECT,
+        tint: u32,
+        radius: i32,
+        rim: Option<u32>,
+    ) -> bool {
+        let (rim_col, rim_alpha) = match rim {
+            Some(c) => (c, 255),
+            None => (tint, 0),
+        };
+        self.panel_layer_rim(r, tint, 255, radius, rim_col, 255, rim_alpha)
+    }
     pub(super) unsafe fn panel_layer(
         &self,
         r: RECT,
@@ -334,17 +351,35 @@ impl Canvas {
         rim: u32,
         alpha: u8,
     ) -> bool {
+        self.panel_layer_rim(r, tint, opacity, radius, rim, alpha, 178)
+    }
+    unsafe fn panel_layer_rim(
+        &self,
+        r: RECT,
+        tint: u32,
+        opacity: u8,
+        radius: i32,
+        rim: u32,
+        alpha: u8,
+        rim_alpha: u8,
+    ) -> bool {
         // A rounded rectangle has a uniform middle. Store both end caps
         // and one center column even as the tab or address width changes.
         let width = r.right - r.left;
+        let height = r.bottom - r.top;
+        if width < 2 || height < 2 || radius <= 0 {
+            return false;
+        }
+        let radius = radius.min(width / 2).min(height / 2);
         let cap = radius + 2;
         let key = Glass {
             width: width.min(2 * cap + 1),
-            height: r.bottom - r.top,
+            height,
             radius,
             tint,
             opacity,
             rim,
+            rim_alpha,
         };
         PANELS.with(|cache| {
             let mut cache = cache.borrow_mut();
@@ -356,10 +391,10 @@ impl Canvas {
                 let mut pixels = 0i64;
                 let keep = cache
                     .iter()
-                    .take(24)
+                    .take(48)
                     .take_while(|(key, _)| {
                         pixels += i64::from(key.width) * i64::from(key.height);
-                        pixels <= 1_200_000
+                        pixels <= 2_400_000
                     })
                     .count()
                     .max(1);
@@ -424,9 +459,10 @@ fn reused_d2d_target_renders_panels_and_clears() {
             width: 36,
             height: 28,
             radius: 10,
-            tint: 0x242c40,
-            rim: 0x78ead5,
+            tint: 0x161922,
+            rim: 0x73b7ff,
             opacity: 220,
+            rim_alpha: 178,
         };
         let l1 = a.render(dc);
         let l2 = a.render(dc);

@@ -213,7 +213,7 @@ impl Default for Prefs {
             page_priority: false,
             exceptions: vec![],
             sleep_minutes: 5,
-            accent: 0,
+            accent: 2,
             motion: true,
             glass: false,
             wallpaper: start::PLAIN,

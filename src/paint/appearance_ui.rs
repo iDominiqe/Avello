@@ -31,9 +31,11 @@ impl Canvas {
         spread: i32,
         strength: f32,
     ) {
-        for d in (1..=spread).rev() {
-            let t = 1. - d as f32 / (spread + 1) as f32;
-            self.fill(grow(rect, d), radius + d, mix(bg, tint, t * t * strength));
+        let steps = spread.min(3);
+        let soft = strength.min(0.28);
+        for d in (1..=steps).rev() {
+            let t = 1. - d as f32 / (steps + 1) as f32;
+            self.fill(grow(rect, d), radius + d, mix(bg, tint, t * t * soft));
         }
     }
     pub(super) fn settings_frame(&self, page: R, content: R) {
@@ -44,27 +46,14 @@ impl Canvas {
             content.0 + content.2 - x + 20,
             content.3 + 18,
         );
-        let edge = mix(self.base, self.dim, 0.27);
-        self.halo(rect, 17, self.base, 0, 8, 0.15);
+        let edge = mix(self.base, self.dim, 0.20);
+        self.halo(rect, 17, self.base, 0, 3, 0.10);
         self.card(rect, 17, self.base, edge);
         let nav = R(x - 10, rect.1 + 1, content.0 - x - 1, rect.3 - 2);
-        let color = mix(self.base, self.surf, 0.41);
+        let color = mix(self.base, self.surf, 0.36);
         self.fill(nav, 16, color);
-        self.fill(R(nav.0 + nav.2 - 18, nav.1, 18, nav.3), 0, color);
+        self.fill(R(nav.0 + nav.2 - 18, nav.1, 17, nav.3), 0, color);
         self.fill(R(nav.0 + nav.2 - 1, nav.1, 1, nav.3), 0, edge);
-        // Soft reflected light on the left panel, clipped inside the frame.
-        for band in 0..36 {
-            let h = (nav.3 - 36) / 2;
-            let start = h * band / 36;
-            let end = h * (band + 1) / 36;
-            let t = band as f32 / 36.;
-            let f = (t * 8.).min(1.) * (1. - t) * 0.11;
-            self.fill(
-                R(nav.0, nav.1 + 18 + start, nav.2 - 1, end - start),
-                0,
-                mix(color, self.dim, f),
-            );
-        }
     }
     fn selector(&mut self, r: R, mode: Option<usize>, bg: u32) {
         self.card(r, 18, mix(bg, self.base, 0.57), mix(bg, self.dim, 0.27));
@@ -84,8 +73,8 @@ impl Canvas {
             self.hit(tile, action);
             let active = mode.unwrap_or(3) == i;
             if active {
-                self.halo(tile, 15, bg, self.accent, 10, 0.55);
-                self.card(tile, 15, self.accent, mix(self.accent, 0xffffff, 0.4));
+                self.halo(tile, 15, bg, self.accent, 3, 0.22);
+                self.card(tile, 15, self.accent, mix(self.accent, 0xffffff, 0.28));
             } else if self.hover == action {
                 self.fill(tile, 15, mix(bg, self.surf, self.hover_t));
             }

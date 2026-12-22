@@ -224,14 +224,25 @@ impl Canvas {
                 SelectObject(self.dc,old);
             } else if rad == 0 {
                 FillRect(self.dc, &rr, b);
+            } else if r.2 >= 4 && r.3 >= 4 && self.solid_panel(rr, col, (d / 2).max(1), None) {
+                return;
             } else {
+                let old_pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
                 let old = SelectObject(self.dc, b);
-                RoundRect(self.dc, rr.left, rr.top, rr.right, rr.bottom, d, d);
+                RoundRect(self.dc, rr.left, rr.top, rr.right + 1, rr.bottom + 1, d, d);
                 SelectObject(self.dc, old);
+                SelectObject(self.dc, old_pen);
             }
         }
     }
     fn card(&self, r: R, rad: i32, fill: u32, border: u32) {
+        let chamfer = self.cyber || design::shape() == themes::Shape::Chamfer;
+        if !chamfer && rad >= 2 && r.2 >= 4 && r.3 >= 4 {
+            let radius = self.p(self.surface_radius(r, rad));
+            if unsafe { self.solid_panel(self.rect(r), fill, radius, Some(border)) } {
+                return;
+            }
+        }
         self.fill(r, rad, border);
         if r.2 > 2 && r.3 > 2 {
             self.fill(
@@ -305,7 +316,7 @@ impl Canvas {
 impl Browser {
     fn page_navigation(&self,c:&mut Canvas, page:R, content:R) {
         let x=page.0+(page.2-1030).max(48)/2;
-        let w=content.0-x-16;
+        let w=(content.0-x-21).max(120);
         let mut y=content.1;
         let look=self.prefs.appearance;
         let step=pages::nav_step(content.3).min(if look.compact_nav {31} else {[46,44,38][look.density]});
@@ -314,27 +325,28 @@ impl Browser {
         y+=40;
         let mut item=|label:&str,icon:&str,action:A,active:bool,section:bool|{
             if section {
-                c.fill(R(x+8,y+3,w-16,1),0,mix(c.base,c.dim,0.24));
+                c.fill(R(x+8,y+3,w-16,1),0,mix(c.base,c.dim,0.22));
                 y+=pages::NAV_GAP;
             }
             let rect=R(x,y,w,step-2);
             c.hit(rect,action);
-            let color=if active {c.accent}else{c.ink};
             if active || c.hover==action {
-                let nav=mix(c.base,c.surf,0.41);
+                let nav=mix(c.base,c.surf,0.36);
                 if active {
-                    c.halo(rect,9,nav,c.accent,5,0.23);
-                    c.card(rect,9,mix(nav,c.accent,0.15),mix(nav,c.accent,0.49));
+                    c.card(rect,9,mix(mix(nav,c.surf,0.56),c.accent,0.09),mix(nav,c.accent,0.38));
+                    c.fill(R(x+2,y+6,3,(step-14).max(8)),2,c.accent);
                 } else {
-                    c.card(rect,9,mix(nav,c.surf,0.78*c.hover_t),mix(nav,c.accent,0.24*c.hover_t));
+                    c.card(rect,9,mix(nav,c.surf,0.72*c.hover_t),mix(nav,c.dim,0.20*c.hover_t));
                 }
             }
             let downloads=action==A::Page(pages::DOWNLOADS);
             let size=if w<195 || step<27 {12}else{14};
-            c.icon(R(x+6,y,28,step-2),icon,if look.compact_nav {11}else{size},color);
-            c.text(R(x+38,y,w-40-if downloads{56}else{0},step-2),label,size,color,if active{600}else{400},false);
+            let icon_col = if active { c.accent } else { c.dim };
+            let text_col = if active { c.ink } else { mix(c.dim, c.ink, 0.72) };
+            c.icon(R(x+9,y,26,step-2),icon,if look.compact_nav {11}else{size},icon_col);
+            c.text(R(x+39,y,w-41-if downloads{56}else{0},step-2),label,size,text_col,if active{600}else{400},false);
             if downloads {
-                c.text(R(x+w-58,y,48,step-2),"Ctrl+J",12,if active{color}else{c.dim},400,true);
+                c.text(R(x+w-58,y,48,step-2),"Ctrl+J",12,if active{c.ink}else{c.dim},400,true);
             }
             y+=step;
         };
@@ -414,7 +426,11 @@ impl Browser {
         };
         let room_style=self.prefs.room();
         let glass = self.prefs.glass && !c.cyber && !room_style;
-        let edge = mix(base, accent, 0.2);
+        let edge = if glass {
+            mix(base, accent, 0.22)
+        } else {
+            mix(base, dim, 0.22)
+        };
         self.motion.update_strip(self.h, self.prefs.motion, w, &self.tabs, self.active);
         if !fresh
             && self.motion.loading.is_some()

@@ -4,7 +4,7 @@ use std::cell::Cell;
 
 // Name, window, raised field, text, secondary text, hover, light mode.
 pub const THEMES:[(&str,u32,u32,u32,u32,u32,bool);9]=[
-    ("Avello Dark",0x121725,0x242c40,0xf1f5ff,0xb3bfd7,0x333e55,false),
+    ("Avello Dark",0x0d0f14,0x161922,0xf3f5f9,0x8f97a8,0x222633,false),
     ("Avello Light",0xeaf0f8,0xffffff,0x15203b,0x485a74,0xd6e1ef,true),
     ("Графит",0x141416,0x252528,0xf6f5f8,0xbdbcc5,0x37373b,false),
     ("Океан",0x081d29,0x113346,0xe9fbff,0xa1c8d7,0x1c465a,false),
@@ -50,7 +50,7 @@ pub fn colors(p: &Prefs) -> Colors {
     let accents=if light {
         [0x00645e, 0x633caa, 0x155796, 0x933818, 0x0a693f, 0xa52759, 0x805700, 0xb51b33, 0xac352b]
     }else{
-        [0x78ead5, 0xc6a7ff, 0x80caff, 0xffb493, 0x5eeea0, 0xff9bc2, 0xffd451, 0xff818d, 0xff9a87]
+        [0x5ee0d4, 0xb89cff, 0x73b7ff, 0xf5a97f, 0x56dca0, 0xf28eb2, 0xf5ca5c, 0xf27482, 0xf08c7a]
     };
     let mut palette=Colors {
         base,
@@ -631,7 +631,7 @@ mod tests {
         let _borrow = APP.with(|a| {
             let _lock = a.borrow_mut();
             set_theme(&Prefs::default());
-            assert_eq!(PALETTE.with(Cell::get).field, 0x242c40);
+            assert_eq!(PALETTE.with(Cell::get).field, THEMES[0].2);
         });
     }
     #[test]

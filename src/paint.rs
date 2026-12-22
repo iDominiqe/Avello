@@ -705,12 +705,49 @@ impl Browser {
                             );
                             let label = match &self.updater.status {
                                 updater::Status::Available(info) => {
-                                    format!("Скачать Avello v{}", info.version)
+                                    format!("{} v{}", i18n::tr("Установить Avello"), info.version)
                                 }
                                 updater::Status::Ready { .. } => "Перезапустить и обновить".into(),
                                 _ => String::new(),
                             };
                             c.text(row, &label, 13, base, 600, true);
+                        }
+                        updater::UpdateRow::Progress(pct, detail) => {
+                            c.card(row, 10, surf, edge);
+                            c.text(
+                                R(74, y + 4, 152 + extra, 20),
+                                detail,
+                                12,
+                                ink,
+                                500,
+                                false,
+                            );
+                            c.text(
+                                R(226 + extra, y + 4, 52, 20),
+                                &format!("{pct}%"),
+                                12,
+                                accent,
+                                700,
+                                true,
+                            );
+                            let bar_w = 204 + extra;
+                            let fill_w = ((bar_w * (*pct as i32)) / 100).max(8);
+                            c.fill(R(74, y + 27, bar_w, 6), 3, mix(base, surf, 0.55));
+                            c.fill(R(74, y + 27, fill_w, 6), 3, accent);
+                        }
+                        updater::UpdateRow::ShowOverlay => {
+                            let a = A::Update(9);
+                            c.hit(row, a);
+                            c.list_card(row, self.hover == a, true);
+                            c.icon(R(70, y + 4, 28, 31), "\u{e8a7}", 14, accent);
+                            c.text(
+                                R(100, y, 184 + extra, 39),
+                                "Показать окно обновления",
+                                13,
+                                ink,
+                                600,
+                                false,
+                            );
                         }
                         updater::UpdateRow::OpenRelease => {
                             let a = A::Update(3);
@@ -1428,20 +1465,26 @@ impl Browser {
                 c.text(skip_r, "Не сейчас", 12, ink, 500, true);
             }
         } else if self.has_update_banner() {
-            let (is_ready, ver) = match &self.updater.status {
-                updater::Status::Available(info) => (false, info.version.as_str()),
-                updater::Status::Ready { info, .. } => (true, info.version.as_str()),
-                _ => (false, ""),
+            let (mode, ver) = match &self.updater.status {
+                updater::Status::Available(info) => (0u8, info.version.as_str()),
+                updater::Status::Downloading(info) => (1u8, info.version.as_str()),
+                updater::Status::Ready { info, .. } => (2u8, info.version.as_str()),
+                _ => (9u8, ""),
             };
-            if !ver.is_empty() {
+            if !ver.is_empty() && mode < 3 {
                 let R(bx, by_page, bw, _) = geo.page;
                 let by = by_page - 44 - if self.has_find_bar() { 38 } else { 0 };
                 c.card(R(bx, by, bw, 38), 12, field, if glass { edge } else { mix(field, accent, 0.3) });
                 c.icon(R(bx + 8, by + 2, 32, 34), "\u{e895}", 16, accent);
-                let prompt = if is_ready {
-                    format!("Обновление Avello v{ver} проверено и готово к установке")
+                let (pct, _) = if mode == 1 {
+                    self.update_progress_pct()
                 } else {
-                    format!("Доступно обновление Avello v{ver}")
+                    (0, String::new())
+                };
+                let prompt = match mode {
+                    0 => format!("{} v{ver}", i18n::tr("Доступно обновление Avello")),
+                    1 => format!("{} v{ver} · {pct}%", i18n::tr("Установка обновления Avello")),
+                    _ => format!("{} v{ver}", i18n::tr("Обновление готово к перезапуску ·")),
                 };
                 c.text(
                     R(bx + 44, by, (bw - 270).max(80), 38),
@@ -1451,7 +1494,11 @@ impl Browser {
                     500,
                     false,
                 );
-                let act_op = if is_ready { 2 } else { 1 };
+                let (act_op, act_label) = match mode {
+                    0 => (1, "Установить"),
+                    1 => (9, "Открыть"),
+                    _ => (2, "Перезапустить"),
+                };
                 let act_r = R(bx + bw - 216, by + 5, 114, 28);
                 c.hit(act_r, A::Update(act_op));
                 c.fill(
@@ -1463,26 +1510,21 @@ impl Browser {
                         accent
                     },
                 );
-                c.text(
-                    act_r,
-                    if is_ready { "Перезапустить" } else { "Обновить" },
-                    12,
-                    base,
-                    600,
-                    true,
-                );
+                c.text(act_r, act_label, 12, base, 600, true);
+                let skip_op = if mode == 1 { 8 } else { 5 };
+                let skip_label = if mode == 1 { "Отмена" } else { "Позже" };
                 let skip_r = R(bx + bw - 96, by + 5, 88, 28);
-                c.hit(skip_r, A::Update(5));
+                c.hit(skip_r, A::Update(skip_op));
                 c.fill(
                     skip_r,
                     9,
-                    if self.hover == A::Update(5) {
+                    if self.hover == A::Update(skip_op) {
                         surf
                     } else {
                         mix(field, base, 0.25)
                     },
                 );
-                c.text(skip_r, "Позже", 12, ink, 500, true);
+                c.text(skip_r, skip_label, 12, ink, 500, true);
             }
         }
         if self.has_find_bar() {

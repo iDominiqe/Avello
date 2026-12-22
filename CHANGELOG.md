@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.6.2 · One-Click Auto-Updater & Branded Progress Overlay
+
+- Added **1-click automatic installation** from both the in-browser update banner (`"Установить"`) and `avello://updates`: clicking install now immediately downloads, verifies SHA-256, unpacks, swaps binaries, and restarts Avello without extra confirmation prompts (`src/updater.rs`).
+- Added a theme-aware floating layered progress window (`src/updater/overlay.rs`) painted with `UpdateLayeredWindow` (`AvelloUpdateOverlay`) so real-time download progress (MB & %), SHA-256 check, unpacking, and restart steps stay clearly visible above live WebView2 pages, with **Minimize to background** and **Cancel** actions.
+- Added inline progress percentage/bar and **Show update window** restore action on `avello://updates` and the update banner (`src/paint.rs`, `src/main.rs`).
+- Upgraded `src/updater/apply.ps1` with a centered theme-matched progress splash window during the brief browser close-and-relaunch swap (`--no-splash` preserved for automated headless tests).
+- Localized all new updater strings across `RU / EN / DE / ES / FR` (`src/i18n/dict.rs`) and bumped application metadata to `2.6.2` (`Cargo.toml`, `icon.rc`).
+
 ## 2.4.0 · Studio Visuals: UI Shapes, Glow & Atmospheric Gradients
 
 - Extended Studio `Style` tokens (`src/themes/style.rs`) with backward-compatible optional `shape` (`Rounded`, `Pill`, `Chamfer`, `Sharp`), `backdrop` (`Solid`, `Aurora`, `Mesh`), and `glow` (`0..=100`).

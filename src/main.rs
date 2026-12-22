@@ -267,6 +267,7 @@ enum Event {
     ExtRemoved(String, bool),
     AutoUpdateCheck,
     UpdateResult,
+    UpdateProgress,
     Act(A),
     Open(String),
     Background(Vec<String>),
@@ -1258,6 +1259,7 @@ impl Browser {
                 self.start_update_check(false);
             }
             Event::UpdateResult => self.on_update_result(),
+            Event::UpdateProgress => self.on_update_progress(),
             Event::AdvanceBatch => {self.advance_batch(); return;}
             Event::Background(urls) => {self.queue_background(urls); return;}
             Event::RendererStalled(id) => self.check_stalled_renderer(id),
@@ -2246,6 +2248,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                     if let Some(b) = state.as_mut() {
                         b.layout(false);
                         b.sync_ambient_timer();
+                        b.updater.overlay.reposition(h);
                         b.redraw();
                         return true;
                     }
@@ -2263,6 +2266,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                     if let Some(b) = state.as_mut() {
                         b.hide_popup();
                         b.clear_preview();
+                        if m == WM_MOVE {
+                            b.updater.overlay.reposition(h);
+                        }
                     }
                 }
             });
@@ -2530,6 +2536,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
         }
         n if n == WM_APP + 7 => {
             send(h, Event::UpdateResult);
+            return 0;
+        }
+        n if n == WM_APP + 10 => {
+            send(h, Event::UpdateProgress);
+            return 0;
+        }
+        n if n == WM_APP + 11 => {
+            send(h, Event::Act(A::Update(w as u8)));
             return 0;
         }
         n if n == WM_APP + 9 => {send(h,Event::ThemeReady);return 0;}

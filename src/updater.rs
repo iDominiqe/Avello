@@ -4,7 +4,10 @@ use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
+    Arc, Mutex,
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Networking::WinHttp::*;
 
@@ -17,10 +20,20 @@ const MAX_ARCHIVE_BYTES: usize = 104_857_600;
 const AUTO_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 const STATE_FILE: &str = "update-state.json";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const CANCELLED_ERR: &str = "Установка отменена";
+mod overlay;
 mod rollback;
 #[cfg(test)]
 mod transaction_test;
 use rollback::{Package, Previous};
+
+#[derive(Default)]
+pub struct DownloadProgress {
+    pub got: AtomicU64,
+    pub total: AtomicU64,
+    pub stage: AtomicU8,
+    pub cancelled: AtomicBool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseInfo {
@@ -63,6 +76,8 @@ pub enum UpdateRow {
     CurrentVersion,
     CheckButton,
     PrimaryAction,
+    Progress(u8, String),
+    ShowOverlay,
     OpenRelease,
     ToggleAuto,
     Rollback(String),
@@ -83,6 +98,9 @@ pub struct Manager {
     pub dismissed_version: String,
     pub last_check: u64,
     pub inbox: Arc<Mutex<Option<BgResult>>>,
+    pub progress: Option<Arc<DownloadProgress>>,
+    pub overlay: overlay::Overlay,
+    pub auto_install: bool,
     previous: Option<Previous>,
 }
 
@@ -311,6 +329,17 @@ pub(super) fn winhttp_get(
     allow_redirects: bool,
     max_bytes: usize,
 ) -> Result<Vec<u8>, String> {
+    winhttp_get_with_progress(host, path, accept, allow_redirects, max_bytes, None)
+}
+
+fn winhttp_get_with_progress(
+    host: &str,
+    path: &str,
+    accept: Option<&str>,
+    allow_redirects: bool,
+    max_bytes: usize,
+    progress: Option<(&DownloadProgress, usize)>,
+) -> Result<Vec<u8>, String> {
     let path_w = wide(path);
     unsafe {
         let session = WinHttpHandle::new(WinHttpOpen(
@@ -369,9 +398,34 @@ pub(super) fn winhttp_get(
         if status != 200 {
             return Err(format!("GitHub вернул код {status}"));
         }
+        if let Some((prog, hwnd)) = progress {
+            let mut cl = 0u32;
+            let mut cl_sz = 4u32;
+            if WinHttpQueryHeaders(
+                req.0,
+                WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                null(),
+                (&mut cl as *mut u32).cast(),
+                &mut cl_sz,
+                null_mut(),
+            ) != 0
+                && cl > 0
+                && prog.total.load(Ordering::Relaxed) == 0
+            {
+                prog.total.store(cl as u64, Ordering::Relaxed);
+                if hwnd != 0 {
+                    PostMessageW(hwnd as HWND, WM_APP + 10, 0, 0);
+                }
+            }
+        }
         let mut body = Vec::new();
         let mut part = [0u8; 16_384];
         loop {
+            if let Some((prog, _)) = progress {
+                if prog.cancelled.load(Ordering::Relaxed) {
+                    return Err(CANCELLED_ERR.into());
+                }
+            }
             let mut n = 0u32;
             if WinHttpReadData(req.0, part.as_mut_ptr().cast(), part.len() as u32, &mut n) == 0 {
                 return Err("Ошибка загрузки данных обновления".into());
@@ -382,7 +436,14 @@ pub(super) fn winhttp_get(
             if body.len() + n as usize > max_bytes {
                 return Err("Размер ответа превышает допустимый лимит".into());
             }
+            let prev = body.len();
             body.extend_from_slice(&part[..n as usize]);
+            if let Some((prog, hwnd)) = progress {
+                prog.got.store(body.len() as u64, Ordering::Relaxed);
+                if hwnd != 0 && (body.len() / 65_536 != prev / 65_536) {
+                    PostMessageW(hwnd as HWND, WM_APP + 10, 0, 0);
+                }
+            }
         }
     }
 }
@@ -398,18 +459,35 @@ fn fetch_latest_release(current: &str) -> Result<Option<ReleaseInfo>, String> {
     parse_release_json(&bytes, current)
 }
 
-fn download_and_stage(info: &ReleaseInfo, root: &Path) -> Result<Package, String> {
+fn download_and_stage(
+    info: &ReleaseInfo,
+    root: &Path,
+    progress: Option<(&DownloadProgress, usize)>,
+) -> Result<Package, String> {
+    let set_stage = |st: u8| {
+        if let Some((prog, hwnd)) = progress {
+            prog.stage.store(st, Ordering::Relaxed);
+            if hwnd != 0 {
+                unsafe {
+                    PostMessageW(hwnd as HWND, WM_APP + 10, 0, 0);
+                }
+            }
+        }
+    };
     let path_str = format!(
         "/iDominiqe/Avello/releases/download/{}/{}",
         info.tag, ARCHIVE_NAME
     );
-    let zip_bytes = winhttp_get("github.com", &path_str, None, true, MAX_ARCHIVE_BYTES)?;
+    let zip_bytes =
+        winhttp_get_with_progress("github.com", &path_str, None, true, MAX_ARCHIVE_BYTES, progress)?;
+    set_stage(1);
     let actual_digest = format!("sha256:{}", sha256_hex(&zip_bytes));
     if !actual_digest.eq_ignore_ascii_case(&info.digest) {
         return Err("Контрольная сумма SHA-256 архива не совпала".into());
     }
     extensions::validate_zip_entries(&zip_bytes).map_err(str::to_owned)?;
 
+    set_stage(2);
     let updates_root = root.join("Updates");
     fs::create_dir_all(&updates_root)
         .map_err(|e| format!("Не удалось создать папку Updates: {e}"))?;
@@ -455,6 +533,7 @@ fn ps_quote(p: &Path) -> String {
 }
 
 /// Builds a transactional PowerShell updater script with rollback and auto-relaunch.
+#[cfg(test)]
 fn build_apply_script(
     pid: u32,
     package: &Package,
@@ -462,6 +541,18 @@ fn build_apply_script(
     version: &str,
     profile_id: Option<&str>,
     rollback: bool,
+) -> String {
+    build_apply_script_inner(pid, package, target_dir, version, profile_id, rollback, None)
+}
+
+fn build_apply_script_inner(
+    pid: u32,
+    package: &Package,
+    target_dir: &Path,
+    version: &str,
+    profile_id: Option<&str>,
+    rollback: bool,
+    splash: Option<(u32, u32, u32)>,
 ) -> String {
     let stage_q = ps_quote(&package.dir);
     let target_q = ps_quote(target_dir);
@@ -475,7 +566,11 @@ fn build_apply_script(
     }
     let args_line = args.join(", ");
     let [exe, dll] = &package.hashes;
-    let body = include_str!("updater/apply.ps1");
+    let (show_splash, ui_base, ui_accent, ui_ink) = match splash {
+        Some((b, a, i)) => ("$true", b, a, i),
+        None => ("$false", 0x1014_1c, 0x7aa2_f7, 0xeef2_ff),
+    };
+    let body = include_str!("updater/apply.ps1").trim_start_matches('\u{FEFF}');
     format!(
         r#"$ErrorActionPreference = 'Stop'
 $pidToWait = {pid}
@@ -485,6 +580,10 @@ $currentVersion = '{CURRENT_VERSION}'
 $version = {ver_q}
 $launchArgs = @({args_line})
 $rollback = ${rollback}
+$showSplash = {show_splash}
+$uiBase = 0x{ui_base:06x}
+$uiAccent = 0x{ui_accent:06x}
+$uiInk = 0x{ui_ink:06x}
 $expectedHashes = @('{exe}', '{dll}')
 {body}
 "#
@@ -496,6 +595,7 @@ fn launch_apply_and_relaunch(
     version: &str,
     profile_id: Option<&str>,
     rollback: bool,
+    splash: Option<(u32, u32, u32)>,
 ) -> Result<(), String> {
     let exe =
         std::env::current_exe().map_err(|_| "Не удалось определить путь Avello".to_string())?;
@@ -513,7 +613,8 @@ fn launch_apply_and_relaunch(
     if Package::inspect(package.dir.clone())? != *package {
         return Err("Файлы обновления изменились. Повторите загрузку".into());
     }
-    let script = build_apply_script(pid, package, target_dir, version, profile_id, rollback);
+    let script =
+        build_apply_script_inner(pid, package, target_dir, version, profile_id, rollback, splash);
     let script_path = std::env::temp_dir().join(format!("avello-update-{pid}.ps1"));
     let mut payload = Vec::with_capacity(3 + script.len());
     payload.extend_from_slice(&[0xEF, 0xBB, 0xBF]); // UTF-8 BOM for Windows PowerShell 5.1
@@ -544,7 +645,9 @@ impl Browser {
             return false;
         }
         let info = match &self.updater.status {
-            Status::Available(info) | Status::Ready { info, .. } => info,
+            Status::Available(info) | Status::Downloading(info) | Status::Ready { info, .. } => {
+                info
+            }
             _ => return false,
         };
         self.updater.dismissed_version != info.version
@@ -609,19 +712,78 @@ impl Browser {
                     }
                 }
             }
-            BgResult::Staged { info, res } => match res {
-                Ok(package) => {
-                    let ver = info.version.clone();
-                    self.updater.status = Status::Ready { info, package };
-                    self.layout(false);
-                    self.notify(&format!("Avello v{ver} готов к установке"));
+            BgResult::Staged { info, res } => {
+                let auto = self.updater.auto_install;
+                self.updater.auto_install = false;
+                match res {
+                    Ok(package) => {
+                        if let Some(p) = &self.updater.progress {
+                            p.stage.store(3, Ordering::Relaxed);
+                        }
+                        if auto && !self.profiles.guest {
+                            unsafe { self.updater.overlay.refresh() };
+                        } else {
+                            unsafe { self.updater.overlay.hide() };
+                            self.updater.progress = None;
+                        }
+                        let ver = info.version.clone();
+                        self.updater.status = Status::Ready { info, package };
+                        self.layout(false);
+                        if auto && !self.profiles.guest {
+                            self.apply_staged_update(false, true);
+                        } else {
+                            self.notify(&format!("Avello v{ver} готов к установке"));
+                        }
+                    }
+                    Err(err) => {
+                        unsafe { self.updater.overlay.hide() };
+                        self.updater.progress = None;
+                        if err == CANCELLED_ERR {
+                            self.updater.status = Status::Available(info);
+                            self.layout(false);
+                            self.notify(CANCELLED_ERR);
+                        } else {
+                            self.updater.status = Status::Error(err.clone());
+                            self.layout(false);
+                            self.notify(&err);
+                        }
+                    }
                 }
-                Err(err) => {
-                    self.updater.status = Status::Error(err.clone());
-                    self.layout(false);
-                    self.notify(&err);
-                }
-            },
+            }
+        }
+    }
+
+    pub fn update_progress_pct(&self) -> (u8, String) {
+        let Some(p) = &self.updater.progress else {
+            return (0, String::new());
+        };
+        let stage = p.stage.load(Ordering::Relaxed);
+        let got = p.got.load(Ordering::Relaxed);
+        let total = p.total.load(Ordering::Relaxed).max(1);
+        let pct = match stage {
+            0 => ((got * 86) / total).min(86) as u8,
+            1 => 92,
+            2 => 97,
+            _ => 100,
+        };
+        let label = match stage {
+            0 => format!(
+                "{:.1} / {:.1} {}",
+                got as f64 / 1_048_576.0,
+                total as f64 / 1_048_576.0,
+                i18n::tr("МБ")
+            ),
+            1 => i18n::tr("Проверка подлинности SHA-256…").into_owned(),
+            2 => i18n::tr("Распаковка и проверка файлов…").into_owned(),
+            _ => i18n::tr("Перезапуск браузера…").into_owned(),
+        };
+        (pct, label)
+    }
+
+    pub fn on_update_progress(&mut self) {
+        unsafe { self.updater.overlay.refresh() };
+        if self.internal_page == 11 || self.has_update_banner() {
+            self.redraw();
         }
     }
 
@@ -641,10 +803,14 @@ impl Browser {
                 }
             }
             Status::Downloading(info) => {
-                rows.push(UpdateRow::Status(format!(
-                    "Скачивание и проверка SHA-256 v{}…",
-                    info.version
-                )));
+                let (pct, detail) = self.update_progress_pct();
+                rows.push(UpdateRow::Progress(
+                    pct,
+                    format!("Avello v{} · {detail}", info.version),
+                ));
+                if !self.updater.overlay.is_open() {
+                    rows.push(UpdateRow::ShowOverlay);
+                }
             }
             Status::Ready { info, .. } => {
                 rows.push(UpdateRow::PrimaryAction);
@@ -676,84 +842,143 @@ impl Browser {
         rows
     }
 
+    fn apply_staged_update(&mut self, rollback: bool, skip_confirm: bool) {
+        if self.profiles.guest {
+            self.notify("Для обновления откройте обычный профиль");
+            return;
+        }
+        let (package, version, question) = if rollback {
+            if matches!(
+                self.updater.status,
+                Status::Checking | Status::Downloading(_)
+            ) {
+                self.notify("Дождитесь завершения проверки или загрузки");
+                return;
+            }
+            let Some(old) = &self.updater.previous else {
+                return;
+            };
+            let Ok(package) = old.verify() else {
+                self.notify("Не удалось проверить файлы предыдущей версии");
+                return;
+            };
+            (
+                package,
+                old.previous.clone(),
+                format!(
+                    "Вернуть Avello Native {} и перезапустить браузер? Профиль останется текущим. Закройте другие окна Avello.",
+                    old.previous
+                ),
+            )
+        } else {
+            let Status::Ready { info, package } = self.updater.status.clone() else {
+                return;
+            };
+            let question = format!(
+                "Установить Avello Native {} и перезапустить браузер? Перед заменой файлов закройте другие окна Avello.",
+                info.version
+            );
+            (package, info.version, question)
+        };
+        if !skip_confirm
+            && unsafe {
+                MessageBoxW(
+                    self.h,
+                    wide(&question).as_ptr(),
+                    wide("Avello · Обновление").as_ptr(),
+                    MB_YESNO | MB_ICONQUESTION,
+                )
+            } != IDYES
+        {
+            return;
+        }
+        self.recovery.force_backup();
+        self.dirty = true;
+        self.save();
+        if self.dirty {
+            unsafe { self.updater.overlay.hide() };
+            self.updater.progress = None;
+            self.notify("Обновление отменено. Не удалось сохранить профиль");
+            return;
+        }
+        let col = design::colors(&self.prefs);
+        match launch_apply_and_relaunch(
+            &package,
+            &version,
+            Some(&self.profiles.current_id),
+            rollback,
+            Some((col.base, col.accent, col.ink)),
+        ) {
+            Ok(()) => unsafe {
+                PostQuitMessage(0);
+            },
+            Err(err) => {
+                unsafe { self.updater.overlay.hide() };
+                self.updater.progress = None;
+                self.notify(&err);
+            }
+        }
+    }
+
     pub fn update_action(&mut self, op: u8) {
         match op {
             0 => self.start_update_check(true),
             1 => {
+                if self.profiles.guest {
+                    self.notify("Для обновления откройте обычный профиль");
+                    return;
+                }
                 let Status::Available(info) = self.updater.status.clone() else {
                     return;
                 };
+                let prog = Arc::new(DownloadProgress::default());
+                prog.total.store(info.size, Ordering::Relaxed);
+                self.updater.progress = Some(prog.clone());
+                self.updater.auto_install = true;
                 self.updater.status = Status::Downloading(info.clone());
+                unsafe {
+                    self.updater.overlay.show(
+                        self.h,
+                        &info.version,
+                        &self.prefs,
+                        prog.clone(),
+                    );
+                }
+                self.layout(false);
                 let hwnd = self.h as usize;
                 let inbox = self.updater.inbox.clone();
                 let root = profiles::active_root();
                 std::thread::spawn(move || {
-                    let res = download_and_stage(&info, &root);
+                    let res = download_and_stage(&info, &root, Some((&prog, hwnd)));
                     *inbox.lock().unwrap() = Some(BgResult::Staged { info, res });
                     unsafe {
                         PostMessageW(hwnd as HWND, WM_APP + 7, 0, 0);
                     }
                 });
             }
-            2 | 6 => {
-                if self.profiles.guest {
-                    self.notify("Для обновления откройте обычный профиль");
-                    return;
+            2 | 6 => self.apply_staged_update(op == 6, false),
+            7 => unsafe {
+                self.updater.overlay.hide();
+                self.layout(false);
+            },
+            8 => {
+                if let Some(p) = &self.updater.progress {
+                    p.cancelled.store(true, Ordering::Relaxed);
                 }
-                let rollback = op == 6;
-                let (package, version, question) = if rollback {
-                    if matches!(
-                        self.updater.status,
-                        Status::Checking | Status::Downloading(_)
-                    ) {
-                        self.notify("Дождитесь завершения проверки или загрузки");
-                        return;
+                self.updater.auto_install = false;
+                unsafe { self.updater.overlay.hide() };
+                self.layout(false);
+            }
+            9 => {
+                if let Status::Downloading(info) = &self.updater.status {
+                    if let Some(prog) = &self.updater.progress {
+                        let ver = info.version.clone();
+                        let prog = prog.clone();
+                        unsafe {
+                            self.updater.overlay.show(self.h, &ver, &self.prefs, prog);
+                        }
+                        self.layout(false);
                     }
-                    let Some(old) = &self.updater.previous else {
-                        return;
-                    };
-                    let Ok(package) = old.verify() else {
-                        self.notify("Не удалось проверить файлы предыдущей версии");
-                        return;
-                    };
-                    (package, old.previous.clone(), format!(
-                        "Вернуть Avello Native {} и перезапустить браузер? Профиль останется текущим. Закройте другие окна Avello.", old.previous))
-                } else {
-                    let Status::Ready { info, package } = self.updater.status.clone() else {
-                        return;
-                    };
-                    let question = format!(
-                        "Установить Avello Native {} и перезапустить браузер? Перед заменой файлов закройте другие окна Avello.", info.version);
-                    (package, info.version, question)
-                };
-                if unsafe {
-                    MessageBoxW(
-                        self.h,
-                        wide(&question).as_ptr(),
-                        wide("Avello · Обновление").as_ptr(),
-                        MB_YESNO | MB_ICONQUESTION,
-                    )
-                } != IDYES
-                {
-                    return;
-                }
-                self.recovery.force_backup();
-                self.dirty = true;
-                self.save();
-                if self.dirty {
-                    self.notify("Обновление отменено. Не удалось сохранить профиль");
-                    return;
-                }
-                match launch_apply_and_relaunch(
-                    &package,
-                    &version,
-                    Some(&self.profiles.current_id),
-                    rollback,
-                ) {
-                    Ok(()) => unsafe {
-                        PostQuitMessage(0);
-                    },
-                    Err(err) => self.notify(&err),
                 }
             }
             3 => {

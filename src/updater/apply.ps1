@@ -37,11 +37,76 @@ function Remove-AvelloPair([string]$dir) {
     }
 }
 
+$splash = $null
+function Show-AvelloSplash([string]$title, [string]$status, [int]$pct) {
+    if (!$showSplash) { return }
+    try {
+        if ($null -eq $script:splash) {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $bg = [Drawing.Color]::FromArgb(255, (($uiBase -shr 16) -band 0xff), (($uiBase -shr 8) -band 0xff), ($uiBase -band 0xff))
+            $ac = [Drawing.Color]::FromArgb(255, (($uiAccent -shr 16) -band 0xff), (($uiAccent -shr 8) -band 0xff), ($uiAccent -band 0xff))
+            $fg = [Drawing.Color]::FromArgb(255, (($uiInk -shr 16) -band 0xff), (($uiInk -shr 8) -band 0xff), ($uiInk -band 0xff))
+            $dim = [Drawing.Color]::FromArgb(255, [int](($bg.R + $fg.R) / 2), [int](($bg.G + $fg.G) / 2), [int](($bg.B + $fg.B) / 2))
+            $trkCol = [Drawing.Color]::FromArgb(255, [int]($bg.R * 0.72 + $ac.R * 0.28), [int]($bg.G * 0.72 + $ac.G * 0.28), [int]($bg.B * 0.72 + $ac.B * 0.28))
+            $f = New-Object Windows.Forms.Form
+            $f.FormBorderStyle = 'None'
+            $f.StartPosition = 'CenterScreen'
+            $f.TopMost = $true
+            $f.ShowInTaskbar = $true
+            $f.Text = 'Avello'
+            $f.ClientSize = New-Object Drawing.Size(392, 164)
+            $f.BackColor = $bg
+            $lblT = New-Object Windows.Forms.Label
+            $lblT.SetBounds(24, 24, 344, 28)
+            $lblT.Font = New-Object Drawing.Font('Segoe UI', 12, [Drawing.FontStyle]::Bold)
+            $lblT.ForeColor = $fg
+            $lblS = New-Object Windows.Forms.Label
+            $lblS.SetBounds(24, 58, 344, 22)
+            $lblS.Font = New-Object Drawing.Font('Segoe UI', 9.5)
+            $lblS.ForeColor = $dim
+            $trk = New-Object Windows.Forms.Panel
+            $trk.SetBounds(24, 100, 344, 10)
+            $trk.BackColor = $trkCol
+            $bar = New-Object Windows.Forms.Panel
+            $bar.SetBounds(0, 0, 12, 10)
+            $bar.BackColor = $ac
+            $trk.Controls.Add($bar)
+            $f.Add_Paint({
+                param($s, $e)
+                $pen = New-Object Drawing.Pen($ac, 1.5)
+                $e.Graphics.DrawRectangle($pen, 1, 1, $s.ClientSize.Width - 2, $s.ClientSize.Height - 2)
+                $pen.Dispose()
+            })
+            $f.Controls.AddRange(@($lblT, $lblS, $trk))
+            $f.Show()
+            $script:splash = @{ Form = $f; Title = $lblT; Status = $lblS; Bar = $bar }
+        }
+        $script:splash.Title.Text = $title
+        $script:splash.Status.Text = $status
+        $script:splash.Bar.Width = [Math]::Max(12, [int](344 * $pct / 100))
+        [Windows.Forms.Application]::DoEvents()
+    } catch {
+        $script:splash = $null
+    }
+}
+function Close-AvelloSplash {
+    if ($null -ne $script:splash) {
+        try {
+            $script:splash.Form.Close()
+            $script:splash.Form.Dispose()
+        } catch {}
+        $script:splash = $null
+    }
+}
+
+$splashTitle = "Avello v$version"
+Show-AvelloSplash $splashTitle 'Завершение работы браузера…' 88
 $old = Get-Process -Id $pidToWait -ErrorAction SilentlyContinue
-if ($old -and !$old.WaitForExit(30000)) { exit 2 }
+if ($old -and !$old.WaitForExit(30000)) { Close-AvelloSplash; exit 2 }
 $changed = @()
 $child = $null
 try {
+    Show-AvelloSplash $splashTitle 'Проверка контрольной суммы…' 91
     Test-AvelloPair $stage $expectedHashes
     if ([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $stage $files[0])).ProductVersion -ne $version) {
         throw 'Unexpected staged version'
@@ -49,6 +114,7 @@ try {
     if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion -ne $currentVersion) {
         throw 'Installed version changed'
     }
+    Show-AvelloSplash $splashTitle 'Сохранение резервной копии…' 93
     # Make a complete, verified copy before writing either destination.
     $original = @(Get-AvelloHashes $target)
     [void][IO.Directory]::CreateDirectory($work)
@@ -64,6 +130,7 @@ try {
         $manifest = @{previous=$currentVersion; installed=$version; hashes=$original} | ConvertTo-Json -Compress
         [IO.File]::WriteAllText((Join-Path $work 'manifest.json'), $manifest)
     }
+    Show-AvelloSplash $splashTitle 'Установка новой версии Avello…' 96
     foreach ($name in $files) {
         $dst = Join-Path $target $name
         $temp = Join-Path $work ($name + '.new')
@@ -72,7 +139,17 @@ try {
         $changed += $name
     }
     Test-AvelloPair $target $expectedHashes
+    Show-AvelloSplash $splashTitle "Запуск Avello v$version…" 100
     $child = Start-AvelloBrowser
+    if ($showSplash -and $null -ne $script:splash) {
+        for ($i = 0; $i -lt 15; $i++) {
+            $child.Refresh()
+            if ($child.HasExited -or $child.MainWindowHandle -ne [IntPtr]::Zero) { break }
+            [Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 100
+        }
+        Close-AvelloSplash
+    }
     # Never kill a slow browser or treat a normal quit as a crash.
     if ($child.WaitForExit(10000) -and $child.ExitCode -ne 0) {
         throw 'Avello exited during startup'
@@ -90,6 +167,7 @@ try {
     if ($rollback -and $workReady) { Remove-AvelloPair $work }
     exit 1
 } finally {
+    Close-AvelloSplash
     if ($workReady -and (Test-Path -LiteralPath $work)) {
         foreach ($name in $files) {
             foreach ($suffix in @('.new','.old')) {

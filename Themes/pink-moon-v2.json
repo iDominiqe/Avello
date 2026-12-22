@@ -1,0 +1,27 @@
+{
+  "name": "Граффити · Розовая луна",
+  "image": "pink-moon.jpg",
+  "palette": 0,
+  "accent": 5,
+  "dim": 16,
+  "style": {
+    "layout": "arcade",
+    "font": "rounded",
+    "radius": 10,
+    "depth": 4,
+    "search_width": 620,
+    "clock_size": 88,
+    "colors": {
+      "window": 1120034,
+      "field": 1712947,
+      "text": 16119807,
+      "secondary": 11714776,
+      "hover": 2569290,
+      "accent": 16732067
+    },
+    "glass_opacity": 84,
+    "shape": "chamfer",
+    "glow": 62,
+    "effect": "sparks"
+  }
+}

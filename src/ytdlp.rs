@@ -12,8 +12,12 @@ use windows_sys::Win32::Networking::WinHttp::*;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RELEASE_API: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
+const FFMPEG_RELEASE_API: &str = "https://api.github.com/repos/yt-dlp/FFmpeg-Builds/releases/latest";
+const FFMPEG_ASSET_NAME: &str = "ffmpeg-master-latest-win64-gpl-shared.zip";
 const MAX_API_BYTES: usize = 512 * 1024;
 const MAX_BIN_BYTES: usize = 64 * 1024 * 1024;
+const MAX_FFMPEG_ZIP_BYTES: usize = 160 * 1024 * 1024;
+const MAX_FFMPEG_UNPACK_BYTES: u64 = 400 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 6;
 
 const STATE_RUNNING: u8 = 0;
@@ -69,6 +73,12 @@ pub fn find_ytdlp() -> Option<PathBuf> {
 }
 
 pub fn find_ffmpeg() -> Option<PathBuf> {
+    if let Some(dir) = tools_dir() {
+        let bundled = dir.join("ffmpeg").join("ffmpeg.exe");
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
     find_in_path("ffmpeg.exe")
 }
 
@@ -99,19 +109,23 @@ fn sanitize_title(raw: &str, video: bool) -> String {
     }
 }
 
-pub fn parse_release_asset(bytes: &[u8]) -> Option<(String, u64, String)> {
+pub fn parse_release_asset_named(
+    bytes: &[u8],
+    asset_name: &str,
+    max_bytes: u64,
+) -> Option<(String, u64, String)> {
     let val: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     let assets = val.get("assets")?.as_array()?;
     let asset = assets
         .iter()
-        .find(|a| a.get("name").and_then(|v| v.as_str()) == Some("yt-dlp.exe"))?;
+        .find(|a| a.get("name").and_then(|v| v.as_str()) == Some(asset_name))?;
     let url = asset.get("browser_download_url")?.as_str()?;
     let parsed = url::Url::parse(url).ok()?;
     if parsed.scheme() != "https" || !parsed.has_host() {
         return None;
     }
     let size = asset.get("size")?.as_u64()?;
-    if size == 0 || size > MAX_BIN_BYTES as u64 {
+    if size == 0 || size > max_bytes {
         return None;
     }
     let digest = asset
@@ -123,6 +137,10 @@ pub fn parse_release_asset(bytes: &[u8]) -> Option<(String, u64, String)> {
         return None;
     }
     Some((url.to_string(), size, digest))
+}
+
+pub fn parse_release_asset(bytes: &[u8]) -> Option<(String, u64, String)> {
+    parse_release_asset_named(bytes, "yt-dlp.exe", MAX_BIN_BYTES as u64)
 }
 
 fn http_get_https(initial_url: &str, max_bytes: usize, timeout_ms: i32) -> Result<Vec<u8>, String> {
@@ -260,6 +278,85 @@ fn ensure_ytdlp() -> Result<PathBuf, String> {
     Ok(dest)
 }
 
+fn find_file_in(dir: &Path, filename: &str) -> Option<PathBuf> {
+    let rd = fs::read_dir(dir).ok()?;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            if let Some(found) = find_file_in(&p, filename) {
+                return Some(found);
+            }
+        } else if entry.file_name().eq_ignore_ascii_case(filename) && p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn ensure_ffmpeg(task: &Task) -> Option<PathBuf> {
+    if let Some(p) = find_ffmpeg() {
+        return Some(p);
+    }
+    let dir = tools_dir()?;
+    if fs::create_dir_all(&dir).is_err() {
+        return None;
+    }
+    *task.status.lock().unwrap() = "Установка ffmpeg…".into();
+    let json = http_get_https(FFMPEG_RELEASE_API, MAX_API_BYTES, 8000).ok()?;
+    let (dl_url, expected_size, expected_hash) =
+        parse_release_asset_named(&json, FFMPEG_ASSET_NAME, MAX_FFMPEG_ZIP_BYTES as u64)?;
+    let bytes = http_get_https(&dl_url, MAX_FFMPEG_ZIP_BYTES, 60_000).ok()?;
+    if bytes.len() as u64 != expected_size
+        || !updater::sha256_hex(&bytes).eq_ignore_ascii_case(&expected_hash)
+    {
+        return None;
+    }
+    extensions::validate_zip_with_limit(&bytes, MAX_FFMPEG_UNPACK_BYTES).ok()?;
+
+    let zip_tmp = dir.join("ffmpeg-dl.zip");
+    let stage = dir.join(format!("ffmpeg-stage-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&stage);
+    if fs::write(&zip_tmp, &bytes).is_err() || fs::create_dir_all(&stage).is_err() {
+        let _ = fs::remove_file(&zip_tmp);
+        let _ = fs::remove_dir_all(&stage);
+        return None;
+    }
+    let ok = Command::new(r"C:\Windows\System32\tar.exe")
+        .arg("-xf")
+        .arg(&zip_tmp)
+        .arg("-C")
+        .arg(&stage)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .is_ok_and(|s| s.success());
+    let _ = fs::remove_file(&zip_tmp);
+    if !ok {
+        let _ = fs::remove_dir_all(&stage);
+        return None;
+    }
+    let bin_exe = find_file_in(&stage, "ffmpeg.exe");
+    let dest_dir = dir.join("ffmpeg");
+    let installed = bin_exe.and_then(|exe_path| {
+        let bin_dir = exe_path.parent()?;
+        let _ = fs::remove_dir_all(&dest_dir);
+        fs::create_dir_all(&dest_dir).ok()?;
+        for entry in fs::read_dir(bin_dir).ok()?.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                let name = entry.file_name();
+                let lower = name.to_string_lossy().to_ascii_lowercase();
+                if lower.ends_with(".exe") || lower.ends_with(".dll") {
+                    fs::copy(&p, dest_dir.join(name)).ok()?;
+                }
+            }
+        }
+        let final_exe = dest_dir.join("ffmpeg.exe");
+        final_exe.is_file().then_some(final_exe)
+    });
+    let _ = fs::remove_dir_all(&stage);
+    installed
+}
+
 pub fn parse_progress_line(line: &str) -> Option<(u64, u64)> {
     let body = line.trim().strip_prefix("AVP:")?;
     let mut parts = body.split('|');
@@ -300,20 +397,22 @@ pub fn build_args(
         }
         if video {
             args.push("-f".into());
-            args.push("bestvideo*+bestaudio/best".into());
+            args.push("bestvideo[vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo*+bestaudio/best".into());
             args.push("--merge-output-format".into());
             args.push("mp4".into());
         } else {
+            args.push("-f".into());
+            args.push("bestaudio/best".into());
             args.push("-x".into());
             args.push("--audio-format".into());
             args.push("mp3".into());
         }
     } else if video {
         args.push("-f".into());
-        args.push("best[ext=mp4]/best".into());
+        args.push("best[ext=mp4]/best/bestvideo[ext=mp4]/bestvideo".into());
     } else {
         args.push("-f".into());
-        args.push("bestaudio[ext=m4a]/bestaudio".into());
+        args.push("bestaudio[ext=m4a]/bestaudio/best".into());
     }
     args.push("-P".into());
     args.push(dest_dir.to_string_lossy().into_owned());
@@ -549,8 +648,11 @@ fn run_task(
     if task.state.load(Ordering::SeqCst) != STATE_RUNNING {
         return;
     }
+    let ffmpeg = ensure_ffmpeg(&task);
+    if task.state.load(Ordering::SeqCst) != STATE_RUNNING {
+        return;
+    }
     *task.status.lock().unwrap() = "Запуск yt-dlp…".into();
-    let ffmpeg = find_ffmpeg();
     let mut res = exec_ytdlp_once(&task, &bin, video, ffmpeg.as_deref(), &dest_dir, &page_url);
     if let Err(ref err) = res {
         if task.state.load(Ordering::SeqCst) == STATE_RUNNING && is_unsupported_error(err) {
@@ -599,6 +701,21 @@ mod tests {
         assert_eq!(size, 23_000_000);
         assert_eq!(hex, digest);
         assert!(url.ends_with("yt-dlp.exe"));
+
+        let ff_payload = serde_json::json!({
+            "assets": [
+                {"name": FFMPEG_ASSET_NAME, "browser_download_url": "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip", "size": 92_954_904, "digest": format!("sha256:{digest}")}
+            ]
+        });
+        let (ff_url, ff_size, ff_hex) = parse_release_asset_named(
+            ff_payload.to_string().as_bytes(),
+            FFMPEG_ASSET_NAME,
+            MAX_FFMPEG_ZIP_BYTES as u64,
+        )
+        .unwrap();
+        assert_eq!(ff_size, 92_954_904);
+        assert_eq!(ff_hex, digest);
+        assert!(ff_url.ends_with(FFMPEG_ASSET_NAME));
     }
 
     #[test]
@@ -628,12 +745,12 @@ mod tests {
     #[test]
     fn builds_safe_args_with_and_without_ffmpeg() {
         let args_no_ff = build_args(true, None, Path::new("C:\\Downloads"), "https://youtube.com/watch?v=1");
-        assert!(args_no_ff.contains(&"best[ext=mp4]/best".to_string()));
+        assert!(args_no_ff.contains(&"best[ext=mp4]/best/bestvideo[ext=mp4]/bestvideo".to_string()));
         assert!(!args_no_ff.contains(&"--ffmpeg-location".to_string()));
 
         let args_ff = build_args(
             false,
-            Some(Path::new("C:\\Tools\\ffmpeg.exe")),
+            Some(Path::new("C:\\Tools\\ffmpeg\\ffmpeg.exe")),
             Path::new("C:\\Downloads"),
             "https://example.com/audio",
         );

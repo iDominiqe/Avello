@@ -646,6 +646,7 @@ pub(super) const ENTRIES: &[(&str, [&str; 4])] = &[
     ("Медиа недоступно", ["Media unavailable", "Medien nicht verfügbar", "Multimedia no disponible", "Média indisponible"]),
     ("Подготовка yt-dlp…", ["Preparing yt-dlp…", "yt-dlp wird vorbereitet…", "Preparando yt-dlp…", "Préparation de yt-dlp…"]),
     ("Установка yt-dlp…", ["Installing yt-dlp…", "yt-dlp wird installiert…", "Instalando yt-dlp…", "Installation de yt-dlp…"]),
+    ("Установка ffmpeg…", ["Installing ffmpeg…", "ffmpeg wird installiert…", "Instalando ffmpeg…", "Installation de ffmpeg…"]),
     ("Запуск yt-dlp…", ["Starting yt-dlp…", "yt-dlp wird gestartet…", "Iniciando yt-dlp…", "Démarrage de yt-dlp…"]),
     ("Конвертация аудио…", ["Converting audio…", "Audio wird konvertiert…", "Convirtiendo audio…", "Conversion audio…"]),
     ("Сборка видео и аудио…", ["Merging video and audio…", "Video und Audio werden zusammengefügt…", "Uniendo vídeo y audio…", "Fusion vidéo et audio…"]),

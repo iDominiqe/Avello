@@ -76,7 +76,7 @@
         try { post(prefix + 'DL:' + JSON.stringify(data)); } catch {}
     };
     const MANIFEST_RE = /\.(m3u8|mpd)(?:$|[?#])/i;
-    const POST_LINK_RE = /\/(?:comments|status|watch|shorts|reel|reels|video|videos|clip|clips)\b/i;
+    const POST_LINK_RE = /\/(?:comments|status|watch|shorts|reel|reels|video|videos|clip|clips|pin)\b/i;
     const absHttp = raw => {
         if (!raw || typeof raw !== 'string') return '';
         try {
@@ -98,13 +98,18 @@
             const vm = raw.match(VREDDIT_RE);
             if (vm && !manifest) manifest = 'https://v.redd.it/' + vm[1] + '/HLSPlaylist.m3u8';
         };
+        const UI_LABEL_RE = /^(?:pause|play|mute|unmute|fullscreen|volume|seek|video player|youtube|проигрыватель|плеер|воспроизвести|пауза)/i;
         checkMediaHint(el.currentSrc || el.src || el.getAttribute?.('poster'));
         let cur = el;
         for (let depth = 0; cur && depth < 28; depth++) {
             if (cur.nodeType === 1) {
                 if (!postTitle) {
-                    const pt = cur.getAttribute?.('post-title') || cur.getAttribute?.('aria-label') || '';
-                    if (pt && pt.trim().length >= 3 && pt.trim().length <= 140) postTitle = safeName(pt);
+                    const pt = cur.getAttribute?.('post-title')
+                        || ((cur.tagName === 'ARTICLE' || cur.tagName === 'SHREDDIT-POST') ? cur.getAttribute?.('aria-label') : '')
+                        || cur.querySelector?.('h1, [data-test-id="pin-title"]')?.textContent
+                        || '';
+                    const cleanPt = safeName(pt);
+                    if (cleanPt.length >= 3 && !UI_LABEL_RE.test(cleanPt)) postTitle = cleanPt;
                 }
                 if (!postUrl) {
                     const perm = cur.getAttribute?.('permalink') || cur.getAttribute?.('content-href') || cur.getAttribute?.('data-permalink');

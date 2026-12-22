@@ -345,6 +345,10 @@ pub fn crx_to_zip(bytes: &[u8]) -> Result<&[u8], &'static str> {
 
 /// Validates ZIP central directory headers to block path traversal, symlinks, and zip bombs.
 pub fn validate_zip_entries(zip: &[u8]) -> Result<(), &'static str> {
+    validate_zip_with_limit(zip, MAX_UNPACK_BYTES)
+}
+
+pub fn validate_zip_with_limit(zip: &[u8], max_unpack: u64) -> Result<(), &'static str> {
     if zip.len() < 22 {
         return Err("Повреждённый ZIP-архив");
     }
@@ -380,7 +384,7 @@ pub fn validate_zip_entries(zip: &[u8]) -> Result<(), &'static str> {
         let uncomp = u32::from_le_bytes(zip[p + 24..p + 28].try_into().unwrap()) as u64;
         total_uncomp = total_uncomp
             .checked_add(uncomp)
-            .filter(|&s| s <= MAX_UNPACK_BYTES)
+            .filter(|&s| s <= max_unpack)
             .ok_or("Превышен допустимый размер распакованного расширения")?;
         let name_len = u16::from_le_bytes(zip[p + 28..p + 30].try_into().unwrap()) as usize;
         let extra_len = u16::from_le_bytes(zip[p + 30..p + 32].try_into().unwrap()) as usize;

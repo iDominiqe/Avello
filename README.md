@@ -1,4 +1,4 @@
-# Avello Native · v2.6.5 (Windows x64)
+# Avello Native — Fast Native Windows Web Browser (v2.6.5 · x64)
 
 **Avello Native** is a fast, lightweight, native Windows browser built in **Rust**, **Win32 / Direct2D**, and **Microsoft Edge WebView2**. It pairs an obsidian-graphite native shell with hardware-accelerated rendering, low memory overhead, built-in ad & tracker blocking, DPAPI password vault, Chromium extension support, and an integrated media & page translation suite.
 

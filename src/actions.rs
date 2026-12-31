@@ -228,6 +228,7 @@ impl Browser {
             return;
         }
         if kind == "scan" && !items.is_empty() {
+            let mut show_dl_notice = false;
             if t.translate.local.is_none() {
                 let german = target == "ru" && translate::source_hint(&source, &target) == "de";
                 let mut local = german && translate::local_installed();
@@ -246,12 +247,15 @@ impl Browser {
                     }
                     local = choice == IDYES;
                     t.translate.install = local;
+                    show_dl_notice = local;
                 }
                 t.translate.local = Some(local);
             }
             t.translate.enqueue(self.h, &source, items);
             if t.translate.pending == 0 && t.translate.failed > 0 {
                 self.finish_translation(tab_id);
+            } else if show_dl_notice {
+                self.notify("Загрузка офлайн-переводчика (48 МБ)…");
             }
         }
     }
@@ -281,12 +285,19 @@ impl Browser {
             t.translate.notified = true;
             let code = t.translate.target.clone().unwrap_or_else(|| "en".into());
             if t.translate.applied == 0 && t.translate.failed > 0 {
+                let limited = t.translate.local != Some(true) && google::translation_limited();
                 if let Some(view) = &t.web {
                     let _ = view.evaluate_script(translate::restore_script());
                 }
                 t.translate.reset();
                 self.redraw();
-                if idx == self.active { self.notify("Не удалось перевести страницу"); }
+                if idx == self.active {
+                    self.notify(if limited {
+                        "Google ограничил частые запросы (429). Попробуйте позже"
+                    } else {
+                        "Не удалось перевести страницу"
+                    });
+                }
             } else if idx == self.active && t.translate.failed > 0 {
                 self.notify("Переведена только часть страницы");
             } else if idx == self.active {

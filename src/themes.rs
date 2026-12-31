@@ -166,7 +166,7 @@ fn parse(bytes: &[u8]) -> Result<Theme, String> {
 }
 const MAX: usize = 8 * 1024 * 1024;
 fn remote(path: &str) -> Result<Bundle, String> {
-    let get = |p: &str, n| updater::winhttp_get("raw.githubusercontent.com", p, None, false, n);
+    let get = |p: &str, n| updater::winhttp_get("raw.githubusercontent.com", p, None, true, n);
     let theme = parse(&get(path, 8192)?)?;
     let data = if theme.image.is_empty() {
         vec![]

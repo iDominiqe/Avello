@@ -139,7 +139,7 @@ impl Filters {
 }
 
 fn fetch() -> Option<Filters> {
-    let data = updater::winhttp_get(HOST, URL_PATH, None, false, LIMIT).ok()?;
+    let data = updater::winhttp_get(HOST, URL_PATH, None, true, LIMIT).ok()?;
     Filters::parse(&data)
 }
 

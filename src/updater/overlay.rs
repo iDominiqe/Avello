@@ -335,12 +335,18 @@ unsafe fn paint_layered(hwnd: HWND) {
     // Progress card
     fill_rr(18, 70, CARD_W - 36, 56, 12, c.field);
     let status_txt = match stage {
-        0 => format!(
-            "{} · {} / {}",
-            i18n::tr("Загрузка с GitHub"),
-            format_mb(got),
-            format_mb(total)
-        ),
+        0 => {
+            if total > 0 {
+                format!(
+                    "{} · {} / {}",
+                    i18n::tr("Загрузка с GitHub"),
+                    format_mb(got),
+                    format_mb(total)
+                )
+            } else {
+                format!("{} · {}", i18n::tr("Загрузка с GitHub"), format_mb(got))
+            }
+        }
         1 => i18n::tr("Проверка подлинности SHA-256…").into_owned(),
         2 => i18n::tr("Распаковка и проверка файлов…").into_owned(),
         _ => i18n::tr("Перезапуск браузера…").into_owned(),

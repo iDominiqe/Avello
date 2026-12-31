@@ -208,12 +208,12 @@ impl Engine {
             _apartment: apartment,
             rx,
         };
-        engine.receive()?.is_empty().then_some(engine)
+        engine.receive(60)?.is_empty().then_some(engine)
     }
 
-    fn receive(&self) -> Option<Vec<String>> {
+    fn receive(&self, timeout_secs: u64) -> Option<Vec<String>> {
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(30) {
+        while start.elapsed() < Duration::from_secs(timeout_secs) {
             unsafe {
                 let mut msg = MSG::default();
                 while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -234,7 +234,45 @@ impl Engine {
         self.view
             .evaluate_script(&format!("window.translateBatch({payload})"))
             .ok()?;
-        self.receive().filter(|items| items.len() == texts.len())
+        self.receive(30).filter(|items| items.len() == texts.len())
+    }
+}
+
+pub(super) fn clean_short(s: &str) -> String {
+    let words: Vec<&str> = s.split_whitespace().collect();
+    if words.len() == 2 {
+        let a: Vec<char> = words[0].to_lowercase().chars().collect();
+        let b: Vec<char> = words[1].to_lowercase().chars().collect();
+        let common = a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count();
+        let min_len = a.len().min(b.len());
+        let max_len = a.len().max(b.len());
+        if a == b || (min_len >= 3 && max_len - min_len <= 2 && common >= max_len - 2 && common * 4 >= max_len * 3) {
+            return words[0].to_string();
+        }
+    }
+    if words.len() >= 2 && words.len() <= 4 {
+        let mut out: Vec<&str> = Vec::with_capacity(words.len());
+        for w in words {
+            if out.last().is_some_and(|prev| prev.to_lowercase() == w.to_lowercase()) {
+                continue;
+            }
+            out.push(w);
+        }
+        return out.join(" ");
+    }
+    s.to_string()
+}
+
+#[cfg(test)]
+mod clean_tests {
+    #[test]
+    fn deduplicates_adjacent_repeated_words_in_short_phrases() {
+        assert_eq!(super::clean_short("Цена цены"), "Цена");
+        assert_eq!(super::clean_short("Доставка доставка"), "Доставка");
+        assert_eq!(
+            super::clean_short("Купить компьютер в Берлине недорого"),
+            "Купить компьютер в Берлине недорого"
+        );
     }
 }
 

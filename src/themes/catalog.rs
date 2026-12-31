@@ -21,7 +21,7 @@ fn fetch(file: &str, max: usize) -> Result<Vec<u8>, String> {
         "raw.githubusercontent.com",
         &format!("{BASE}/{file}"),
         None,
-        false,
+        true,
         max,
     )
 }

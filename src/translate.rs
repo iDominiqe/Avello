@@ -366,7 +366,7 @@ impl Work {
         let translation = if offline {
             local
                 .and_then(|e| e.translate(&texts))
-                .map(|v| (v, Some("de".to_owned())))
+                .map(|v| (v.into_iter().map(|s| local::clean_short(&s)).collect(), Some("de".to_owned())))
         } else {
             translate_batch_recursive(self.source, &self.target, &texts)
         };
@@ -414,7 +414,7 @@ static LOCAL: Mutex<Pool> = Mutex::new(Pool {
 fn worker(offline: bool) {
     let queue = if offline { &LOCAL } else { &POOL };
     let mut engine = None;
-    let mut attempted = false;
+    let mut failed_inbox: Option<usize> = None;
     loop {
         let work = {
             let mut pool = queue.lock().unwrap();
@@ -427,9 +427,12 @@ fn worker(offline: bool) {
         if work.inbox.strong_count() == 0 {
             continue;
         }
-        if offline && !attempted {
-            attempted = true;
+        let key = work.inbox.as_ptr() as usize;
+        if offline && engine.is_none() && failed_inbox != Some(key) {
             engine = local::Engine::start(work.install);
+            if engine.is_none() {
+                failed_inbox = Some(key);
+            }
         }
         work.run(engine.as_ref(), offline);
     }

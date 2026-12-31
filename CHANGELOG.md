@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.6 · Updater 301 Redirect Fix, Translator Reliability & Overlay Polish
+
+- Fixed `"GitHub вернул код 301"` during update checks (`src/updater.rs`, `fetch_latest_release`) and GitHub raw asset fetches (`src/themes/catalog.rs`, `src/themes.rs`, `src/shield/feed.rs`) by enabling WinHTTP redirect following (`allow_redirects = true`) so `api.github.com` repository ID redirects resolve transparently.
+- Fixed a permanent retry lock in the offline `DE → RU` Bergamot worker (`src/translate.rs`, `src/translate/local.rs`) so transient initialization or download failures recover cleanly on subsequent translation attempts, and increased WASM initialization timeout to 60s.
+- Added short-phrase duplicate-word cleanup (`local::clean_short`, e.g., `"Цена цены"` → `"Цена"`), an upfront `"Downloading offline translator (48 MB)…"` progress notice, and explicit HTTP 429 rate-limit feedback when Google Translate throttles requests (`src/actions.rs`, `src/i18n/dict.rs`).
+- Polished `AvelloUpdateOverlay` to omit `/ 0.0 MB` when the server omits `Content-Length` (`src/updater/overlay.rs`).
+
 ## 2.6.5 · Page translation
 
 - Fixed delivery of translation results from background workers to the browser window. Navigation and cancellation invalidate outstanding results.

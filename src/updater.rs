@@ -453,7 +453,7 @@ fn fetch_latest_release(current: &str) -> Result<Option<ReleaseInfo>, String> {
         REPO_API_HOST,
         REPO_API_PATH,
         Some("application/vnd.github+json"),
-        false,
+        true,
         MAX_API_BYTES,
     )?;
     parse_release_json(&bytes, current)
@@ -1100,5 +1100,12 @@ mod tests {
     fn release_version_is_valid_semver() {
         assert_eq!(CURRENT_VERSION, env!("CARGO_PKG_VERSION"));
         assert!(parse_version(CURRENT_VERSION).is_some_and(|v| v >= (1, 1, 0)));
+    }
+
+    #[test]
+    #[ignore = "Live GitHub API redirect verification"]
+    fn live_latest_release_check() {
+        let info = fetch_latest_release("0.0.1").expect("fetch_latest_release should follow 301");
+        assert!(info.is_some());
     }
 }
